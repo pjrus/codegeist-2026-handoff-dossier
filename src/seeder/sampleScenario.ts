@@ -1,5 +1,5 @@
 import api, { route } from '@forge/api';
-import { getCurrentUser } from '../engine/jiraClient';
+import { getCurrentUser, postJiraComment } from '../engine/jiraClient';
 import { SeedScenarioResult } from '../engine/types';
 
 function addDaysIso(days: number): string {
@@ -7,11 +7,21 @@ function addDaysIso(days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+interface SampleIssueSpec {
+  summary: string;
+  priority: 'Highest' | 'High' | 'Medium' | 'Low';
+  dueDate: string;
+  description: string;
+  comments?: string[];
+  linkToPageIndex?: number;
+}
+
 /**
- * 1-click Judge Sample Scenario Seeder.
- * Populates 4 realistic Jira commitments (including an urgent blocker and an
- * undocumented tribal-knowledge ticket) plus 2 Confluence pages when a spaceId
- * is provided, so judges can test Baton on a fresh site in under 30 seconds.
+ * 1-click Judge Sample Scenario Seeder (Diverse Edition).
+ * Creates 8 cross-functional Jira commitments spanning Critical, High, Medium,
+ * and Low risk tiers across Legal/Finance, Ops, GTM, Security, CS, and Partner Ops,
+ * complete with blocker dependency links, realistic stakeholder comments, and
+ * 4 Confluence docs (3 auto-linked specs + 1 solo-maintained runbook).
  */
 export async function seedSampleHandoffScenario(params: {
   projectKey: string;
@@ -20,33 +30,82 @@ export async function seedSampleHandoffScenario(params: {
   const { projectKey, spaceId } = params;
   const currentUser = await getCurrentUser();
 
-  const sampleSpecs = [
+  const sampleSpecs: SampleIssueSpec[] = [
     {
-      summary: '[Baton Sample] Q4 Enterprise Billing Renewal Sign-Off (Blocker)',
+      summary: '[Baton Sample] Q4 Enterprise Billing Renewal Sign-Off (Legal & Finance Blocker)',
       priority: 'Highest',
-      dueDate: addDaysIso(3),
+      dueDate: addDaysIso(-1), // Overdue -> Critical
       description:
-        'Final legal and finance sign-off required before renewal deadline. Blocks customer go-live.',
+        'Final legal redlines and finance approval required for $480K enterprise renewal. Blocks GTM launch and payment cutover.',
+      comments: [
+        'Legal approved Section 4 indemnification language; waiting on Finance to confirm annual billing schedule.',
+        'Customer CFO requested final countersigned PDF by end of week to avoid procurement freeze.',
+      ],
+      linkToPageIndex: 0,
     },
     {
-      summary: '[Baton Sample] Customer Escalation Runbook — APAC Payment Gateway',
-      priority: 'High',
-      dueDate: addDaysIso(5),
+      summary: '[Baton Sample] APAC Payment Gateway Escalation — Undocumented Hotfix',
+      priority: 'Highest',
+      dueDate: addDaysIso(2), // Urgent + Undocumented -> Critical Tribal Knowledge Gap
       description:
-        'Active incident follow-up with tribal knowledge currently tracked only in comments.',
+        'Retry queue spiked 3x during APAC peak traffic. Temporary rate-limit override is live but not yet documented in Confluence.',
+      comments: [
+        'Applied temporary 150 req/s throttle on gateway worker; do NOT restart cluster before draining DLQ.',
+        'Support escalated 2 enterprise accounts impacted by webhook delays — keep CS lead updated daily.',
+      ],
     },
     {
       summary: '[Baton Sample] GTM Launch Readiness Checklist & Pricing Approval',
       priority: 'High',
-      dueDate: addDaysIso(10),
+      dueDate: addDaysIso(6), // Urgent + Blocked + Undocumented -> High/Critical
       description:
-        'Coordinate Marketing, Legal, and Support readiness for the upcoming release.',
+        'Coordinate Marketing, Legal, and Support readiness for the Q1 tier launch. Dependent on billing sign-off.',
+      comments: [
+        'Marketing landing page copy is finalized; awaiting Legal disclaimer review and Support macro sign-off.',
+      ],
     },
     {
-      summary: '[Baton Sample] Quarterly Partner Enablement Deck Refresh',
+      summary: '[Baton Sample] SOC2 & Vendor Security Questionnaire — Acme Corp Renewal',
+      priority: 'High',
+      dueDate: addDaysIso(8), // Documented High
+      description:
+        'Complete 45-question enterprise security review using approved Confluence compliance answers.',
+      comments: [
+        '38 of 45 questions pre-answered from the Confluence Compliance FAQ; 7 encryption items need final verification.',
+      ],
+      linkToPageIndex: 1,
+    },
+    {
+      summary: '[Baton Sample] Enterprise Customer Migration Plan — Top 10 Accounts',
+      priority: 'High',
+      dueDate: addDaysIso(11), // Undocumented High Tribal Knowledge Gap
+      description:
+        'Staged rollout schedule and white-glove migration contacts for top 10 strategic accounts.',
+    },
+    {
+      summary: '[Baton Sample] Q1 Support Macros & Help Center Content Refresh',
       priority: 'Medium',
-      dueDate: addDaysIso(21),
-      description: 'Update partner onboarding slides and FAQ links for next quarter.',
+      dueDate: addDaysIso(13), // Documented Medium
+      description:
+        'Align customer-facing help articles and Zendesk/JSM macros with the updated billing flow.',
+      comments: [
+        'Drafted 6 updated macros in the Confluence Support Playbook; ready for team lead review.',
+      ],
+      linkToPageIndex: 2,
+    },
+    {
+      summary: '[Baton Sample] Partner Portal Onboarding Automation Spec',
+      priority: 'Medium',
+      dueDate: addDaysIso(18), // Standard Medium
+      description:
+        'Outline automated partner provisioning steps and CRM handoff fields for RevOps.',
+    },
+    {
+      summary: '[Baton Sample] Archive Q3 Marketing Campaign Retro Notes',
+      priority: 'Low',
+      dueDate: addDaysIso(30), // Low risk
+      description:
+        'Tidy up Q3 retrospective notes and tag lessons learned for next quarter planning.',
     },
   ];
 
@@ -82,43 +141,66 @@ export async function seedSampleHandoffScenario(params: {
       const created = (await res.json()) as { key?: string };
       if (created.key) {
         createdIssueKeys.push(created.key);
+        if (spec.comments) {
+          for (const commentText of spec.comments) {
+            try {
+              await postJiraComment(created.key, commentText);
+            } catch {
+              // Ignore comment errors on restricted sites
+            }
+          }
+        }
       }
     }
   }
 
-  // Link the first issue as blocking the third issue to trigger dependency risk scoring
-  if (createdIssueKeys.length >= 3) {
-    try {
-      await api.asUser().requestJira(route`/rest/api/3/issueLink`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          type: { name: 'Blocks' },
-          inwardIssue: { key: createdIssueKeys[0] },
-          outwardIssue: { key: createdIssueKeys[2] },
-        }),
-      });
-    } catch {
-      // Ignore if "Blocks" link type is customized on the site
+  // Add realistic blocker dependency links (#0 blocks #1 and #0 blocks #2)
+  const blockerPairs: Array<[number, number]> = [
+    [0, 1],
+    [0, 2],
+  ];
+  for (const [fromIdx, toIdx] of blockerPairs) {
+    if (createdIssueKeys[fromIdx] && createdIssueKeys[toIdx]) {
+      try {
+        await api.asUser().requestJira(route`/rest/api/3/issueLink`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: { name: 'Blocks' },
+            inwardIssue: { key: createdIssueKeys[fromIdx] },
+            outwardIssue: { key: createdIssueKeys[toIdx] },
+          }),
+        });
+      } catch {
+        // Ignore if "Blocks" link type is customized on the site
+      }
     }
   }
 
   const createdConfluencePages: Array<{ id: string; title: string; url: string }> = [];
 
   if (spaceId) {
+    const dateStamp = `${addDaysIso(0)}-${String(Date.now()).slice(-4)}`;
     const pagesToCreate = [
       {
-        title: `[Baton Sample] Q4 Enterprise Billing Renewal Spec (${addDaysIso(0)})`,
-        body: '<p>Key renewal terms, approval owners, and escalation contacts for Q4 enterprise billing.</p>',
+        title: `[Baton Sample] Q4 Enterprise Billing Renewal Spec (${dateStamp})`,
+        body: '<h2>Renewal Scope</h2><p>Covers $480K Q4 enterprise renewal terms, legal indemnification sign-off, and Finance billing schedule.</p>',
       },
       {
-        title: `[Baton Sample] Solo-Maintained Payment Ops Runbook (${addDaysIso(0)})`,
-        body: '<p>Critical troubleshooting steps maintained solely by the outgoing lead. Assign a co-owner before leave.</p>',
+        title: `[Baton Sample] Vendor Security & Compliance FAQ (${dateStamp})`,
+        body: '<h2>Approved Security Answers</h2><p>SOC2 Type II controls, data residency, encryption at rest/in transit, and incident SLA commitments.</p>',
+      },
+      {
+        title: `[Baton Sample] Q1 Support Macro Playbook (${dateStamp})`,
+        body: '<h2>Customer Macros</h2><p>Updated escalation scripts, billing FAQ responses, and tier-upgrade guidance for Support.</p>',
+      },
+      {
+        title: `[Baton Sample] Solo-Maintained Payment Ops Runbook (${dateStamp})`,
+        body: '<h2>Emergency Failover Steps</h2><p>Critical APAC payment gateway recovery runbook currently maintained solely by the outgoing lead. Assign a backup doc owner before leave.</p>',
       },
     ];
 
-    for (let idx = 0; idx < pagesToCreate.length; idx++) {
-      const p = pagesToCreate[idx];
+    for (const p of pagesToCreate) {
       try {
         const res = await api.asUser().requestConfluence(route`/wiki/api/v2/pages`, {
           method: 'POST',
@@ -138,36 +220,41 @@ export async function seedSampleHandoffScenario(params: {
           };
           const base = created._links?.base ?? '';
           const webui = created._links?.webui ?? '';
-          const pageId = String(created.id ?? '');
-          const pageUrl = webui.startsWith('http') ? webui : `${base}${webui}`;
-          const pageTitle = String(created.title ?? p.title);
-          createdConfluencePages.push({ id: pageId, title: pageTitle, url: pageUrl });
-
-          // Auto-link the first Confluence spec to the first seeded Jira issue
-          if (idx === 0 && createdIssueKeys[0] && pageId) {
-            try {
-              await api
-                .asUser()
-                .requestJira(route`/rest/api/3/issue/${createdIssueKeys[0]}/remotelink`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    globalId: `appId=baton&pageId=${pageId}`,
-                    application: { type: 'com.atlassian.confluence', name: 'Confluence' },
-                    relationship: 'mentioned in',
-                    object: {
-                      url: pageUrl || `https://atlassian.net/wiki/pages/${pageId}`,
-                      title: pageTitle,
-                    },
-                  }),
-                });
-            } catch {
-              // Ignore remote link errors on restricted sites
-            }
-          }
+          createdConfluencePages.push({
+            id: String(created.id ?? ''),
+            title: String(created.title ?? p.title),
+            url: webui.startsWith('http') ? webui : `${base}${webui}`,
+          });
         }
       } catch {
         // Ignore if Confluence write fails
+      }
+    }
+
+    // Auto-link Confluence specs to their corresponding Jira issues
+    for (let i = 0; i < sampleSpecs.length; i++) {
+      const pageIdx = sampleSpecs[i].linkToPageIndex;
+      if (pageIdx === undefined) continue;
+      const issueKey = createdIssueKeys[i];
+      const page = createdConfluencePages[pageIdx];
+      if (!issueKey || !page?.id) continue;
+
+      try {
+        await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}/remotelink`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            globalId: `appId=baton&pageId=${page.id}`,
+            application: { type: 'com.atlassian.confluence', name: 'Confluence' },
+            relationship: 'mentioned in',
+            object: {
+              url: page.url || `https://atlassian.net/wiki/pages/${page.id}`,
+              title: page.title,
+            },
+          }),
+        });
+      } catch {
+        // Ignore remote link errors on restricted sites
       }
     }
   }
@@ -176,10 +263,10 @@ export async function seedSampleHandoffScenario(params: {
     projectKey,
     createdIssueKeys,
     createdConfluencePages,
-    message: `Created ${createdIssueKeys.length} sample Jira issues${
+    message: `Seeded ${createdIssueKeys.length} diverse Jira commitments (Critical, High, Medium & Low risk, blocker links, and stakeholder comments)${
       createdConfluencePages.length > 0
-        ? ` and ${createdConfluencePages.length} Confluence docs`
+        ? ` plus ${createdConfluencePages.length} Confluence docs (3 auto-linked specs + 1 solo-maintained runbook)`
         : ''
-    } assigned to ${currentUser.displayName}.`,
+    } for ${currentUser.displayName}.`,
   };
 }
