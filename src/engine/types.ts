@@ -1,0 +1,174 @@
+export type RiskLevel = 'Critical' | 'High' | 'Medium' | 'Low';
+
+export interface JiraUser {
+  accountId: string;
+  displayName: string;
+  emailAddress?: string;
+  avatarUrl?: string;
+}
+
+export interface JiraProjectSummary {
+  id: string;
+  key: string;
+  name: string;
+}
+
+export interface ConfluenceSpaceSummary {
+  id: string;
+  key: string;
+  name: string;
+}
+
+export interface IssueCommentSummary {
+  authorAccountId: string;
+  authorDisplayName: string;
+  created: string;
+  excerpt: string;
+}
+
+export interface IssueLinkSummary {
+  type: string;
+  direction: 'inward' | 'outward';
+  linkedIssueKey: string;
+  linkedIssueSummary: string;
+  isBlocker: boolean;
+}
+
+export interface JiraIssueSnapshot {
+  id: string;
+  key: string;
+  summary: string;
+  projectKey: string;
+  status: string;
+  statusCategory: string;
+  priority: string;
+  dueDate?: string;
+  updated: string;
+  assignee?: JiraUser;
+  reporter?: JiraUser;
+  comments: IssueCommentSummary[];
+  links: IssueLinkSummary[];
+  remoteConfluencePageIds: string[];
+  watcherCount: number;
+}
+
+export interface ConfluencePageSnapshot {
+  id: string;
+  title: string;
+  spaceId?: string;
+  spaceKey?: string;
+  url: string;
+  lastUpdated: string;
+  authorAccountId?: string;
+  contributorAccountIds: string[];
+}
+
+export interface TwgCollaborationEdge {
+  sourceAccountId: string;
+  targetAccountId: string;
+  targetDisplayName?: string;
+  weight: number;
+  relationType: string;
+  objectId?: string;
+}
+
+export interface RiskFactor {
+  label: string;
+  points: number;
+}
+
+export interface ReplacementCandidate {
+  accountId: string;
+  displayName: string;
+  score: number;
+  reasons: string[];
+  currentWip: number;
+}
+
+export interface AnalyzedTicket {
+  issue: JiraIssueSnapshot;
+  riskScore: number;
+  riskLevel: RiskLevel;
+  riskFactors: RiskFactor[];
+  linkedPages: ConfluencePageSnapshot[];
+  hasTribalKnowledgeGap: boolean;
+  recommendedReplacements: ReplacementCandidate[];
+  defaultReplacementAccountId?: string;
+}
+
+export interface TribalKnowledgeGap {
+  kind: 'undocumented_ticket' | 'solo_maintained_doc';
+  id: string;
+  title: string;
+  severity: 'High' | 'Medium';
+  reason: string;
+  url?: string;
+}
+
+export interface HandoffPreview {
+  generatedAt: string;
+  outgoingUser: JiraUser;
+  projectKey?: string;
+  totalOpenTickets: number;
+  criticalOrHighRiskCount: number;
+  tribalKnowledgeGapCount: number;
+  soloMaintainedDocCount: number;
+  twgSignalCount: number;
+  confluenceAvailable: boolean;
+  tickets: AnalyzedTicket[];
+  gaps: TribalKnowledgeGap[];
+  soloDocs: ConfluencePageSnapshot[];
+  availableTeammates: JiraUser[];
+}
+
+export interface TicketAssignmentSelection {
+  issueKey: string;
+  newAssigneeAccountId: string;
+  newAssigneeDisplayName?: string;
+}
+
+export interface ExecuteHandoffInput {
+  outgoingAccountId: string;
+  projectKey?: string;
+  spaceId?: string;
+  handoffNotes?: string;
+  assignments: TicketAssignmentSelection[];
+}
+
+export interface ExecutedTicketResult {
+  issueKey: string;
+  summary: string;
+  riskLevel: RiskLevel;
+  riskScore: number;
+  newAssigneeAccountId: string;
+  newAssigneeDisplayName: string;
+  reassigned: boolean;
+  commentPosted: boolean;
+  error?: string;
+}
+
+export interface ExecutedHandoffPlan {
+  id: string;
+  executedAt: string;
+  executedByAccountId: string;
+  outgoingAccountId: string;
+  outgoingDisplayName: string;
+  projectKey?: string;
+  totalTickets: number;
+  reassignedCount: number;
+  criticalOrHighRiskCount: number;
+  tribalKnowledgeGapCount: number;
+  confluenceDossierUrl?: string;
+  confluenceDossierTitle?: string;
+  twgIngested: boolean;
+  twgEntityId?: string;
+  notes?: string;
+  tickets: ExecutedTicketResult[];
+}
+
+export interface SeedScenarioResult {
+  projectKey: string;
+  createdIssueKeys: string[];
+  createdConfluencePages: Array<{ id: string; title: string; url: string }>;
+  message: string;
+}

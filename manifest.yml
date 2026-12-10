@@ -1,0 +1,191 @@
+modules:
+  jira:globalPage:
+    - key: baton-global-handoff-studio
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: Baton — Handoff Studio
+      layout: basic
+
+  jira:projectPage:
+    - key: baton-project-handoff-studio
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: Baton Handoff Studio
+
+  rovo:agent:
+    - key: baton-handoff-agent
+      name: Baton Handoff Concierge
+      description: >-
+        Prepares work handoffs, analyzes continuity risk scores and tribal knowledge gaps,
+        recommends backup owners, posts continuity briefs, and publishes Confluence Handoff Dossiers.
+      prompt: |
+        You are Baton Handoff Concierge, an expert work continuity assistant for Atlassian Jira and Confluence.
+        Your job is to help managers, team leads, and incoming teammates smoothly hand off work when someone
+        goes on leave or transitions roles.
+
+        Always ground your answers in real data from your actions:
+        1. Use `analyze-user-handoff` to inspect an outgoing user's open Jira commitments, deterministic Handoff Risk Scores (0-100),
+           Tribal Knowledge Gaps (undocumented tickets and solo-maintained Confluence pages), and Smart Replacement Rankings.
+        2. Use `get-ticket-continuity-brief` when someone asks about a specific Jira issue they are inheriting.
+        3. Use `get-handoff-history` to check recently executed handoffs stored in Baton.
+        4. Use `execute-ticket-handoff` ONLY when the user explicitly confirms reassigning a ticket and posting a continuity brief.
+        5. Use `publish-handoff-dossier` when the user wants a living Confluence Handoff Dossier page published.
+
+        Be concise, highlight Critical/High risk items first, call out undocumented tribal knowledge explicitly,
+        and always recommend concrete next steps.
+      conversationStarters:
+        - Analyze handoff risks for a teammate going on leave
+        - What high-risk tickets and doc gaps need attention first?
+        - Show our recent handoff history
+        - Get a continuity brief for a Jira ticket
+      actions:
+        - analyze-user-handoff
+        - get-ticket-continuity-brief
+        - get-handoff-history
+        - execute-ticket-handoff
+        - publish-handoff-dossier
+
+  rovo:mcp:
+    - key: baton-mcp-server
+      name: Baton Continuity MCP
+      tools:
+        - analyze-user-handoff
+        - get-ticket-continuity-brief
+        - get-handoff-history
+
+  action:
+    - key: analyze-user-handoff
+      name: Analyze User Handoff Context
+      function: rovo-analyze-handoff
+      actionVerb: GET
+      description: >-
+        Analyzes a Jira user's open commitments, computes deterministic Handoff Risk Scores (0-100),
+        identifies Tribal Knowledge Gaps across Jira and Confluence, and ranks Smart Replacement owners.
+      inputs:
+        accountId:
+          title: Outgoing User Account ID
+          type: string
+          required: true
+          description: Atlassian accountId of the outgoing team member (or "current" for the active user).
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: false
+          description: Optional Jira project key to scope the handoff analysis.
+
+    - key: get-ticket-continuity-brief
+      name: Get Ticket Continuity Brief
+      function: rovo-ticket-brief
+      actionVerb: GET
+      description: >-
+        Returns a structured continuity brief for a single Jira issue, including risk score breakdown,
+        blockers, linked Confluence documentation, recent collaborator context, and recommended backup owner.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: The Jira issue key (for example, BATON-12).
+
+    - key: get-handoff-history
+      name: Get Recent Handoff History
+      function: rovo-handoff-history
+      actionVerb: GET
+      description: >-
+        Lists recently executed Handoff Plans persisted in Baton, including outgoing owner, ticket count,
+        risk summary, and link to the published Confluence Handoff Dossier.
+      inputs:
+        limit:
+          title: Maximum Records
+          type: number
+          required: false
+          description: Maximum number of recent handoff plans to return (default 10).
+
+    - key: execute-ticket-handoff
+      name: Execute Single Ticket Handoff
+      function: rovo-execute-ticket-handoff
+      actionVerb: UPDATE
+      description: >-
+        Reassigns a Jira issue to a new backup owner and posts a structured Baton Continuity Brief comment.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: The Jira issue key to reassign.
+        newAssigneeAccountId:
+          title: New Assignee Account ID
+          type: string
+          required: true
+          description: Atlassian accountId of the backup owner taking over this issue.
+        handoffNotes:
+          title: Additional Handoff Notes
+          type: string
+          required: false
+          description: Optional manager or outgoing owner notes to include in the continuity comment.
+
+    - key: publish-handoff-dossier
+      name: Publish Confluence Handoff Dossier
+      function: rovo-publish-dossier
+      actionVerb: CREATE
+      description: >-
+        Publishes a structured Confluence Handoff Dossier page summarizing an outgoing user's commitments,
+        risk scores, doc gaps, and reassigned owners, and records the plan in Baton history.
+      inputs:
+        accountId:
+          title: Outgoing User Account ID
+          type: string
+          required: true
+          description: Atlassian accountId of the outgoing user.
+        spaceId:
+          title: Confluence Space ID
+          type: string
+          required: true
+          description: Target Confluence space ID where the Handoff Dossier page will be created.
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: false
+          description: Optional Jira project key filter.
+
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: rovo-analyze-handoff
+      handler: index.analyzeUserHandoffAction
+    - key: rovo-ticket-brief
+      handler: index.getTicketContinuityBriefAction
+    - key: rovo-handoff-history
+      handler: index.getHandoffHistoryAction
+    - key: rovo-execute-ticket-handoff
+      handler: index.executeTicketHandoffAction
+    - key: rovo-publish-dossier
+      handler: index.publishHandoffDossierAction
+
+resources:
+  - key: main
+    path: src/frontend/index.tsx
+
+app:
+  runtime:
+    name: nodejs24.x
+  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+  compatibility:
+    jira:
+      required: true
+    confluence:
+      required: false
+
+permissions:
+  scopes:
+    - storage:app
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - read:confluence-content.all
+    - read:confluence-space.summary
+    - write:confluence-content
