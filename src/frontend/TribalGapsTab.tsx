@@ -552,7 +552,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
           >
             {bulkBusy
               ? 'Drafting Runbooks...'
-              : `Draft & Link Selected (${selectedKeysList.length})`}
+              : `Draft & Link Selected (${selectedKeysList.length}${selectedKeysList.length > 10 ? ' · first 10' : ''})`}
           </Button>
         </Inline>
 

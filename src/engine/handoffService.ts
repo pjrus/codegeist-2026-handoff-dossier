@@ -162,7 +162,8 @@ export async function analyzeUserHandoff(
   const analyzedTickets: AnalyzedTicket[] = issues
     .map((issue) => {
       const linkedPages = resolveLinkedConfluencePages(issue, pageById);
-      const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, linkedPages.length);
+      const effectiveLinkedCount = issue.docsChecked === false ? 1 : linkedPages.length;
+      const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, effectiveLinkedCount);
       const hasTribalKnowledgeGap =
         issue.docsChecked !== false && linkedPages.length === 0 && isHighOrActiveIssue(issue);
 
@@ -249,7 +250,8 @@ export async function getTicketContinuityBrief(issueKey: string): Promise<{
   const pageById = new Map(confluenceResult.pages.map((p) => [p.id, p]));
   const linkedPages = resolveLinkedConfluencePages(issue, pageById);
 
-  const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, linkedPages.length);
+  const effectiveLinkedCount = issue.docsChecked === false ? 1 : linkedPages.length;
+  const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, effectiveLinkedCount);
   const hasTribalKnowledgeGap =
     issue.docsChecked !== false && linkedPages.length === 0 && isHighOrActiveIssue(issue);
 
@@ -403,6 +405,11 @@ export async function executeBatchHandoff(
   const validSelections = input.assignments.filter(
     (s) => Boolean(s.newAssigneeAccountId) && ticketByKey.has(s.issueKey)
   );
+  if (validSelections.length === 0) {
+    throw new Error(
+      'No selected open tickets remain to hand off. Refresh the preview and try again.'
+    );
+  }
 
   // Bounded concurrency (4 in-flight) keeps large 30+ ticket handoffs well inside Forge's 25s timeout
   const executedTickets: ExecutedTicketResult[] = await mapWithConcurrency(
@@ -937,10 +944,13 @@ export async function bulkDraftAndLinkRunbooks(params: {
   issueKeys: string[];
   spaceId: string;
 }): Promise<BulkDraftRunbooksResult> {
+  const MAX_BULK_RUNBOOKS = 10;
+  const batchKeys = params.issueKeys.slice(0, MAX_BULK_RUNBOOKS);
+  const skippedCount = Math.max(0, params.issueKeys.length - batchKeys.length);
   const succeeded: Array<{ issueKey: string; pageTitle: string; pageUrl: string }> = [];
   const failed: Array<{ issueKey: string; error: string }> = [];
 
-  await mapWithConcurrency(params.issueKeys.slice(0, 10), 4, async (issueKey) => {
+  await mapWithConcurrency(batchKeys, 4, async (issueKey) => {
     try {
       const res = await draftAndLinkRunbookForTicket({ issueKey, spaceId: params.spaceId });
       succeeded.push({
@@ -956,10 +966,18 @@ export async function bulkDraftAndLinkRunbooks(params: {
     }
   });
 
+  const parts: string[] = [
+    `Drafted & linked ${succeeded.length} Confluence runbook${succeeded.length === 1 ? '' : 's'}`,
+  ];
+  if (failed.length > 0) parts.push(`${failed.length} failed`);
+  if (skippedCount > 0) {
+    parts.push(`${skippedCount} remaining (max ${MAX_BULK_RUNBOOKS} per batch — run again to finish)`);
+  }
+
   return {
     succeeded,
     failed,
-    message: `Drafted & linked ${succeeded.length} Confluence runbook${succeeded.length === 1 ? '' : 's'}${failed.length > 0 ? ` (${failed.length} failed)` : ''}.`,
+    message: `${parts.join(' · ')}.`,
   };
 }
 

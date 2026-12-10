@@ -183,7 +183,7 @@ export async function listAssignableUsers(projectKey?: string): Promise<JiraUser
         .requestJira(
           route`/rest/api/3/user/assignable/search?project=${safeProject}&maxResults=50`
         )
-    : await api.asUser().requestJira(route`/rest/api/3/users/search?maxResults=50`);
+    : await api.asUser().requestJira(route`/rest/api/3/users/search?maxResults=200`);
 
   if (!res.ok) return [];
   const raw = (await res.json()) as Array<Record<string, unknown>>;
@@ -507,6 +507,24 @@ export async function createContinuityGapJiraTask(params: {
   return { key: String(data.key ?? '') };
 }
 
+async function resolveAbsoluteSiteUrl(url: string): Promise<string> {
+  const trimmed = url.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  try {
+    const res = await api.asUser().requestJira(route`/rest/api/3/myself`);
+    if (res.ok) {
+      const data = (await res.json()) as { self?: string };
+      if (typeof data.self === 'string' && /^https?:\/\//i.test(data.self)) {
+        const origin = new URL(data.self).origin;
+        return `${origin}${trimmed.startsWith('/') ? '' : '/'}${trimmed}`;
+      }
+    }
+  } catch {
+    // Fall through to original URL
+  }
+  return trimmed;
+}
+
 export async function linkConfluencePageToJiraIssue(params: {
   issueKey: string;
   pageId: string;
@@ -514,6 +532,9 @@ export async function linkConfluencePageToJiraIssue(params: {
   pageUrl: string;
 }): Promise<void> {
   const safeKey = assertSafeKey(params.issueKey, 'Jira issue key');
+  const absoluteUrl = await resolveAbsoluteSiteUrl(
+    params.pageUrl || `/wiki/pages/${params.pageId}`
+  );
   const res = await api.asUser().requestJira(route`/rest/api/3/issue/${safeKey}/remotelink`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -522,7 +543,7 @@ export async function linkConfluencePageToJiraIssue(params: {
       application: { type: 'com.atlassian.confluence', name: 'Confluence' },
       relationship: 'mentioned in',
       object: {
-        url: params.pageUrl,
+        url: absoluteUrl,
         title: params.pageTitle,
       },
     }),

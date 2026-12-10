@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { invoke, rovo } from '@forge/bridge';
+import { invoke } from '@forge/bridge';
 import {
   Box,
   Button,
@@ -26,6 +26,7 @@ import {
   Text,
 } from '@forge/react';
 import { BusFactorMemberRow, HandoffPreview } from '../engine/types';
+import { openBatonRovoAgent } from './rovoHelper';
 import {
   cardRowStyle,
   controlFieldStyle,
@@ -98,21 +99,8 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
   const rovoPrompt = `Review the Bus Factor & Continuity profile for ${member.displayName} (accountId: ${member.accountId}). Highlight their highest-risk Jira commitments, undocumented tribal knowledge, solo Confluence pages, and recommend who should shadow or back them up first.`;
 
   const handleAskRovo = async () => {
-    try {
-      const enabled = await rovo.isEnabled();
-      if (!enabled) {
-        setRovoFallbackOpen(true);
-        return;
-      }
-      await rovo.open({
-        type: 'forge',
-        agentName: 'Baton Handoff Concierge',
-        agentKey: 'baton-handoff-agent',
-        prompt: rovoPrompt,
-      });
-    } catch {
-      setRovoFallbackOpen(true);
-    }
+    const opened = await openBatonRovoAgent(rovoPrompt);
+    if (!opened) setRovoFallbackOpen(true);
   };
 
   // Aggregate ranked backup owners across all of the teammate's analyzed tickets

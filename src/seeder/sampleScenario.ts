@@ -1,6 +1,7 @@
 import api, { route } from '@forge/api';
 import {
   getCurrentUser,
+  linkConfluencePageToJiraIssue,
   listAssignableUsers,
   postJiraComment,
   resolveProjectIssueTypeName,
@@ -132,30 +133,43 @@ export async function seedSampleHandoffScenario(params: {
           ? otherTeammates[(specIdx - 5) % otherTeammates.length].accountId
           : currentUser.accountId;
 
-      const res = await api.asUser().requestJira(route`/rest/api/3/issue`, {
+      const coreFields = {
+        project: { key: projectKey },
+        issuetype: { name: issueTypeName },
+        summary: spec.summary,
+        assignee: { accountId: assigneeAccountId },
+        description: {
+          type: 'doc',
+          version: 1,
+          content: [
+            {
+              type: 'paragraph',
+              content: [{ type: 'text', text: spec.description }],
+            },
+          ],
+        },
+      };
+
+      let res = await api.asUser().requestJira(route`/rest/api/3/issue`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           fields: {
-            project: { key: projectKey },
-            issuetype: { name: issueTypeName },
-            summary: spec.summary,
+            ...coreFields,
             priority: { name: spec.priority },
             duedate: spec.dueDate,
-            assignee: { accountId: assigneeAccountId },
-            description: {
-              type: 'doc',
-              version: 1,
-              content: [
-                {
-                  type: 'paragraph',
-                  content: [{ type: 'text', text: spec.description }],
-                },
-              ],
-            },
           },
         }),
       });
+
+      // Fallback for team-managed or custom-priority projects where duedate/priority aren't on the Create screen
+      if (res.status === 400) {
+        res = await api.asUser().requestJira(route`/rest/api/3/issue`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fields: coreFields }),
+        });
+      }
 
       if (!res.ok) return undefined;
       const created = (await res.json()) as { key?: string };
@@ -275,18 +289,11 @@ export async function seedSampleHandoffScenario(params: {
         if (!issueKey || !page?.id) return;
 
         try {
-          await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}/remotelink`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              globalId: `appId=baton&pageId=${page.id}`,
-              application: { type: 'com.atlassian.confluence', name: 'Confluence' },
-              relationship: 'mentioned in',
-              object: {
-                url: page.url || `https://atlassian.net/wiki/pages/${page.id}`,
-                title: page.title,
-              },
-            }),
+          await linkConfluencePageToJiraIssue({
+            issueKey,
+            pageId: page.id,
+            pageTitle: page.title,
+            pageUrl: page.url,
           });
         } catch {
           // Ignore remote link errors on restricted sites

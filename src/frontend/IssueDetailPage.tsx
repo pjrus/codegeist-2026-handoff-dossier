@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { invoke, rovo } from '@forge/bridge';
+import { invoke } from '@forge/bridge';
 import {
   Box,
   Button,
@@ -33,6 +33,7 @@ import {
   GapRemediationResult,
   JiraUser,
 } from '../engine/types';
+import { openBatonRovoAgent } from './rovoHelper';
 import {
   cardRowStyle,
   kpiDangerStyle,
@@ -116,21 +117,8 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
   const rovoPrompt = `Give me a complete handoff continuity brief for ${issueKey}, highlighting blockers, tribal knowledge gaps, recent discussion, and who should take over first.`;
 
   const handleAskRovo = async () => {
-    try {
-      const enabled = await rovo.isEnabled();
-      if (!enabled) {
-        setRovoFallbackOpen(true);
-        return;
-      }
-      await rovo.open({
-        type: 'forge',
-        agentName: 'Baton Handoff Concierge',
-        agentKey: 'baton-handoff-agent',
-        prompt: rovoPrompt,
-      });
-    } catch {
-      setRovoFallbackOpen(true);
-    }
+    const opened = await openBatonRovoAgent(rovoPrompt);
+    if (!opened) setRovoFallbackOpen(true);
   };
 
   const handleDraftRunbook = async () => {

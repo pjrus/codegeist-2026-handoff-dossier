@@ -52,6 +52,8 @@ interface BusFactorTabProps {
   projectKey: string;
   projects: JiraProjectSummary[];
   users: JiraUser[];
+  selectedMember: BusFactorMemberRow | null;
+  onSelectMember: (member: BusFactorMemberRow | null) => void;
   onPrepHandoff: (accountId: string) => void;
   onSelectIssue: (issueKey: string) => void;
 }
@@ -60,11 +62,12 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
   projectKey,
   projects,
   users,
+  selectedMember,
+  onSelectMember,
   onPrepHandoff,
   onSelectIssue,
 }) => {
   const [report, setReport] = useState<TeamBusFactorReport | null>(null);
-  const [selectedMember, setSelectedMember] = useState<BusFactorMemberRow | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const scanRequestIdRef = useRef(0);
@@ -99,9 +102,10 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
   };
 
   useEffect(() => {
-    setSelectedMember(null);
-    void runScan();
-  }, [projectKey]);
+    if (!selectedMember) {
+      void runScan();
+    }
+  }, [projectKey, selectedMember]);
 
   const openGapTaskModal = (member: BusFactorMemberRow) => {
     const gapTotal = member.undocumentedTicketCount + member.soloMaintainedDocCount;
@@ -185,7 +189,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
               <Inline space="space.100" alignBlock="center">
                 <Pressable
                   xcss={flushPressableStyle}
-                  onClick={() => setSelectedMember(member)}
+                  onClick={() => onSelectMember(member)}
                 >
                   <Strong>{member.displayName}</Strong>
                 </Pressable>
@@ -291,7 +295,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
             member={selectedMember}
             projectKey={projectKey}
             canCreateGapTask={Boolean(projectKey || projects.length > 0)}
-            onBack={() => setSelectedMember(null)}
+            onBack={() => onSelectMember(null)}
             onPrepHandoff={onPrepHandoff}
             onOpenGapTask={openGapTaskModal}
             onSelectIssue={onSelectIssue}

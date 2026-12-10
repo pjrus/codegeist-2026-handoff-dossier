@@ -521,4 +521,43 @@ describe('Handoff service orchestration', () => {
     const res = await getWelcomeBackBriefAction({});
     expect('error' in res).toBe(true);
   });
+
+  it('executeBatchHandoff rejects when no valid open selections remain instead of saving a 0/0 plan', async () => {
+    mockJira.fetchOpenIssuesForUser.mockResolvedValue([]);
+    await expect(
+      executeBatchHandoff({
+        outgoingAccountId: alex.accountId,
+        spaceId: 'space-1',
+        assignments: [{ issueKey: 'REL-999', newAssigneeAccountId: maya.accountId }],
+      })
+    ).rejects.toThrow(/No selected open tickets remain/i);
+    expect(mockConfluence.publishConfluenceHandoffDossier).not.toHaveBeenCalled();
+    expect(mockHistory.saveHandoffPlan).not.toHaveBeenCalled();
+  });
+
+  it('analyzeUserHandoff skips the +15 tribal knowledge risk factor when docsChecked is false', async () => {
+    mockJira.fetchOpenIssuesForUser.mockResolvedValue([
+      makeIssue({ key: 'REL-55', docsChecked: false, remoteConfluencePageIds: [] }),
+    ]);
+
+    const preview = await analyzeUserHandoff(alex.accountId);
+    expect(preview.tickets[0].hasTribalKnowledgeGap).toBe(false);
+    expect(
+      preview.tickets[0].riskFactors.some((f) => f.label.includes('No linked Confluence spec'))
+    ).toBe(false);
+  });
+
+  it('bulkDraftAndLinkRunbooks reports remaining count when more than 10 tickets are selected', async () => {
+    mockJira.fetchSingleIssue.mockImplementation(async (key: string) => makeIssue({ key }));
+    mockConfluence.createConfluenceRunbookStub.mockResolvedValue({
+      id: 'rb-batch',
+      title: 'Runbook',
+      url: 'https://demo.atlassian.net/wiki/pages/rb-batch',
+    });
+
+    const twelveKeys = Array.from({ length: 12 }, (_, i) => `REL-${i + 1}`);
+    const res = await bulkDraftAndLinkRunbooks({ issueKeys: twelveKeys, spaceId: 'space-1' });
+    expect(res.succeeded).toHaveLength(10);
+    expect(res.message).toContain('2 remaining');
+  });
 });

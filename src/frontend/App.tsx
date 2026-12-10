@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { invoke, rovo } from '@forge/bridge';
+import { invoke } from '@forge/bridge';
 import {
   Badge,
   Box,
@@ -36,6 +36,7 @@ import {
   useProductContext,
 } from '@forge/react';
 import {
+  BusFactorMemberRow,
   ConfluenceSpaceSummary,
   ExecutedHandoffPlan,
   HandoffPreview,
@@ -49,6 +50,7 @@ import { BusFactorTab } from './BusFactorTab';
 import { ConfluenceBylinePanel } from './ConfluenceBylinePanel';
 import { IssueContinuityPanel } from './IssueContinuityPanel';
 import { IssueDetailPage } from './IssueDetailPage';
+import { openBatonRovoAgent } from './rovoHelper';
 import {
   cardRowStyle,
   controlFieldStyle,
@@ -150,6 +152,8 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
   } | null>(null);
   const [activeTab, setActiveTab] = useState<number>(0);
   const [selectedIssueKey, setSelectedIssueKey] = useState<string | null>(null);
+  const [selectedBusFactorMember, setSelectedBusFactorMember] =
+    useState<BusFactorMemberRow | null>(null);
   const analysisRequestIdRef = useRef(0);
 
   const loadBootstrap = async (projectScope?: string) => {
@@ -311,19 +315,8 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
       ? `Summarize the highest-risk commitments and tribal knowledge gaps for ${preview.outgoingUser.displayName} (accountId: ${preview.outgoingUser.accountId}) and suggest who should take over first.`
       : 'Analyze handoff risks for my open Jira commitments and flag any tribal knowledge gaps.';
     setRovoFallbackPrompt(prompt);
-    try {
-      const enabled = await rovo.isEnabled();
-      if (!enabled) {
-        setRovoFallbackOpen(true);
-        return;
-      }
-      await rovo.open({
-        type: 'forge',
-        agentName: 'Baton Handoff Concierge',
-        agentKey: 'baton-handoff-agent',
-        prompt,
-      });
-    } catch {
+    const opened = await openBatonRovoAgent(prompt);
+    if (!opened) {
       setRovoFallbackOpen(true);
     }
   };
@@ -596,7 +589,10 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
                 options={projectOptions}
                 value={projectOptions.find((o) => o.value === selectedProjectKey)}
                 onChange={(opt) => {
-                  if (opt && typeof opt.value === 'string') setSelectedProjectKey(opt.value);
+                  if (opt && typeof opt.value === 'string') {
+                    setSelectedProjectKey(opt.value);
+                    setSelectedBusFactorMember(null);
+                  }
                 }}
               />
             </Box>
@@ -820,7 +816,10 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
               projectKey={selectedProjectKey}
               projects={bootstrap?.projects ?? []}
               users={bootstrap?.users ?? []}
+              selectedMember={selectedBusFactorMember}
+              onSelectMember={setSelectedBusFactorMember}
               onPrepHandoff={(accountId) => {
+                setSelectedBusFactorMember(null);
                 setSelectedUserId(accountId);
                 setActiveTab(0);
                 runAnalysis(accountId, selectedProjectKey);

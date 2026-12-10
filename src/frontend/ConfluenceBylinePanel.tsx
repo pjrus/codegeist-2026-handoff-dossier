@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { invoke, rovo } from '@forge/bridge';
+import { invoke } from '@forge/bridge';
 import {
   Box,
   Button,
@@ -20,6 +20,7 @@ import {
   TextArea,
 } from '@forge/react';
 import { ConfluencePageContinuity, GapRemediationResult } from '../engine/types';
+import { openBatonRovoAgent } from './rovoHelper';
 import { cardRowStyle } from './styles';
 
 interface ConfluenceBylinePanelProps {
@@ -107,21 +108,8 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
   const handleAskRovo = async () => {
     if (!data) return;
     const prompt = `Summarize the key operational context and handoff risks on Confluence page "${data.title}" (Bus Factor: ${data.busFactor}, last updated ${data.daysSinceUpdated}d ago) and list what a backup owner needs to verify before taking over.`;
-    try {
-      const enabled = await rovo.isEnabled();
-      if (!enabled) {
-        setRovoFallbackPrompt(prompt);
-        return;
-      }
-      await rovo.open({
-        type: 'forge',
-        agentName: 'Baton Handoff Concierge',
-        agentKey: 'baton-handoff-agent',
-        prompt,
-      });
-    } catch {
-      setRovoFallbackPrompt(prompt);
-    }
+    const opened = await openBatonRovoAgent(prompt);
+    if (!opened) setRovoFallbackPrompt(prompt);
   };
 
   if (loading) {

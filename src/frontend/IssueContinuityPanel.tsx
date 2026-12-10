@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { invoke, rovo } from '@forge/bridge';
+import { invoke } from '@forge/bridge';
 import {
   Box,
   Button,
@@ -23,6 +23,7 @@ import {
   Text,
 } from '@forge/react';
 import { AnalyzedTicket } from '../engine/types';
+import { openBatonRovoAgent } from './rovoHelper';
 import { cardRowStyle, riskAppearance } from './styles';
 
 interface TicketBriefResponse {
@@ -60,21 +61,8 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
 
   const handleAskRovo = async () => {
     const prompt = `Give me a complete handoff continuity brief for ${issueKey}, highlighting blockers, tribal knowledge gaps, and who I should contact first.`;
-    try {
-      const enabled = await rovo.isEnabled();
-      if (!enabled) {
-        setFallbackModalOpen(true);
-        return;
-      }
-      await rovo.open({
-        type: 'forge',
-        agentName: 'Baton Handoff Concierge',
-        agentKey: 'baton-handoff-agent',
-        prompt,
-      });
-    } catch {
-      setFallbackModalOpen(true);
-    }
+    const opened = await openBatonRovoAgent(prompt);
+    if (!opened) setFallbackModalOpen(true);
   };
 
   if (loading) {
