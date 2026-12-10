@@ -15,6 +15,7 @@ import {
   ModalHeader,
   ModalTitle,
   ModalTransition,
+  Pressable,
   ProgressBar,
   SectionMessage,
   Spinner,
@@ -32,6 +33,7 @@ import {
 } from '../engine/types';
 import {
   cardRowStyle,
+  flushPressableStyle,
   kpiDangerStyle,
   kpiNeutralStyle,
   kpiSuccessStyle,
@@ -192,22 +194,15 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
       {
         key: `${t.issue.key}-title`,
         content: (
-          <Stack space="space.050">
-            <Button
-              appearance="subtle"
-              spacing="compact"
-              onClick={() => onSelectIssue(t.issue.key)}
-            >
-              {t.issue.key}
-            </Button>
-            <Button
-              appearance="subtle"
-              spacing="compact"
-              onClick={() => onSelectIssue(t.issue.key)}
-            >
-              {t.issue.summary}
-            </Button>
-          </Stack>
+          <Pressable
+            xcss={flushPressableStyle}
+            onClick={() => onSelectIssue(t.issue.key)}
+          >
+            <Stack space="space.050" alignInline="start">
+              <Strong>{t.issue.key}</Strong>
+              <Text>{t.issue.summary}</Text>
+            </Stack>
+          </Pressable>
         ),
       },
       {

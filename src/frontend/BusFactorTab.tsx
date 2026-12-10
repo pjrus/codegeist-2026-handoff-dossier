@@ -16,6 +16,7 @@ import {
   ModalHeader,
   ModalTitle,
   ModalTransition,
+  Pressable,
   ProgressBar,
   SectionMessage,
   Select,
@@ -39,6 +40,7 @@ import {
 import { MemberContinuityPage } from './MemberContinuityPage';
 import {
   cardRowStyle as cardStyle,
+  flushPressableStyle,
   kpiDangerStyle,
   kpiNeutralStyle,
   kpiSuccessStyle,
@@ -184,15 +186,14 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
         {
           key: `${member.accountId}-name`,
           content: (
-            <Stack space="space.050">
+            <Stack space="space.050" alignInline="start">
               <Inline space="space.100" alignBlock="center">
-                <Button
-                  appearance="subtle"
-                  spacing="compact"
+                <Pressable
+                  xcss={flushPressableStyle}
                   onClick={() => setSelectedMember(member)}
                 >
-                  {member.displayName}
-                </Button>
+                  <Strong>{member.displayName}</Strong>
+                </Pressable>
                 {member.isUnassigned ? <Lozenge appearance="removed">Unassigned</Lozenge> : null}
               </Inline>
               {member.riskDrivers.length > 0 ? (

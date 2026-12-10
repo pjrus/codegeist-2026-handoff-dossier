@@ -17,6 +17,7 @@ import {
   ModalHeader,
   ModalTitle,
   ModalTransition,
+  Pressable,
   ProgressBar,
   SectionMessage,
   Select,
@@ -39,6 +40,7 @@ import {
 } from '../engine/types';
 import {
   cardRowStyle as cardStyle,
+  flushPressableStyle,
   kpiDangerStyle,
   kpiNeutralStyle,
   kpiSuccessStyle,
@@ -406,15 +408,15 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
           content: (
             <Stack space="space.050">
               {isTicket ? (
-                <Inline space="space.100" alignBlock="center">
-                  <Button
-                    appearance="subtle"
-                    spacing="compact"
-                    onClick={() => onSelectIssue(issueKey)}
-                  >
-                    {`${issueKey}: ${gap.title}`}
-                  </Button>
-                </Inline>
+                <Pressable
+                  xcss={flushPressableStyle}
+                  onClick={() => onSelectIssue(issueKey)}
+                >
+                  <Inline space="space.100" alignBlock="center">
+                    <Strong>{issueKey}</Strong>
+                    <Text>{gap.title}</Text>
+                  </Inline>
+                </Pressable>
               ) : gap.url ? (
                 <Link href={gap.url} openNewTab>
                   <Strong>{gap.title}</Strong>

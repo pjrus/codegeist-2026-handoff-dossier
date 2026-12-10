@@ -71,3 +71,10 @@ export const cardRowStyle = xcss({
 export const controlFieldStyle = xcss({
   width: '100%',
 });
+
+export const flushPressableStyle = xcss({
+  backgroundColor: 'color.background.neutral.subtle',
+  padding: 'space.0',
+  textAlign: 'left',
+  borderRadius: 'radius.small',
+});

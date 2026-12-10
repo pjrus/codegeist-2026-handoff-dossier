@@ -18,6 +18,7 @@ import {
   ModalHeader,
   ModalTitle,
   ModalTransition,
+  Pressable,
   ProgressBar,
   SectionMessage,
   Select,
@@ -52,6 +53,7 @@ import { IssueDetailPage } from './IssueDetailPage';
 import {
   cardRowStyle,
   controlFieldStyle,
+  flushPressableStyle,
   kpiDangerStyle,
   kpiInfoStyle,
   kpiNeutralStyle,
@@ -466,25 +468,18 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
         {
           key: `${t.issue.key}-summary`,
           content: (
-            <Stack space="space.050">
-              <Inline space="space.100" alignBlock="center">
-                <Button
-                  appearance="subtle"
-                  spacing="compact"
-                  onClick={() => setSelectedIssueKey(t.issue.key)}
-                >
-                  {t.issue.key}
-                </Button>
-                <Lozenge>{t.issue.status}</Lozenge>
-              </Inline>
-              <Button
-                appearance="subtle"
-                spacing="compact"
-                onClick={() => setSelectedIssueKey(t.issue.key)}
-              >
-                {t.issue.summary}
-              </Button>
-            </Stack>
+            <Pressable
+              xcss={flushPressableStyle}
+              onClick={() => setSelectedIssueKey(t.issue.key)}
+            >
+              <Stack space="space.050" alignInline="start">
+                <Inline space="space.100" alignBlock="center">
+                  <Strong>{t.issue.key}</Strong>
+                  <Lozenge>{t.issue.status}</Lozenge>
+                </Inline>
+                <Text>{t.issue.summary}</Text>
+              </Stack>
+            </Pressable>
           ),
         },
         {
