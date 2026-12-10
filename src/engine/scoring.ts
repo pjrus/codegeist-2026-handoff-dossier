@@ -182,12 +182,27 @@ export function detectTribalKnowledgeGaps(
 
   for (const t of analyzedTickets) {
     if (t.hasTribalKnowledgeGap) {
+      const blockerCount = t.issue.links.filter((l) => l.isBlocker).length;
+      const reasonParts: string[] = [`${t.issue.priority} priority`];
+      if (t.issue.dueDate) reasonParts.push(`due ${t.issue.dueDate}`);
+      if (blockerCount > 0) reasonParts.push(`${blockerCount} blocker${blockerCount === 1 ? '' : 's'}`);
+      if (t.issue.comments.length > 0) {
+        reasonParts.push(`${t.issue.comments.length} comment${t.issue.comments.length === 1 ? '' : 's'} with undocumented context`);
+      }
+
       gaps.push({
         kind: 'undocumented_ticket',
         id: t.issue.key,
-        title: `${t.issue.key}: ${t.issue.summary}`,
+        issueKey: t.issue.key,
+        title: t.issue.summary,
         severity: t.riskLevel === 'Critical' || t.riskLevel === 'High' ? 'High' : 'Medium',
-        reason: 'Active or high-priority commitment has no linked Confluence specification or runbook.',
+        reason: `No linked Confluence runbook (${reasonParts.join(' · ')}).`,
+        priority: t.issue.priority,
+        dueDate: t.issue.dueDate,
+        riskScore: t.riskScore,
+        riskLevel: t.riskLevel,
+        blockerCount,
+        commentCount: t.issue.comments.length,
       });
     }
   }
@@ -205,8 +220,10 @@ export function detectTribalKnowledgeGaps(
       id: doc.id,
       title: doc.title,
       severity: 'High',
-      reason: 'Only the outgoing user has authored or edited this Confluence page — assign a backup doc owner.',
+      reason: `Single author/editor only${doc.spaceKey ? ` in space ${doc.spaceKey}` : ''} — assign a backup reviewer.`,
       url: doc.url,
+      lastUpdated: doc.lastUpdated,
+      spaceKey: doc.spaceKey,
     });
   }
 

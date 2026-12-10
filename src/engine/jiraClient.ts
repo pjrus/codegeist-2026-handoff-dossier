@@ -602,3 +602,94 @@ export async function createContinuityGapJiraTask(params: {
   const data = (await res.json()) as { key?: string };
   return { key: String(data.key ?? '') };
 }
+
+export async function linkConfluencePageToJiraIssue(params: {
+  issueKey: string;
+  pageId: string;
+  pageTitle: string;
+  pageUrl: string;
+}): Promise<void> {
+  const res = await api.asUser().requestJira(route`/rest/api/3/issue/${params.issueKey}/remotelink`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      globalId: `appId=baton&pageId=${params.pageId}`,
+      application: { type: 'com.atlassian.confluence', name: 'Confluence' },
+      relationship: 'mentioned in',
+      object: {
+        url: params.pageUrl,
+        title: params.pageTitle,
+      },
+    }),
+  });
+  if (!res.ok) {
+    const msg = await res.text();
+    throw new Error(`Failed to link Confluence page to ${params.issueKey} (${res.status}): ${msg.slice(0, 160)}`);
+  }
+}
+
+export async function createBackupDocReviewJiraTask(params: {
+  projectKey: string;
+  pageId: string;
+  pageTitle: string;
+  pageUrl: string;
+  assigneeAccountId: string;
+  outgoingDisplayName: string;
+  notes?: string;
+}): Promise<{ key: string }> {
+  const descriptionLines = [
+    `Backup documentation review requested via Baton — Knowledge Gap Remediation Workbench.`,
+    `Solo-maintained Confluence page: "${params.pageTitle}"`,
+    `Current sole editor: ${params.outgoingDisplayName}`,
+    `Page URL: ${params.pageUrl}`,
+    '',
+    `Action Items:`,
+    `- Review the runbook/spec and verify steps are up to date.`,
+    `- Make a small co-edit or add your backup contact info so Bus Factor increases from 1 to 2+.`,
+    params.notes?.trim() ? `Manager Notes: ${params.notes.trim()}` : '',
+  ].filter(Boolean);
+
+  const res = await api.asUser().requestJira(route`/rest/api/3/issue`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fields: {
+        project: { key: params.projectKey },
+        issuetype: { name: 'Task' },
+        summary: `[Baton Doc Review] Co-own solo runbook: ${params.pageTitle.slice(0, 80)}`,
+        priority: { name: 'High' },
+        assignee: params.assigneeAccountId ? { accountId: params.assigneeAccountId } : undefined,
+        labels: ['baton-doc-backup-review'],
+        description: {
+          type: 'doc',
+          version: 1,
+          content: descriptionLines.map((line) => ({
+            type: 'paragraph',
+            content: [{ type: 'text', text: line }],
+          })),
+        },
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    const msg = await res.text();
+    throw new Error(`Failed to create doc review task (${res.status}): ${msg.slice(0, 160)}`);
+  }
+
+  const created = (await res.json()) as { key?: string };
+  const key = String(created.key ?? '');
+  if (key && params.pageId && params.pageUrl) {
+    try {
+      await linkConfluencePageToJiraIssue({
+        issueKey: key,
+        pageId: params.pageId,
+        pageTitle: params.pageTitle,
+        pageUrl: params.pageUrl,
+      });
+    } catch {
+      // Non-fatal if remote link fails
+    }
+  }
+  return { key };
+}

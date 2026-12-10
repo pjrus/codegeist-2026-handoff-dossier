@@ -1,17 +1,21 @@
 import {
+  createConfluenceRunbookStub,
   fetchConfluencePagesForUser,
+  listConfluencePagesBySpaceKey,
   listConfluenceSpaces,
   publishConfluenceHandoffDossier,
 } from './confluenceClient';
 import { getHandoffPlanById, listHandoffHistory, saveHandoffPlan } from './historyStore';
 import {
   countOpenWipByAssignee,
+  createBackupDocReviewJiraTask,
   createContinuityGapJiraTask,
   fetchOpenIssuesForProject,
   fetchOpenIssuesForUser,
   fetchSingleIssue,
   findOpenContinuityGapTask,
   getCurrentUser,
+  linkConfluencePageToJiraIssue,
   listAssignableUsers,
   listJiraProjects,
   postJiraComment,
@@ -28,12 +32,14 @@ import {
 import { fetchTeamworkGraphSignals, ingestHandoffPlanToTeamworkGraph } from './twgClient';
 import {
   AnalyzedTicket,
+  BulkDraftRunbooksResult,
   BusFactorMemberRow,
   CreateContinuityGapTaskInput,
   CreateContinuityGapTaskResult,
   ExecuteHandoffInput,
   ExecutedHandoffPlan,
   ExecutedTicketResult,
+  GapRemediationResult,
   HandoffPreview,
   JiraIssueSnapshot,
   JiraUser,
@@ -747,6 +753,151 @@ export async function createContinuityGapMitigationTask(
     issueKey: created.key,
     summary: input.summary,
     message: `Created ${created.key} to close continuity gaps for ${input.targetDisplayName}.`,
+  };
+}
+
+export async function listSpacePagesForLinking(spaceKey?: string) {
+  return listConfluencePagesBySpaceKey(spaceKey);
+}
+
+/**
+ * Drafts a structured Confluence Runbook stub pre-populated with a Jira issue's context,
+ * blockers, and recent comments, then attaches it back to the Jira issue via Remote Link.
+ */
+export async function draftAndLinkRunbookForTicket(params: {
+  issueKey: string;
+  spaceId: string;
+}): Promise<GapRemediationResult> {
+  const issue = await fetchSingleIssue(params.issueKey);
+  const blockers = issue.links
+    .filter((l) => l.isBlocker)
+    .map((l) => `${l.type} ${l.linkedIssueKey}: ${l.linkedIssueSummary}`);
+
+  const page = await createConfluenceRunbookStub({
+    spaceId: params.spaceId,
+    issueKey: issue.key,
+    summary: issue.summary,
+    priority: issue.priority,
+    status: issue.status,
+    dueDate: issue.dueDate,
+    ownerName: issue.assignee?.displayName ?? 'Unassigned',
+    blockers,
+    comments: issue.comments.map((c) => ({
+      author: c.authorDisplayName,
+      excerpt: c.excerpt,
+    })),
+  });
+
+  await linkConfluencePageToJiraIssue({
+    issueKey: issue.key,
+    pageId: page.id,
+    pageTitle: page.title,
+    pageUrl: page.url,
+  });
+
+  try {
+    await postJiraComment(
+      issue.key,
+      `[Baton Knowledge Gap Closed]\nAuto-drafted and linked Confluence runbook: ${page.title}\n${page.url}`
+    );
+  } catch {
+    // Non-fatal if comment fails
+  }
+
+  return {
+    success: true,
+    action: 'draft_runbook',
+    targetId: issue.key,
+    pageId: page.id,
+    pageTitle: page.title,
+    pageUrl: page.url,
+    message: `Drafted & linked Confluence runbook for ${issue.key}.`,
+  };
+}
+
+export async function bulkDraftAndLinkRunbooks(params: {
+  issueKeys: string[];
+  spaceId: string;
+}): Promise<BulkDraftRunbooksResult> {
+  const succeeded: Array<{ issueKey: string; pageTitle: string; pageUrl: string }> = [];
+  const failed: Array<{ issueKey: string; error: string }> = [];
+
+  for (const issueKey of params.issueKeys.slice(0, 10)) {
+    try {
+      const res = await draftAndLinkRunbookForTicket({ issueKey, spaceId: params.spaceId });
+      succeeded.push({
+        issueKey,
+        pageTitle: res.pageTitle ?? issueKey,
+        pageUrl: res.pageUrl ?? '',
+      });
+    } catch (err) {
+      failed.push({
+        issueKey,
+        error: err instanceof Error ? err.message : 'Draft failed',
+      });
+    }
+  }
+
+  return {
+    succeeded,
+    failed,
+    message: `Drafted & linked ${succeeded.length} Confluence runbook${succeeded.length === 1 ? '' : 's'}${failed.length > 0 ? ` (${failed.length} failed)` : ''}.`,
+  };
+}
+
+export async function linkExistingDocToTicket(params: {
+  issueKey: string;
+  pageId: string;
+  pageTitle: string;
+  pageUrl: string;
+}): Promise<GapRemediationResult> {
+  await linkConfluencePageToJiraIssue(params);
+  return {
+    success: true,
+    action: 'link_existing',
+    targetId: params.issueKey,
+    pageId: params.pageId,
+    pageTitle: params.pageTitle,
+    pageUrl: params.pageUrl,
+    message: `Linked "${params.pageTitle}" to ${params.issueKey}.`,
+  };
+}
+
+export async function nudgeOwnerForTicketDoc(params: {
+  issueKey: string;
+  outgoingDisplayName: string;
+}): Promise<GapRemediationResult> {
+  await postJiraComment(
+    params.issueKey,
+    `[Baton Documentation Request]\nHi ${params.outgoingDisplayName} — this high-priority commitment currently has no linked Confluence specification or runbook. Please link an existing doc or capture critical context before handoff so your backup owner can ship with confidence.`
+  );
+  return {
+    success: true,
+    action: 'nudge_owner',
+    targetId: params.issueKey,
+    message: `Posted a documentation nudge comment on ${params.issueKey}.`,
+  };
+}
+
+export async function assignBackupDocReview(params: {
+  projectKey: string;
+  pageId: string;
+  pageTitle: string;
+  pageUrl: string;
+  assigneeAccountId: string;
+  outgoingDisplayName: string;
+  notes?: string;
+}): Promise<GapRemediationResult> {
+  const created = await createBackupDocReviewJiraTask(params);
+  return {
+    success: true,
+    action: 'backup_review',
+    targetId: params.pageId,
+    createdIssueKey: created.key,
+    pageId: params.pageId,
+    pageTitle: params.pageTitle,
+    pageUrl: params.pageUrl,
+    message: `Created backup review task ${created.key} for "${params.pageTitle}".`,
   };
 }
 

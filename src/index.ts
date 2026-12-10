@@ -2,12 +2,18 @@ import Resolver from '@forge/resolver';
 import {
   analyzeTeamBusFactor,
   analyzeUserHandoff,
+  assignBackupDocReview,
+  bulkDraftAndLinkRunbooks,
   createContinuityGapMitigationTask,
+  draftAndLinkRunbookForTicket,
   executeBatchHandoff,
   getStudioBootstrapData,
   getTicketContinuityBrief,
   getWelcomeBackDiff,
+  linkExistingDocToTicket,
   listHandoffHistory,
+  listSpacePagesForLinking,
+  nudgeOwnerForTicketDoc,
   reclaimHandoffTickets,
 } from './engine/handoffService';
 import { CreateContinuityGapTaskInput, ExecuteHandoffInput } from './engine/types';
@@ -58,6 +64,49 @@ resolver.define('getTeamBusFactor', async (req) => {
 resolver.define('createContinuityGapTask', async (req) => {
   const payload = req.payload as CreateContinuityGapTaskInput;
   return createContinuityGapMitigationTask(payload);
+});
+
+resolver.define('listSpacePages', async (req) => {
+  const payload = (req.payload ?? {}) as { spaceKey?: string };
+  return listSpacePagesForLinking(payload.spaceKey);
+});
+
+resolver.define('draftAndLinkRunbook', async (req) => {
+  const payload = req.payload as { issueKey: string; spaceId: string };
+  return draftAndLinkRunbookForTicket(payload);
+});
+
+resolver.define('bulkDraftRunbooks', async (req) => {
+  const payload = req.payload as { issueKeys: string[]; spaceId: string };
+  return bulkDraftAndLinkRunbooks(payload);
+});
+
+resolver.define('linkExistingDoc', async (req) => {
+  const payload = req.payload as {
+    issueKey: string;
+    pageId: string;
+    pageTitle: string;
+    pageUrl: string;
+  };
+  return linkExistingDocToTicket(payload);
+});
+
+resolver.define('nudgeOwnerForDoc', async (req) => {
+  const payload = req.payload as { issueKey: string; outgoingDisplayName: string };
+  return nudgeOwnerForTicketDoc(payload);
+});
+
+resolver.define('assignBackupDocReview', async (req) => {
+  const payload = req.payload as {
+    projectKey: string;
+    pageId: string;
+    pageTitle: string;
+    pageUrl: string;
+    assigneeAccountId: string;
+    outgoingDisplayName: string;
+    notes?: string;
+  };
+  return assignBackupDocReview(payload);
 });
 
 resolver.define('seedSampleScenario', async (req) => {

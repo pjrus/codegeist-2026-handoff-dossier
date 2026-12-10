@@ -103,6 +103,15 @@ export interface TribalKnowledgeGap {
   severity: 'High' | 'Medium';
   reason: string;
   url?: string;
+  issueKey?: string;
+  priority?: string;
+  dueDate?: string;
+  riskScore?: number;
+  riskLevel?: RiskLevel;
+  blockerCount?: number;
+  commentCount?: number;
+  lastUpdated?: string;
+  spaceKey?: string;
 }
 
 export interface HandoffPreview {
@@ -254,5 +263,22 @@ export interface CreateContinuityGapTaskResult {
   duplicateFound: boolean;
   issueKey?: string;
   summary: string;
+  message: string;
+}
+
+export interface GapRemediationResult {
+  success: boolean;
+  action: 'draft_runbook' | 'link_existing' | 'nudge_owner' | 'backup_review';
+  targetId: string;
+  pageId?: string;
+  pageTitle?: string;
+  pageUrl?: string;
+  createdIssueKey?: string;
+  message: string;
+}
+
+export interface BulkDraftRunbooksResult {
+  succeeded: Array<{ issueKey: string; pageTitle: string; pageUrl: string }>;
+  failed: Array<{ issueKey: string; error: string }>;
   message: string;
 }

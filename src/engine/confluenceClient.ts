@@ -184,3 +184,117 @@ export async function publishConfluenceHandoffDossier(params: {
     return undefined;
   }
 }
+
+export async function listConfluencePagesBySpaceKey(
+  spaceKey?: string
+): Promise<Array<{ id: string; title: string; url: string; spaceKey?: string }>> {
+  try {
+    const cql = spaceKey
+      ? `type = page AND space = "${spaceKey}" ORDER BY lastmodified DESC`
+      : `type = page ORDER BY lastmodified DESC`;
+    const res = await api
+      .asUser()
+      .requestConfluence(route`/wiki/rest/api/content/search?cql=${cql}&limit=25&expand=space`);
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      _links?: { base?: string };
+      results?: Array<Record<string, unknown>>;
+    };
+    const base = data._links?.base ?? '';
+    return (data.results ?? []).map((p) => {
+      const space = (p.space ?? {}) as Record<string, unknown>;
+      const links = (p._links ?? {}) as Record<string, unknown>;
+      const webui = String(links.webui ?? '');
+      return {
+        id: String(p.id ?? ''),
+        title: String(p.title ?? 'Untitled Page'),
+        url: webui.startsWith('http') ? webui : `${base}${webui}`,
+        spaceKey: space.key ? String(space.key) : undefined,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function createConfluenceRunbookStub(params: {
+  spaceId: string;
+  issueKey: string;
+  summary: string;
+  priority: string;
+  status: string;
+  dueDate?: string;
+  ownerName: string;
+  blockers: string[];
+  comments: Array<{ author: string; excerpt: string }>;
+}): Promise<{ id: string; title: string; url: string }> {
+  const dateStamp = `${new Date().toISOString().slice(0, 10)}-${String(Date.now()).slice(-4)}`;
+  const cleanSummary = params.summary.replace(/^\[Baton Sample\]\s*/i, '').slice(0, 72);
+  const title = `Runbook: ${params.issueKey} — ${cleanSummary} (${dateStamp})`;
+
+  const blockersHtml =
+    params.blockers.length > 0
+      ? `<ul>${params.blockers.map((b) => `<li>${escapeHtml(b)}</li>`).join('')}</ul>`
+      : `<p>No active Jira blocker links detected.</p>`;
+
+  const commentsHtml =
+    params.comments.length > 0
+      ? `<ul>${params.comments
+          .slice(-5)
+          .map((c) => `<li><strong>${escapeHtml(c.author)}:</strong> ${escapeHtml(c.excerpt)}</li>`)
+          .join('')}</ul>`
+      : `<p>No recent Jira comments captured yet — add tribal context below before handoff.</p>`;
+
+  const storageBody = [
+    `<p><strong>Auto-drafted by Baton — Knowledge Gap Remediation Workbench</strong></p>`,
+    `<h2>Commitment Overview</h2>`,
+    `<ul>`,
+    `<li><strong>Jira Issue:</strong> ${escapeHtml(params.issueKey)} — ${escapeHtml(params.summary)}</li>`,
+    `<li><strong>Primary Owner:</strong> ${escapeHtml(params.ownerName)}</li>`,
+    `<li><strong>Status / Priority:</strong> ${escapeHtml(params.status)} · ${escapeHtml(params.priority)}</li>`,
+    params.dueDate ? `<li><strong>Target Due Date:</strong> ${escapeHtml(params.dueDate)}</li>` : '',
+    `</ul>`,
+    `<h2>Dependencies &amp; Blockers</h2>`,
+    blockersHtml,
+    `<h2>Captured Discussion &amp; Tribal Context</h2>`,
+    commentsHtml,
+    `<h2>Operational Checklist (Complete Before Leave)</h2>`,
+    `<ul>`,
+    `<li>Confirm key stakeholders &amp; escalation contacts.</li>`,
+    `<li>Document rollback / failover steps or approval gates.</li>`,
+    `<li>Verify backup owner has access to required tools and permissions.</li>`,
+    `</ul>`,
+  ].join('');
+
+  const res = await api.asUser().requestConfluence(route`/wiki/api/v2/pages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      spaceId: params.spaceId,
+      status: 'current',
+      title,
+      body: {
+        representation: 'storage',
+        value: storageBody,
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Confluence runbook creation failed (${res.status}): ${errText.slice(0, 160)}`);
+  }
+
+  const created = (await res.json()) as {
+    id?: string;
+    title?: string;
+    _links?: { base?: string; webui?: string };
+  };
+  const base = created._links?.base ?? '';
+  const webui = created._links?.webui ?? '';
+  return {
+    id: String(created.id ?? ''),
+    title: String(created.title ?? title),
+    url: webui.startsWith('http') ? webui : `${base}${webui}`,
+  };
+}

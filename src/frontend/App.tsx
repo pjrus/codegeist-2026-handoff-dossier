@@ -48,6 +48,7 @@ import {
 } from '../engine/types';
 import { BusFactorTab } from './BusFactorTab';
 import { IssueContinuityPanel } from './IssueContinuityPanel';
+import { TribalGapsTab } from './TribalGapsTab';
 
 interface BootstrapData {
   currentUser: JiraUser;
@@ -635,7 +636,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
             </Tab>
             <Tab>Bus Factor Radar</Tab>
             <Tab>
-              Tribal Knowledge Gaps{' '}
+              Knowledge Gaps{' '}
               {preview ? <Badge appearance="important">{preview.gaps.length}</Badge> : null}
             </Tab>
             <Tab>
@@ -831,43 +832,17 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
             />
           </TabPanel>
 
-          {/* Tab 3: Tribal Knowledge Gaps */}
+          {/* Tab 3: Knowledge Gap Remediation Workbench */}
           <TabPanel>
-            <Box paddingBlockStart="space.200">
-              {!preview ? (
-                <Text>Run an analysis first to inspect tribal knowledge gaps.</Text>
-              ) : preview.gaps.length === 0 ? (
-                <SectionMessage appearance="success" title="No tribal knowledge gaps detected">
-                  <Text>
-                    Every active high-priority ticket has linked documentation, and no
-                    solo-maintained Confluence pages were flagged.
-                  </Text>
-                </SectionMessage>
-              ) : (
-                <Stack space="space.150">
-                  {preview.gaps.map((gap) => (
-                    <Box key={`${gap.kind}-${gap.id}`} xcss={cardRowStyle}>
-                      <Stack space="space.050">
-                        <Inline space="space.100" alignBlock="center">
-                          <Lozenge appearance={gap.severity === 'High' ? 'removed' : 'moved'}>
-                            {gap.kind === 'solo_maintained_doc'
-                              ? 'Solo Confluence Doc'
-                              : 'Undocumented Ticket'}
-                          </Lozenge>
-                          <Strong>{gap.title}</Strong>
-                        </Inline>
-                        <Text>{gap.reason}</Text>
-                        {gap.url ? (
-                          <Link href={gap.url} openNewTab>
-                            Open Confluence Page
-                          </Link>
-                        ) : null}
-                      </Stack>
-                    </Box>
-                  ))}
-                </Stack>
-              )}
-            </Box>
+            <TribalGapsTab
+              preview={preview}
+              selectedSpaceId={selectedSpaceId}
+              confluenceSpaces={bootstrap?.confluenceSpaces ?? []}
+              projectKey={selectedProjectKey}
+              defaultProjectKey={bootstrap?.projects[0]?.key ?? ''}
+              users={bootstrap?.users ?? []}
+              onRemediated={() => runAnalysis(selectedUserId, selectedProjectKey)}
+            />
           </TabPanel>
 
           {/* Tab 3: Handoff History & Audit Log */}
