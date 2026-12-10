@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./assets/logo.png" alt="Instant Handoff & Continuity Dossier Logo" width="128" />
+</p>
+
 # Instant Handoff & Continuity Dossier — Codegeist 2026
 
 > **Build with context. Ship with confidence.**  
@@ -36,6 +40,7 @@ When a team member goes on planned leave, takes an unexpected absence, or transi
 - [**ROADMAP.md**](./ROADMAP.md) — 13-day solo execution schedule, milestone checklists, and bonus-track gates.
 - [**ARCHITECTURE.md**](./ARCHITECTURE.md) — System design, cross-product data flow, Rovo/TWG/MCP boundaries, and security/scope checklist.
 - [**FORGE_MCP_SETUP.md**](./FORGE_MCP_SETUP.md) — Step-by-step guide to adding the official Atlassian Forge MCP Server to your AI coding assistant.
+- [**AGENTS.md**](./AGENTS.md) — Coding agent instructions, non-negotiable architecture constraints, and bonus-track guardrails.
 - [**LICENSE**](./LICENSE) — MIT License.
 
 ## Pre-Coding Setup Prerequisites
