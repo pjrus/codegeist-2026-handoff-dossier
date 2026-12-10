@@ -25,6 +25,15 @@ modules:
       title: Baton Continuity Card
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
 
+  confluence:globalPage:
+    - key: baton-confluence-handoff-studio
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: Baton — Handoff Studio
+      route: baton-handoff-studio
+
   rovo:agent:
     - key: baton-handoff-agent
       name: Baton Handoff Concierge
