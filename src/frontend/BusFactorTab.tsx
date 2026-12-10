@@ -246,9 +246,6 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
           key: `${member.accountId}-actions`,
           content: (
             <ButtonGroup>
-              <Button appearance="subtle" onClick={() => setSelectedMember(member)}>
-                View Profile
-              </Button>
               {!member.isUnassigned ? (
                 <Button appearance="primary" onClick={() => onPrepHandoff(member.accountId)}>
                   Prep Handoff
