@@ -163,8 +163,36 @@ export interface ExecutedHandoffPlan {
   confluenceDossierTitle?: string;
   twgIngested: boolean;
   twgEntityId?: string;
+  reclaimedAt?: string;
   notes?: string;
   tickets: ExecutedTicketResult[];
+}
+
+export interface WelcomeBackTicketDiff {
+  issueKey: string;
+  summary: string;
+  currentStatus: string;
+  isDone: boolean;
+  currentAssigneeName: string;
+  newCommentsCount: number;
+  latestCommentExcerpt?: string;
+}
+
+export interface WelcomeBackDiff {
+  planId: string;
+  outgoingDisplayName: string;
+  executedAt: string;
+  resolvedCount: number;
+  stillOpenCount: number;
+  totalNewComments: number;
+  tickets: WelcomeBackTicketDiff[];
+}
+
+export interface ReclaimResult {
+  planId: string;
+  reclaimedKeys: string[];
+  failedKeys: string[];
+  reclaimedAt: string;
 }
 
 export interface SeedScenarioResult {

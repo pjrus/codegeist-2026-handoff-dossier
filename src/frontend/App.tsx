@@ -41,9 +41,12 @@ import {
   HandoffPreview,
   JiraProjectSummary,
   JiraUser,
+  ReclaimResult,
   RiskLevel,
   SeedScenarioResult,
+  WelcomeBackDiff,
 } from '../engine/types';
+import { IssueContinuityPanel } from './IssueContinuityPanel';
 
 interface BootstrapData {
   currentUser: JiraUser;
@@ -140,8 +143,20 @@ function compactFactorLabel(label: string): string {
 
 export const App: React.FC = () => {
   const productContext = useProductContext();
-  const contextProjectKey =
-    (productContext?.extension as { project?: { key?: string } } | undefined)?.project?.key;
+  const extension = productContext?.extension as
+    | { project?: { key?: string }; issue?: { key?: string } }
+    | undefined;
+  const contextIssueKey = extension?.issue?.key;
+  const contextProjectKey = extension?.project?.key;
+
+  if (contextIssueKey) {
+    return <IssueContinuityPanel issueKey={contextIssueKey} />;
+  }
+
+  return <HandoffStudio contextProjectKey={contextProjectKey} />;
+};
+
+const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjectKey }) => {
 
   const [bootstrap, setBootstrap] = useState<BootstrapData | null>(null);
   const [loadingBootstrap, setLoadingBootstrap] = useState(true);
@@ -167,6 +182,14 @@ export const App: React.FC = () => {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const [history, setHistory] = useState<ExecutedHandoffPlan[]>([]);
+
+  const [rovoFallbackOpen, setRovoFallbackOpen] = useState(false);
+  const [rovoFallbackPrompt, setRovoFallbackPrompt] = useState('');
+
+  const [welcomeBackLoading, setWelcomeBackLoading] = useState(false);
+  const [welcomeBackDiff, setWelcomeBackDiff] = useState<WelcomeBackDiff | null>(null);
+  const [reclaiming, setReclaiming] = useState(false);
+  const [reclaimBanner, setReclaimBanner] = useState<string | null>(null);
 
   const loadBootstrap = async (projectScope?: string) => {
     setLoadingBootstrap(true);
@@ -311,10 +334,16 @@ export const App: React.FC = () => {
   };
 
   const handleOpenRovoAgent = async () => {
+    const prompt = preview
+      ? `Summarize the highest-risk commitments and tribal knowledge gaps for ${preview.outgoingUser.displayName} (accountId: ${preview.outgoingUser.accountId}) and suggest who should take over first.`
+      : 'Analyze handoff risks for my open Jira commitments and flag any tribal knowledge gaps.';
+    setRovoFallbackPrompt(prompt);
     try {
-      const prompt = preview
-        ? `Summarize the highest-risk commitments and tribal knowledge gaps for ${preview.outgoingUser.displayName} (accountId: ${preview.outgoingUser.accountId}) and suggest who should take over first.`
-        : 'Analyze handoff risks for my open Jira commitments and flag any tribal knowledge gaps.';
+      const enabled = await rovo.isEnabled();
+      if (!enabled) {
+        setRovoFallbackOpen(true);
+        return;
+      }
       await rovo.open({
         type: 'forge',
         agentName: 'Baton Handoff Concierge',
@@ -322,7 +351,44 @@ export const App: React.FC = () => {
         prompt,
       });
     } catch {
-      setErrorMessage('Rovo chat sidebar is not enabled on this site.');
+      setRovoFallbackOpen(true);
+    }
+  };
+
+  const handleOpenWelcomeBack = async (planId: string) => {
+    setWelcomeBackLoading(true);
+    setErrorMessage(null);
+    setReclaimBanner(null);
+    try {
+      const diff = await invoke<WelcomeBackDiff>('getWelcomeBackDiff', { planId });
+      setWelcomeBackDiff(diff);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Unable to load Welcome Back diff for this plan.'
+      );
+    } finally {
+      setWelcomeBackLoading(false);
+    }
+  };
+
+  const handleReclaimOpenTickets = async () => {
+    if (!welcomeBackDiff) return;
+    setReclaiming(true);
+    setErrorMessage(null);
+    try {
+      const res = await invoke<ReclaimResult>('reclaimTickets', {
+        planId: welcomeBackDiff.planId,
+      });
+      setReclaimBanner(
+        `Welcome back! Reclaimed ${res.reclaimedKeys.length} open ticket(s) (${res.reclaimedKeys.join(', ') || 'none'}) and posted welcome-back continuity comments.`
+      );
+      setWelcomeBackDiff(null);
+      const refreshedHistory = await invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 });
+      setHistory(refreshedHistory);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to reclaim tickets.');
+    } finally {
+      setReclaiming(false);
     }
   };
 
@@ -790,46 +856,169 @@ export const App: React.FC = () => {
           {/* Tab 3: Handoff History & Audit Log */}
           <TabPanel>
             <Box paddingBlockStart="space.200">
-              {history.length === 0 ? (
-                <SectionMessage appearance="information" title="No handoffs executed yet">
-                  <Text>
-                    Executed Handoff Plans are automatically persisted in Forge KVS so managers and
-                    Rovo Agents can audit continuity history anytime.
-                  </Text>
-                </SectionMessage>
-              ) : (
-                <Stack space="space.150">
-                  {history.map((plan) => (
-                    <Box key={plan.id} xcss={cardRowStyle}>
+              <Stack space="space.200">
+                {reclaimBanner ? (
+                  <SectionMessage appearance="success" title="Return-to-Work Reclaim Complete">
+                    <Text>{reclaimBanner}</Text>
+                  </SectionMessage>
+                ) : null}
+
+                {history.length === 0 ? (
+                  <SectionMessage appearance="information" title="No handoffs executed yet">
+                    <Text>
+                      Executed Handoff Plans are automatically persisted in Forge KVS so managers
+                      and Rovo Agents can audit continuity history anytime.
+                    </Text>
+                  </SectionMessage>
+                ) : (
+                  <Stack space="space.150">
+                    {history.map((plan) => (
+                      <Box key={plan.id} xcss={cardRowStyle}>
+                        <Stack space="space.100">
+                          <Inline spread="space-between" alignBlock="center">
+                            <Inline space="space.100" alignBlock="center">
+                              <Strong>{plan.outgoingDisplayName}</Strong>
+                              <Lozenge appearance="success">
+                                {`${plan.reassignedCount}/${plan.totalTickets} reassigned`}
+                              </Lozenge>
+                              {plan.twgIngested ? (
+                                <Lozenge appearance="inprogress">TWG Logged</Lozenge>
+                              ) : null}
+                              {plan.reclaimedAt ? (
+                                <Lozenge appearance="moved">Reclaimed</Lozenge>
+                              ) : null}
+                            </Inline>
+                            <Inline space="space.100" alignBlock="center">
+                              <Text>{plan.executedAt.slice(0, 16).replace('T', ' ')}</Text>
+                              <Button
+                                appearance="default"
+                                isDisabled={welcomeBackLoading}
+                                onClick={() => handleOpenWelcomeBack(plan.id)}
+                              >
+                                {welcomeBackLoading ? 'Loading Diff...' : 'Welcome Back & Reclaim'}
+                              </Button>
+                            </Inline>
+                          </Inline>
+                          <Text>
+                            {`Scope: ${plan.projectKey ?? 'All Projects'} · High/Critical Risk: ${plan.criticalOrHighRiskCount} · Tribal Gaps: ${plan.tribalKnowledgeGapCount}`}
+                          </Text>
+                          {plan.confluenceDossierUrl ? (
+                            <Link href={plan.confluenceDossierUrl} openNewTab>
+                              {plan.confluenceDossierTitle ?? 'Open Confluence Handoff Dossier'}
+                            </Link>
+                          ) : null}
+                        </Stack>
+                      </Box>
+                    ))}
+                  </Stack>
+                )}
+              </Stack>
+            </Box>
+          </TabPanel>
+        </Tabs>
+
+        {/* Welcome Back "While You Were Out" Diff Modal */}
+        <ModalTransition>
+          {welcomeBackDiff ? (
+            <Modal onClose={() => setWelcomeBackDiff(null)}>
+              <ModalHeader>
+                <ModalTitle>
+                  Welcome Back — {welcomeBackDiff.outgoingDisplayName}
+                </ModalTitle>
+              </ModalHeader>
+              <ModalBody>
+                <Stack space="space.200">
+                  <SectionMessage
+                    appearance="discovery"
+                    title={`While You Were Out: ${welcomeBackDiff.resolvedCount} resolved · ${welcomeBackDiff.stillOpenCount} still open · ${welcomeBackDiff.totalNewComments} new comment(s)`}
+                  >
+                    <Text>
+                      Live status diff since handoff on{' '}
+                      {welcomeBackDiff.executedAt.slice(0, 16).replace('T', ' ')}.
+                    </Text>
+                  </SectionMessage>
+                  {welcomeBackDiff.tickets.map((t) => (
+                    <Box key={t.issueKey} xcss={cardRowStyle}>
                       <Stack space="space.050">
                         <Inline spread="space-between" alignBlock="center">
                           <Inline space="space.100" alignBlock="center">
-                            <Strong>{plan.outgoingDisplayName}</Strong>
-                            <Lozenge appearance="success">
-                              {`${plan.reassignedCount}/${plan.totalTickets} reassigned`}
+                            <Link href={`/browse/${t.issueKey}`} openNewTab>
+                              <Strong>{t.issueKey}</Strong>
+                            </Link>
+                            <Lozenge appearance={t.isDone ? 'success' : 'inprogress'}>
+                              {t.currentStatus}
                             </Lozenge>
-                            {plan.twgIngested ? (
-                              <Lozenge appearance="inprogress">TWG Logged</Lozenge>
-                            ) : null}
                           </Inline>
-                          <Text>{plan.executedAt.slice(0, 16).replace('T', ' ')}</Text>
+                          <Text>{`Owner: ${t.currentAssigneeName}`}</Text>
                         </Inline>
+                        <Text>{t.summary}</Text>
                         <Text>
-                          {`Scope: ${plan.projectKey ?? 'All Projects'} · High/Critical Risk: ${plan.criticalOrHighRiskCount} · Tribal Gaps: ${plan.tribalKnowledgeGapCount}`}
+                          {t.newCommentsCount > 0
+                            ? `${t.newCommentsCount} new comment(s) — Latest: "${t.latestCommentExcerpt ?? ''}"`
+                            : 'No new comments since handoff.'}
                         </Text>
-                        {plan.confluenceDossierUrl ? (
-                          <Link href={plan.confluenceDossierUrl} openNewTab>
-                            {plan.confluenceDossierTitle ?? 'Open Confluence Handoff Dossier'}
-                          </Link>
-                        ) : null}
                       </Stack>
                     </Box>
                   ))}
                 </Stack>
-              )}
-            </Box>
-          </TabPanel>
-        </Tabs>
+              </ModalBody>
+              <ModalFooter>
+                <Button appearance="subtle" onClick={() => setWelcomeBackDiff(null)}>
+                  Close
+                </Button>
+                <Button
+                  appearance="primary"
+                  isDisabled={reclaiming || welcomeBackDiff.stillOpenCount === 0}
+                  onClick={handleReclaimOpenTickets}
+                >
+                  {reclaiming
+                    ? 'Reclaiming Open Tickets...'
+                    : `Reclaim ${welcomeBackDiff.stillOpenCount} Still-Open Ticket(s)`}
+                </Button>
+              </ModalFooter>
+            </Modal>
+          ) : null}
+        </ModalTransition>
+
+        {/* Rovo Fallback Brief Modal (when Rovo Chat sidebar is inactive on a dev site) */}
+        <ModalTransition>
+          {rovoFallbackOpen ? (
+            <Modal onClose={() => setRovoFallbackOpen(false)}>
+              <ModalHeader>
+                <ModalTitle>Baton Handoff Concierge (Rovo Agent)</ModalTitle>
+              </ModalHeader>
+              <ModalBody>
+                <Stack space="space.150">
+                  <SectionMessage
+                    appearance="information"
+                    title="Rovo Chat Sidebar Not Active on This Dev Site"
+                  >
+                    <Text>
+                      The <Strong>Baton Handoff Concierge</Strong> Rovo Agent is deployed in your
+                      manifest, but Rovo Chat is not yet enabled on this site. Activate Rovo in{' '}
+                      <Strong>admin.atlassian.com → Products → Rovo</Strong> (or open Rovo Chat from
+                      the top nav bar) to converse with it directly.
+                    </Text>
+                  </SectionMessage>
+                  <Text>
+                    <Strong>Ready-to-Use Rovo Prompt:</Strong>
+                  </Text>
+                  <Text>{rovoFallbackPrompt}</Text>
+                  {preview ? (
+                    <Text>
+                      {`Current Snapshot: ${preview.totalOpenTickets} open commitments · ${preview.criticalOrHighRiskCount} Critical/High risk · ${preview.tribalKnowledgeGapCount} undocumented tickets · ${preview.soloMaintainedDocCount} solo Confluence docs.`}
+                    </Text>
+                  ) : null}
+                </Stack>
+              </ModalBody>
+              <ModalFooter>
+                <Button appearance="primary" onClick={() => setRovoFallbackOpen(false)}>
+                  Got It
+                </Button>
+              </ModalFooter>
+            </Modal>
+          ) : null}
+        </ModalTransition>
 
         {/* Preview Confirmation Modal */}
         <ModalTransition>

@@ -16,6 +16,14 @@ modules:
       render: native
       title: Baton Handoff Studio
 
+  jira:issuePanel:
+    - key: baton-issue-continuity-panel
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: Baton Continuity Card
+
   rovo:agent:
     - key: baton-handoff-agent
       name: Baton Handoff Concierge
@@ -47,6 +55,7 @@ modules:
         - analyze-user-handoff
         - get-ticket-continuity-brief
         - get-handoff-history
+        - get-welcome-back-brief
         - execute-ticket-handoff
         - publish-handoff-dossier
 
@@ -57,6 +66,7 @@ modules:
         - analyze-user-handoff
         - get-ticket-continuity-brief
         - get-handoff-history
+        - get-welcome-back-brief
 
   action:
     - key: analyze-user-handoff
@@ -109,6 +119,20 @@ modules:
           type: number
           required: false
           description: Maximum number of recent handoff plans to return (default 10).
+
+    - key: get-welcome-back-brief
+      name: Get Welcome Back Catch-Up Brief
+      function: rovo-welcome-back
+      actionVerb: GET
+      description: >-
+        Computes a live "While You Were Out" diff for a previously executed Handoff Plan,
+        showing which tickets were resolved, which remain open to reclaim, and new comments added.
+      inputs:
+        planId:
+          title: Handoff Plan ID
+          type: string
+          required: false
+          description: Optional Handoff Plan ID (defaults to the most recent executed plan).
 
     - key: execute-ticket-handoff
       name: Execute Single Ticket Handoff
@@ -170,6 +194,8 @@ modules:
       handler: index.getTicketContinuityBriefAction
     - key: rovo-handoff-history
       handler: index.getHandoffHistoryAction
+    - key: rovo-welcome-back
+      handler: index.getWelcomeBackBriefAction
     - key: rovo-exec-handoff
       handler: index.executeTicketHandoffAction
     - key: rovo-publish-dossier

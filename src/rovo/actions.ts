@@ -3,6 +3,7 @@ import {
   executeBatchHandoff,
   executeSingleTicketHandoff,
   getTicketContinuityBrief,
+  getWelcomeBackDiff,
   listHandoffHistory,
 } from '../engine/handoffService';
 
@@ -75,6 +76,10 @@ export async function getHandoffHistoryAction(payload: { limit?: number }) {
       twgIngested: p.twgIngested,
     })),
   };
+}
+
+export async function getWelcomeBackBriefAction(payload: { planId?: string }) {
+  return getWelcomeBackDiff(payload?.planId || undefined);
 }
 
 export async function executeTicketHandoffAction(payload: {

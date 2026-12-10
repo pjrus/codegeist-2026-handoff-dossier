@@ -3,7 +3,7 @@ import {
   listConfluenceSpaces,
   publishConfluenceHandoffDossier,
 } from './confluenceClient';
-import { listHandoffHistory, saveHandoffPlan } from './historyStore';
+import { getHandoffPlanById, listHandoffHistory, saveHandoffPlan } from './historyStore';
 import {
   countOpenWipByAssignee,
   fetchOpenIssuesForUser,
@@ -28,6 +28,9 @@ import {
   ExecutedTicketResult,
   HandoffPreview,
   JiraUser,
+  ReclaimResult,
+  WelcomeBackDiff,
+  WelcomeBackTicketDiff,
 } from './types';
 
 export async function getStudioBootstrapData(scopedProjectKey?: string) {
@@ -347,6 +350,107 @@ export async function executeBatchHandoff(
 
   await saveHandoffPlan(plan);
   return plan;
+}
+
+export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDiff> {
+  const plan = planId
+    ? await getHandoffPlanById(planId)
+    : (await listHandoffHistory(1))[0];
+
+  if (!plan) {
+    throw new Error('No executed handoff plan found to generate a Welcome Back diff.');
+  }
+
+  const executedMs = new Date(plan.executedAt).getTime();
+
+  const tickets: WelcomeBackTicketDiff[] = await Promise.all(
+    plan.tickets.map(async (t) => {
+      try {
+        const live = await fetchSingleIssue(t.issueKey);
+        const newComments = live.comments.filter((c) => {
+          const ts = new Date(c.created).getTime();
+          return !Number.isNaN(ts) && ts > executedMs;
+        });
+        const isDone = live.statusCategory.toLowerCase() === 'done';
+        return {
+          issueKey: live.key,
+          summary: live.summary,
+          currentStatus: live.status,
+          isDone,
+          currentAssigneeName: live.assignee?.displayName ?? 'Unassigned',
+          newCommentsCount: newComments.length,
+          latestCommentExcerpt:
+            newComments.length > 0 ? newComments[newComments.length - 1].excerpt : undefined,
+        };
+      } catch {
+        return {
+          issueKey: t.issueKey,
+          summary: t.summary,
+          currentStatus: 'Unknown',
+          isDone: false,
+          currentAssigneeName: t.newAssigneeDisplayName,
+          newCommentsCount: 0,
+        };
+      }
+    })
+  );
+
+  const resolvedCount = tickets.filter((t) => t.isDone).length;
+  const stillOpenCount = tickets.length - resolvedCount;
+  const totalNewComments = tickets.reduce((sum, t) => sum + t.newCommentsCount, 0);
+
+  return {
+    planId: plan.id,
+    outgoingDisplayName: plan.outgoingDisplayName,
+    executedAt: plan.executedAt,
+    resolvedCount,
+    stillOpenCount,
+    totalNewComments,
+    tickets,
+  };
+}
+
+export async function reclaimHandoffTickets(params: {
+  planId: string;
+  issueKeys?: string[];
+}): Promise<ReclaimResult> {
+  const plan = await getHandoffPlanById(params.planId);
+  if (!plan) {
+    throw new Error(`Handoff plan ${params.planId} not found.`);
+  }
+
+  const diff = await getWelcomeBackDiff(plan.id);
+  const openKeys = diff.tickets.filter((t) => !t.isDone).map((t) => t.issueKey);
+  const targetKeys =
+    params.issueKeys && params.issueKeys.length > 0
+      ? params.issueKeys.filter((k) => openKeys.includes(k))
+      : openKeys;
+
+  const reclaimedKeys: string[] = [];
+  const failedKeys: string[] = [];
+
+  for (const key of targetKeys) {
+    try {
+      await reassignJiraIssue(key, plan.outgoingAccountId);
+      await postJiraComment(
+        key,
+        `[Baton Welcome Back]\nReclaimed by ${plan.outgoingDisplayName} after returning from leave/transition (Handoff Plan ${plan.id}).`
+      );
+      reclaimedKeys.push(key);
+    } catch {
+      failedKeys.push(key);
+    }
+  }
+
+  const reclaimedAt = new Date().toISOString();
+  await saveHandoffPlan({ ...plan, reclaimedAt });
+
+  return {
+    planId: plan.id,
+    reclaimedKeys,
+    failedKeys,
+    reclaimedAt,
+  };
 }
 
 export { listHandoffHistory };

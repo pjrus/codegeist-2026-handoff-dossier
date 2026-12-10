@@ -3,7 +3,10 @@ import {
   analyzeUserHandoff,
   executeBatchHandoff,
   getStudioBootstrapData,
+  getTicketContinuityBrief,
+  getWelcomeBackDiff,
   listHandoffHistory,
+  reclaimHandoffTickets,
 } from './engine/handoffService';
 import { ExecuteHandoffInput } from './engine/types';
 import { seedSampleHandoffScenario } from './seeder/sampleScenario';
@@ -30,6 +33,21 @@ resolver.define('getHistory', async (req) => {
   return listHandoffHistory(payload.limit ?? 15);
 });
 
+resolver.define('getTicketBrief', async (req) => {
+  const payload = (req.payload ?? {}) as { issueKey: string };
+  return getTicketContinuityBrief(payload.issueKey);
+});
+
+resolver.define('getWelcomeBackDiff', async (req) => {
+  const payload = (req.payload ?? {}) as { planId?: string };
+  return getWelcomeBackDiff(payload.planId);
+});
+
+resolver.define('reclaimTickets', async (req) => {
+  const payload = (req.payload ?? {}) as { planId: string; issueKeys?: string[] };
+  return reclaimHandoffTickets(payload);
+});
+
 resolver.define('seedSampleScenario', async (req) => {
   const payload = (req.payload ?? {}) as { projectKey: string; spaceId?: string };
   return seedSampleHandoffScenario({
@@ -45,5 +63,6 @@ export {
   executeTicketHandoffAction,
   getHandoffHistoryAction,
   getTicketContinuityBriefAction,
+  getWelcomeBackBriefAction,
   publishHandoffDossierAction,
 } from './rovo/actions';
