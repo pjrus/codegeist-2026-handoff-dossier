@@ -21,6 +21,7 @@ import {
   listJiraProjects,
   postJiraComment,
   reassignJiraIssue,
+  resolveAbsoluteSiteUrl,
 } from './jiraClient';
 import {
   buildContinuityBriefText,
@@ -913,17 +914,21 @@ export async function draftAndLinkRunbookForTicket(params: {
     })),
   });
 
+  const absolutePageUrl = await resolveAbsoluteSiteUrl(
+    page.url || `/wiki/pages/${page.id}`
+  );
+
   await linkConfluencePageToJiraIssue({
     issueKey: issue.key,
     pageId: page.id,
     pageTitle: page.title,
-    pageUrl: page.url,
+    pageUrl: absolutePageUrl,
   });
 
   try {
     await postJiraComment(
       issue.key,
-      `[Baton Knowledge Gap Closed]\nAuto-drafted and linked Confluence runbook: ${page.title}\n${page.url}`
+      `[Baton Knowledge Gap Closed]\nAuto-drafted and linked Confluence runbook: ${page.title}\n${absolutePageUrl}`
     );
   } catch {
     // Non-fatal if comment fails
@@ -935,7 +940,7 @@ export async function draftAndLinkRunbookForTicket(params: {
     targetId: issue.key,
     pageId: page.id,
     pageTitle: page.title,
-    pageUrl: page.url,
+    pageUrl: absolutePageUrl,
     message: `Drafted & linked Confluence runbook for ${issue.key}.`,
   };
 }

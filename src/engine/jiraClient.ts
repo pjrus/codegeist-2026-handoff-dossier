@@ -507,16 +507,16 @@ export async function createContinuityGapJiraTask(params: {
   return { key: String(data.key ?? '') };
 }
 
-async function resolveAbsoluteSiteUrl(url: string): Promise<string> {
+export async function resolveAbsoluteSiteUrl(url: string): Promise<string> {
   const trimmed = url.trim();
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
   try {
-    const res = await api.asUser().requestJira(route`/rest/api/3/myself`);
+    const res = await api.asUser().requestJira(route`/rest/api/3/serverInfo`);
     if (res.ok) {
-      const data = (await res.json()) as { self?: string };
-      if (typeof data.self === 'string' && /^https?:\/\//i.test(data.self)) {
-        const origin = new URL(data.self).origin;
-        return `${origin}${trimmed.startsWith('/') ? '' : '/'}${trimmed}`;
+      const data = (await res.json()) as { baseUrl?: string };
+      if (typeof data.baseUrl === 'string' && /^https?:\/\//i.test(data.baseUrl)) {
+        const base = data.baseUrl.replace(/\/+$/, '');
+        return `${base}${trimmed.startsWith('/') ? '' : '/'}${trimmed}`;
       }
     }
   } catch {

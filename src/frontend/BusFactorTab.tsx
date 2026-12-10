@@ -71,6 +71,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const scanRequestIdRef = useRef(0);
+  const lastScannedProjectRef = useRef<string | null>(null);
 
   // Preview-then-Create Continuity Gap Task Modal state
   const [gapTarget, setGapTarget] = useState<BusFactorMemberRow | null>(null);
@@ -90,6 +91,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
         projectKey: projectKey || undefined,
       });
       if (reqId !== scanRequestIdRef.current) return;
+      lastScannedProjectRef.current = projectKey;
       setReport(data);
     } catch (err) {
       if (reqId !== scanRequestIdRef.current) return;
@@ -102,7 +104,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
   };
 
   useEffect(() => {
-    if (!selectedMember) {
+    if (!selectedMember && lastScannedProjectRef.current !== projectKey) {
       void runScan();
     }
   }, [projectKey, selectedMember]);

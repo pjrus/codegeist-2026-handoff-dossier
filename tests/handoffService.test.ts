@@ -21,6 +21,9 @@ const mockJira = vi.hoisted(() => ({
   createContinuityGapJiraTask: vi.fn(),
   linkConfluencePageToJiraIssue: vi.fn(),
   createBackupDocReviewJiraTask: vi.fn(),
+  resolveAbsoluteSiteUrl: vi.fn(async (url: string) =>
+    /^https?:\/\//i.test(url) ? url : `https://demo.atlassian.net${url.startsWith('/') ? '' : '/'}${url}`
+  ),
 }));
 
 const mockConfluence = vi.hoisted(() => ({
