@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@forge/bridge';
 import {
   Box,
@@ -32,6 +32,7 @@ import {
   BusFactorMemberRow,
   BusFactorStatus,
   CreateContinuityGapTaskResult,
+  JiraProjectSummary,
   JiraUser,
   TeamBusFactorReport,
 } from '../engine/types';
@@ -45,7 +46,7 @@ import {
 
 interface BusFactorTabProps {
   projectKey: string;
-  defaultProjectKey: string;
+  projects: JiraProjectSummary[];
   users: JiraUser[];
   onPrepHandoff: (accountId: string) => void;
 }
@@ -58,16 +59,18 @@ function statusAppearance(status: BusFactorStatus): 'removed' | 'moved' | 'succe
 
 export const BusFactorTab: React.FC<BusFactorTabProps> = ({
   projectKey,
-  defaultProjectKey,
+  projects,
   users,
   onPrepHandoff,
 }) => {
   const [report, setReport] = useState<TeamBusFactorReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const scanRequestIdRef = useRef(0);
 
   // Preview-then-Create Continuity Gap Task Modal state
   const [gapTarget, setGapTarget] = useState<BusFactorMemberRow | null>(null);
+  const [taskProjectKey, setTaskProjectKey] = useState('');
   const [taskSummary, setTaskSummary] = useState('');
   const [taskAssigneeId, setTaskAssigneeId] = useState('');
   const [taskNotes, setTaskNotes] = useState('');
@@ -75,27 +78,38 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
   const [taskResult, setTaskResult] = useState<CreateContinuityGapTaskResult | null>(null);
 
   const runScan = async () => {
+    const reqId = ++scanRequestIdRef.current;
     setLoading(true);
     setError(null);
     try {
       const data = await invoke<TeamBusFactorReport>('getTeamBusFactor', {
         projectKey: projectKey || undefined,
       });
+      if (reqId !== scanRequestIdRef.current) return;
       setReport(data);
     } catch (err) {
+      if (reqId !== scanRequestIdRef.current) return;
       setError(err instanceof Error ? err.message : 'Bus Factor scan failed.');
     } finally {
-      setLoading(false);
+      if (reqId === scanRequestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    runScan();
+    void runScan();
   }, [projectKey]);
 
   const openGapTaskModal = (member: BusFactorMemberRow) => {
     const gapTotal = member.undocumentedTicketCount + member.soloMaintainedDocCount;
+    const inferredProject =
+      projectKey ||
+      member.undocumentedTicketKeys[0]?.split('-')[0] ||
+      projects[0]?.key ||
+      '';
     setGapTarget(member);
+    setTaskProjectKey(inferredProject);
     setTaskSummary(
       `[Baton Continuity] Close Bus Factor gaps for ${member.displayName} (${gapTotal} item${gapTotal === 1 ? '' : 's'})`
     );
@@ -109,9 +123,8 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
 
   const handleCreateGapTask = async () => {
     if (!gapTarget) return;
-    const effectiveProject = projectKey || defaultProjectKey;
-    if (!effectiveProject) {
-      setError('Select a Jira project scope before creating a Continuity Gap Task.');
+    if (!taskProjectKey) {
+      setError('Select a target Jira project before creating a Continuity Gap Task.');
       return;
     }
 
@@ -119,7 +132,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
     setError(null);
     try {
       const res = await invoke<CreateContinuityGapTaskResult>('createContinuityGapTask', {
-        projectKey: effectiveProject,
+        projectKey: taskProjectKey,
         targetAccountId: gapTarget.accountId,
         targetDisplayName: gapTarget.displayName,
         assigneeAccountId: taskAssigneeId,
@@ -136,6 +149,11 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
       setCreatingTask(false);
     }
   };
+
+  const projectOptions = projects.map((p) => ({
+    label: `${p.name} (${p.key})`,
+    value: p.key,
+  }));
 
   const assigneeOptions = users.map((u) => ({
     label: u.displayName,
@@ -154,7 +172,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
 
   const tableRows = (report?.members ?? []).map((member) => {
     const hasGaps = member.undocumentedTicketCount > 0 || member.soloMaintainedDocCount > 0;
-    const effectiveProject = projectKey || defaultProjectKey;
+    const hasAnyProject = Boolean(projectKey || projects.length > 0);
     return {
       key: member.accountId,
       cells: [
@@ -228,7 +246,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
               ) : null}
               <Button
                 appearance="default"
-                isDisabled={!hasGaps || !effectiveProject}
+                isDisabled={!hasGaps || !hasAnyProject}
                 onClick={() => openGapTaskModal(member)}
               >
                 Create Gap Task
@@ -393,6 +411,18 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
                   </SectionMessage>
 
                   <Stack space="space.050">
+                    <Label labelFor="gap-task-project">Target Jira Project</Label>
+                    <Select
+                      inputId="gap-task-project"
+                      options={projectOptions}
+                      value={projectOptions.find((o) => o.value === taskProjectKey)}
+                      onChange={(opt) => {
+                        if (opt && typeof opt.value === 'string') setTaskProjectKey(opt.value);
+                      }}
+                    />
+                  </Stack>
+
+                  <Stack space="space.050">
                     <Label labelFor="gap-task-summary">Jira Task Summary</Label>
                     <Textfield
                       id="gap-task-summary"
@@ -454,7 +484,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
                 </Button>
                 <Button
                   appearance="primary"
-                  isDisabled={creatingTask}
+                  isDisabled={creatingTask || !taskProjectKey}
                   onClick={handleCreateGapTask}
                 >
                   {creatingTask ? 'Creating Task...' : 'Create Jira Task'}

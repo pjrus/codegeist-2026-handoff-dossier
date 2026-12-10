@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, rovo } from '@forge/bridge';
 import {
   Badge,
@@ -136,8 +136,12 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
   const [welcomeBackLoading, setWelcomeBackLoading] = useState(false);
   const [welcomeBackDiff, setWelcomeBackDiff] = useState<WelcomeBackDiff | null>(null);
   const [reclaiming, setReclaiming] = useState(false);
-  const [reclaimBanner, setReclaimBanner] = useState<string | null>(null);
+  const [reclaimBanner, setReclaimBanner] = useState<{
+    appearance: 'success' | 'warning';
+    message: string;
+  } | null>(null);
   const [activeTab, setActiveTab] = useState<number>(0);
+  const analysisRequestIdRef = useRef(0);
 
   const loadBootstrap = async (projectScope?: string) => {
     setLoadingBootstrap(true);
@@ -164,19 +168,27 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
     void loadBootstrap(contextProjectKey);
   }, [contextProjectKey]);
 
-  const runAnalysis = async (accountIdOverride?: string, projectKeyOverride?: string) => {
+  const runAnalysis = async (
+    accountIdOverride?: string,
+    projectKeyOverride?: string,
+    preserveExecutionBanner = false
+  ) => {
     const targetUser = accountIdOverride ?? selectedUserId;
     const targetProject = projectKeyOverride ?? selectedProjectKey;
     if (!targetUser) return;
 
+    const reqId = ++analysisRequestIdRef.current;
     setAnalyzing(true);
     setErrorMessage(null);
-    setExecutionResult(null);
+    if (!preserveExecutionBanner) {
+      setExecutionResult(null);
+    }
     try {
       const result = await invoke<HandoffPreview>('analyzeHandoff', {
         accountId: targetUser,
         projectKey: targetProject || undefined,
       });
+      if (reqId !== analysisRequestIdRef.current) return;
       setPreview(result);
 
       const initialAssignments: Record<string, string> = {};
@@ -191,9 +203,12 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
       setSelectedKeys(initialSelected);
       setFilterMode('all');
     } catch (err) {
+      if (reqId !== analysisRequestIdRef.current) return;
       setErrorMessage(err instanceof Error ? err.message : 'Failed to analyze handoff context.');
     } finally {
-      setAnalyzing(false);
+      if (reqId === analysisRequestIdRef.current) {
+        setAnalyzing(false);
+      }
     }
   };
 
@@ -204,11 +219,8 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
 
   const readinessRatio = useMemo(() => {
     if (!preview || preview.tickets.length === 0) return 0;
-    const covered = preview.tickets.filter(
-      (t) => selectedKeys[t.issue.key] && Boolean(assignments[t.issue.key])
-    ).length;
-    return covered / preview.tickets.length;
-  }, [preview, selectedKeys, assignments]);
+    return selectedTickets.length / preview.tickets.length;
+  }, [preview, selectedTickets]);
 
   const filteredTickets = useMemo(() => {
     if (!preview) return [];
@@ -247,7 +259,11 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
       });
 
       setExecutionResult(plan);
-      const refreshedHistory = await invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 });
+      setSelectedKeys({});
+      const [refreshedHistory] = await Promise.all([
+        invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 }),
+        runAnalysis(preview.outgoingUser.accountId, selectedProjectKey, true),
+      ]);
       setHistory(refreshedHistory);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to execute handoff.');
@@ -327,9 +343,17 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
       const res = await invoke<ReclaimResult>('reclaimTickets', {
         planId: welcomeBackDiff.planId,
       });
-      setReclaimBanner(
-        `Welcome back! Reclaimed ${res.reclaimedKeys.length} open ticket(s) (${res.reclaimedKeys.join(', ') || 'none'}) and posted welcome-back continuity comments.`
-      );
+      if (res.failedKeys.length > 0) {
+        setReclaimBanner({
+          appearance: 'warning',
+          message: `Reclaimed ${res.reclaimedKeys.length} ticket(s) (${res.reclaimedKeys.join(', ') || 'none'}), but ${res.failedKeys.length} ticket(s) failed (${res.failedKeys.join(', ')}). Check Jira permissions and retry.`,
+        });
+      } else {
+        setReclaimBanner({
+          appearance: 'success',
+          message: `Welcome back! Reclaimed ${res.reclaimedKeys.length} open ticket(s) (${res.reclaimedKeys.join(', ') || 'none'}) and posted welcome-back continuity comments.`,
+        });
+      }
       setWelcomeBackDiff(null);
       const refreshedHistory = await invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 });
       setHistory(refreshedHistory);
@@ -437,7 +461,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
               </Inline>
               <ProgressBar
                 value={t.riskScore / 100}
-                appearance={t.riskScore >= 75 ? 'default' : t.riskScore >= 50 ? 'default' : 'success'}
+                appearance={t.riskScore >= 50 ? 'default' : 'success'}
                 ariaLabel={`Risk score ${t.riskScore} out of 100`}
               />
               <TagGroup>
@@ -767,7 +791,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
           <TabPanel>
             <BusFactorTab
               projectKey={selectedProjectKey}
-              defaultProjectKey={bootstrap?.projects[0]?.key ?? ''}
+              projects={bootstrap?.projects ?? []}
               users={bootstrap?.users ?? []}
               onPrepHandoff={(accountId) => {
                 setSelectedUserId(accountId);
@@ -784,19 +808,26 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
               selectedSpaceId={selectedSpaceId}
               confluenceSpaces={bootstrap?.confluenceSpaces ?? []}
               projectKey={selectedProjectKey}
-              defaultProjectKey={bootstrap?.projects[0]?.key ?? ''}
+              projects={bootstrap?.projects ?? []}
               users={bootstrap?.users ?? []}
               onRemediated={() => runAnalysis(selectedUserId, selectedProjectKey)}
             />
           </TabPanel>
 
-          {/* Tab 3: Handoff History & Audit Log */}
+          {/* Tab 4: Handoff History & Audit Log */}
           <TabPanel>
             <Box paddingBlockStart="space.200">
               <Stack space="space.200">
                 {reclaimBanner ? (
-                  <SectionMessage appearance="success" title="Return-to-Work Reclaim Complete">
-                    <Text>{reclaimBanner}</Text>
+                  <SectionMessage
+                    appearance={reclaimBanner.appearance}
+                    title={
+                      reclaimBanner.appearance === 'warning'
+                        ? 'Return-to-Work Reclaim Partially Completed'
+                        : 'Return-to-Work Reclaim Complete'
+                    }
+                  >
+                    <Text>{reclaimBanner.message}</Text>
                   </SectionMessage>
                 ) : null}
 

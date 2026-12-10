@@ -54,6 +54,10 @@ import {
   getWelcomeBackDiff,
   reclaimHandoffTickets,
 } from '../src/engine/handoffService';
+import {
+  executeTicketHandoffAction,
+  publishHandoffDossierAction,
+} from '../src/rovo/actions';
 
 const alex: JiraUser = { accountId: 'acc-alex', displayName: 'Alex Rivera' };
 const maya: JiraUser = { accountId: 'acc-maya', displayName: 'Maya Chen' };
@@ -111,6 +115,15 @@ describe('Priority consistency between Risk Score and Tribal Gap detection', () 
     expect(isHighOrActiveIssue(blockerTodo)).toBe(true);
     const { riskFactors } = computeRiskScore(blockerTodo, 0);
     expect(riskFactors.some((f) => f.label.includes('No linked Confluence spec'))).toBe(true);
+  });
+
+  it('distinguishes Due today from Overdue commitment using UTC calendar dates', () => {
+    const afternoonUtc = new Date('2026-12-10T18:00:00Z');
+    const dueToday = computeRiskScore(makeIssue({ dueDate: '2026-12-10' }), 1, afternoonUtc);
+    const overdue = computeRiskScore(makeIssue({ dueDate: '2026-12-09' }), 1, afternoonUtc);
+    expect(dueToday.riskFactors.some((f) => f.label === 'Due today')).toBe(true);
+    expect(dueToday.riskFactors.some((f) => f.label === 'Overdue commitment')).toBe(false);
+    expect(overdue.riskFactors.some((f) => f.label === 'Overdue commitment')).toBe(true);
   });
 });
 
@@ -323,5 +336,85 @@ describe('Handoff service orchestration', () => {
     expect(alexRow?.undocumentedTicketKeys).toEqual(['REL-1']);
     expect(alexRow?.topBackup?.accountId).toBe('acc-maya');
     expect(alexRow?.topBackup?.score).toBeGreaterThanOrEqual(8);
+  });
+
+  it('reports selective handoff totalTickets as executedTickets.length instead of totalOpenTickets', async () => {
+    mockJira.fetchOpenIssuesForUser.mockResolvedValue([
+      makeIssue({ key: 'REL-1' }),
+      makeIssue({ key: 'REL-2' }),
+      makeIssue({ key: 'REL-3' }),
+    ]);
+    mockJira.reassignJiraIssue.mockResolvedValue(undefined);
+    mockJira.postJiraComment.mockResolvedValue(undefined);
+
+    const plan = await executeBatchHandoff({
+      outgoingAccountId: 'acc-alex',
+      projectKey: 'REL',
+      assignments: [{ issueKey: 'REL-1', newAssigneeAccountId: 'acc-maya' }],
+    });
+
+    expect(plan.totalTickets).toBe(1);
+    expect(plan.reassignedCount).toBe(1);
+  });
+
+  it('does not mark plan Reclaimed when reclaim fails for any ticket', async () => {
+    const savedPlan: ExecutedHandoffPlan = {
+      id: 'plan-fail',
+      executedAt: '2026-12-01T00:00:00Z',
+      executedByAccountId: 'acc-maya',
+      outgoingAccountId: 'acc-alex',
+      outgoingDisplayName: 'Alex Rivera',
+      totalTickets: 1,
+      reassignedCount: 1,
+      criticalOrHighRiskCount: 1,
+      tribalKnowledgeGapCount: 0,
+      twgIngested: false,
+      tickets: [
+        {
+          issueKey: 'REL-9',
+          summary: 'Protected ticket',
+          riskLevel: 'High',
+          riskScore: 60,
+          newAssigneeAccountId: 'acc-maya',
+          newAssigneeDisplayName: 'Maya Chen',
+          reassigned: true,
+          commentPosted: true,
+        },
+      ],
+    };
+    mockHistory.getHandoffPlanById.mockResolvedValue(savedPlan);
+    mockJira.fetchSingleIssue.mockResolvedValue(
+      makeIssue({ key: 'REL-9', status: 'In Progress', statusCategory: 'indeterminate', assignee: maya })
+    );
+    mockJira.reassignJiraIssue.mockRejectedValue(new Error('403 Forbidden'));
+
+    const res = await reclaimHandoffTickets({ planId: 'plan-fail' });
+    expect(res.reclaimedKeys).toEqual([]);
+    expect(res.failedKeys).toEqual(['REL-9']);
+    expect(mockHistory.saveHandoffPlan).not.toHaveBeenCalled();
+  });
+
+  it('Rovo publishHandoffDossierAction publishes a non-destructive draft by default and validates inputs', async () => {
+    const missingSpace = await publishHandoffDossierAction({ accountId: 'acc-alex' });
+    expect('error' in missingSpace).toBe(true);
+
+    const missingAssignee = await executeTicketHandoffAction({ issueKey: 'REL-1' });
+    expect('error' in missingAssignee).toBe(true);
+
+    mockJira.fetchOpenIssuesForUser.mockResolvedValue([makeIssue({ key: 'REL-1' })]);
+    mockConfluence.publishConfluenceHandoffDossier.mockResolvedValue({
+      id: 'page-77',
+      title: 'Baton Handoff Dossier — Alex Rivera (draft)',
+      url: 'https://demo.atlassian.net/wiki/spaces/ENG/pages/77',
+    });
+
+    const draft = await publishHandoffDossierAction({
+      accountId: 'acc-alex',
+      spaceId: 'space-1',
+    });
+
+    expect('mode' in draft && draft.mode).toBe('draft');
+    expect(mockJira.reassignJiraIssue).not.toHaveBeenCalled();
+    expect(mockConfluence.publishConfluenceHandoffDossier).toHaveBeenCalledTimes(1);
   });
 });

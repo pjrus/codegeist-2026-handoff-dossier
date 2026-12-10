@@ -322,12 +322,64 @@ export async function executeSingleTicketHandoff(params: {
   };
 }
 
+/**
+ * Non-destructive Confluence Handoff Dossier publisher (used by Rovo when the user
+ * asks for a dossier without explicitly confirming Jira reassignments).
+ */
+export async function publishDraftHandoffDossier(params: {
+  preview: HandoffPreview;
+  spaceId: string;
+  handoffNotes?: string;
+}): Promise<{
+  mode: 'draft';
+  outgoingUser: string;
+  totalOpenTickets: number;
+  confluenceDossierUrl?: string;
+  confluenceDossierTitle?: string;
+  message: string;
+}> {
+  const { preview, spaceId, handoffNotes } = params;
+  const draftTickets: ExecutedTicketResult[] = preview.tickets.map((t) => ({
+    issueKey: t.issue.key,
+    summary: t.issue.summary,
+    riskLevel: t.riskLevel,
+    riskScore: t.riskScore,
+    newAssigneeAccountId: t.defaultReplacementAccountId ?? '',
+    newAssigneeDisplayName:
+      t.recommendedReplacements[0]?.displayName ?? 'Pending manager selection',
+    reassigned: false,
+    commentPosted: false,
+    error: 'Draft only (not reassigned)',
+  }));
+
+  const dossier = await publishConfluenceHandoffDossier({
+    spaceId,
+    preview,
+    executedTickets: draftTickets,
+    handoffNotes,
+  });
+
+  return {
+    mode: 'draft',
+    outgoingUser: preview.outgoingUser.displayName,
+    totalOpenTickets: preview.totalOpenTickets,
+    confluenceDossierUrl: dossier?.url,
+    confluenceDossierTitle: dossier?.title,
+    message: dossier?.url
+      ? `Published draft Confluence Handoff Dossier (${dossier.title}) without modifying Jira tickets.`
+      : 'Could not publish Confluence Handoff Dossier — check Confluence space permissions.',
+  };
+}
+
 export async function executeBatchHandoff(
-  input: ExecuteHandoffInput
+  input: ExecuteHandoffInput,
+  existingPreview?: HandoffPreview
 ): Promise<ExecutedHandoffPlan> {
   const [executor, preview] = await Promise.all([
     getCurrentUser(),
-    analyzeUserHandoff(input.outgoingAccountId, input.projectKey),
+    existingPreview
+      ? Promise.resolve(existingPreview)
+      : analyzeUserHandoff(input.outgoingAccountId, input.projectKey),
   ]);
 
   const ticketByKey = new Map(preview.tickets.map((t) => [t.issue.key, t]));
@@ -391,7 +443,8 @@ export async function executeBatchHandoff(
     });
   }
 
-  const planId = `plan-${Date.now()}`;
+  const randomSuffix = Math.random().toString(36).slice(2, 6);
+  const planId = `plan-${Date.now()}-${randomSuffix}`;
   const plan: ExecutedHandoffPlan = {
     id: planId,
     executedAt: new Date().toISOString(),
@@ -399,7 +452,7 @@ export async function executeBatchHandoff(
     outgoingAccountId: preview.outgoingUser.accountId,
     outgoingDisplayName: preview.outgoingUser.displayName,
     projectKey: input.projectKey,
-    totalTickets: preview.totalOpenTickets,
+    totalTickets: executedTickets.length,
     reassignedCount: executedTickets.filter((t) => t.reassigned).length,
     criticalOrHighRiskCount: preview.criticalOrHighRiskCount,
     tribalKnowledgeGapCount: preview.tribalKnowledgeGapCount,
@@ -426,8 +479,10 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
 
   const executedMs = new Date(plan.executedAt).getTime();
 
-  const tickets: WelcomeBackTicketDiff[] = await Promise.all(
-    plan.tickets.map(async (t) => {
+  const tickets: WelcomeBackTicketDiff[] = await mapWithConcurrency(
+    plan.tickets,
+    4,
+    async (t) => {
       try {
         const live = await fetchSingleIssue(t.issueKey);
         const newComments = live.comments.filter((c) => {
@@ -455,7 +510,7 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
           newCommentsCount: 0,
         };
       }
-    })
+    }
   );
 
   const resolvedCount = tickets.filter((t) => t.isDone).length;
@@ -492,7 +547,7 @@ export async function reclaimHandoffTickets(params: {
   const reclaimedKeys: string[] = [];
   const failedKeys: string[] = [];
 
-  for (const key of targetKeys) {
+  await mapWithConcurrency(targetKeys, 4, async (key) => {
     try {
       await reassignJiraIssue(key, plan.outgoingAccountId);
       await postJiraComment(
@@ -503,10 +558,12 @@ export async function reclaimHandoffTickets(params: {
     } catch {
       failedKeys.push(key);
     }
-  }
+  });
 
   const reclaimedAt = new Date().toISOString();
-  await saveHandoffPlan({ ...plan, reclaimedAt });
+  if (reclaimedKeys.length > 0 && failedKeys.length === 0) {
+    await saveHandoffPlan({ ...plan, reclaimedAt });
+  }
 
   return {
     planId: plan.id,

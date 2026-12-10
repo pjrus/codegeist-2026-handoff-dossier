@@ -56,11 +56,21 @@ export function computeRiskScore(
   }
 
   if (issue.dueDate) {
-    const dueMs = new Date(issue.dueDate).getTime();
-    if (!Number.isNaN(dueMs)) {
-      const daysUntilDue = Math.ceil((dueMs - now.getTime()) / MS_PER_DAY);
-      if (daysUntilDue <= 0) {
+    const match = issue.dueDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    const dueUtcMidnight = match
+      ? Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+      : new Date(issue.dueDate).getTime();
+    if (!Number.isNaN(dueUtcMidnight)) {
+      const todayUtcMidnight = Date.UTC(
+        now.getUTCFullYear(),
+        now.getUTCMonth(),
+        now.getUTCDate()
+      );
+      const daysUntilDue = Math.round((dueUtcMidnight - todayUtcMidnight) / MS_PER_DAY);
+      if (daysUntilDue < 0) {
         factors.push({ label: 'Overdue commitment', points: 25 });
+      } else if (daysUntilDue === 0) {
+        factors.push({ label: 'Due today', points: 25 });
       } else if (daysUntilDue <= 7) {
         factors.push({ label: `Due in ${daysUntilDue}d`, points: 25 });
       } else if (daysUntilDue <= 14) {

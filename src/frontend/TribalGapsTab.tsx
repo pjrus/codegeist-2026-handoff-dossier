@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@forge/bridge';
 import {
   Box,
@@ -33,6 +33,7 @@ import {
   ConfluenceSpaceSummary,
   GapRemediationResult,
   HandoffPreview,
+  JiraProjectSummary,
   JiraUser,
   TribalKnowledgeGap,
 } from '../engine/types';
@@ -49,7 +50,7 @@ interface TribalGapsTabProps {
   selectedSpaceId: string;
   confluenceSpaces: ConfluenceSpaceSummary[];
   projectKey: string;
-  defaultProjectKey: string;
+  projects: JiraProjectSummary[];
   users: JiraUser[];
   onRemediated: () => void;
 }
@@ -68,7 +69,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
   selectedSpaceId,
   confluenceSpaces,
   projectKey,
-  defaultProjectKey,
+  projects,
   users,
   onRemediated,
 }) => {
@@ -93,9 +94,16 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
 
   // Assign Backup Doc Review Modal (for Solo Confluence Docs)
   const [reviewModalGap, setReviewModalGap] = useState<TribalKnowledgeGap | null>(null);
+  const [reviewProjectKey, setReviewProjectKey] = useState<string>('');
   const [reviewAssigneeId, setReviewAssigneeId] = useState<string>('');
   const [reviewNotes, setReviewNotes] = useState<string>('');
   const [creatingReview, setCreatingReview] = useState(false);
+
+  // Reset selections and stale remediation banner when switching outgoing user or project scope
+  useEffect(() => {
+    setSelectedTicketKeys({});
+    setBanner(null);
+  }, [preview?.outgoingUser.accountId, preview?.projectKey]);
 
   const selectedSpace = useMemo(
     () => confluenceSpaces.find((s) => s.id === selectedSpaceId) ?? confluenceSpaces[0],
@@ -103,7 +111,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
   );
 
   const effectiveSpaceId = selectedSpace?.id ?? '';
-  const effectiveProjectKey = projectKey || defaultProjectKey;
+  const hasAnyProject = Boolean(projectKey || projects.length > 0);
 
   const gaps = preview?.gaps ?? [];
   const undocumentedGaps = useMemo(
@@ -303,6 +311,9 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
 
   const openBackupReviewModal = (gap: TribalKnowledgeGap) => {
     setReviewModalGap(gap);
+    const inferredProject =
+      projectKey || preview.tickets[0]?.issue.projectKey || projects[0]?.key || '';
+    setReviewProjectKey(inferredProject);
     const backup =
       users.find((u) => u.accountId !== preview.outgoingUser.accountId) ?? users[0];
     setReviewAssigneeId(backup?.accountId ?? '');
@@ -310,12 +321,12 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
   };
 
   const handleCreateBackupReview = async () => {
-    if (!reviewModalGap || !effectiveProjectKey) return;
+    if (!reviewModalGap || !reviewProjectKey) return;
     setCreatingReview(true);
     setBanner(null);
     try {
       const res = await invoke<GapRemediationResult>('assignBackupDocReview', {
-        projectKey: effectiveProjectKey,
+        projectKey: reviewProjectKey,
         pageId: reviewModalGap.id,
         pageTitle: reviewModalGap.title,
         pageUrl: reviewModalGap.url ?? '',
@@ -482,7 +493,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
             <ButtonGroup>
               <Button
                 appearance="primary"
-                isDisabled={!effectiveProjectKey}
+                isDisabled={!hasAnyProject}
                 onClick={() => openBackupReviewModal(gap)}
               >
                 Assign Backup Review
@@ -507,6 +518,11 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
   const userSelectOptions = users.map((u) => ({
     label: u.displayName,
     value: u.accountId,
+  }));
+
+  const projectSelectOptions = projects.map((p) => ({
+    label: `${p.name} (${p.key})`,
+    value: p.key,
   }));
 
   return (
@@ -738,6 +754,17 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
                     </Text>
                   </SectionMessage>
                   <Stack space="space.050">
+                    <Label labelFor="doc-reviewer-project">Target Jira Project</Label>
+                    <Select
+                      inputId="doc-reviewer-project"
+                      options={projectSelectOptions}
+                      value={projectSelectOptions.find((o) => o.value === reviewProjectKey)}
+                      onChange={(opt) => {
+                        if (opt && typeof opt.value === 'string') setReviewProjectKey(opt.value);
+                      }}
+                    />
+                  </Stack>
+                  <Stack space="space.050">
                     <Label labelFor="doc-reviewer-select">Backup Reviewer</Label>
                     <Select
                       inputId="doc-reviewer-select"
@@ -765,7 +792,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
                 </Button>
                 <Button
                   appearance="primary"
-                  isDisabled={creatingReview || !reviewAssigneeId}
+                  isDisabled={creatingReview || !reviewAssigneeId || !reviewProjectKey}
                   onClick={handleCreateBackupReview}
                 >
                   {creatingReview ? 'Creating Task...' : 'Create Backup Review Task'}

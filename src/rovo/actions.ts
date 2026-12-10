@@ -6,6 +6,7 @@ import {
   getTicketContinuityBrief,
   getWelcomeBackDiff,
   listHandoffHistory,
+  publishDraftHandoffDossier,
 } from '../engine/handoffService';
 
 export async function analyzeUserHandoffAction(payload: {
@@ -43,22 +44,26 @@ export async function analyzeUserHandoffAction(payload: {
   };
 }
 
-export async function getTicketContinuityBriefAction(payload: { issueKey: string }) {
-  if (!payload.issueKey) {
-    return { error: 'issueKey is required' };
+export async function getTicketContinuityBriefAction(payload?: { issueKey?: string }) {
+  if (!payload?.issueKey?.trim()) {
+    return { error: 'issueKey is required (for example, BATON-12).' };
   }
-  const { analyzed, briefText } = await getTicketContinuityBrief(payload.issueKey);
-  return {
-    issueKey: analyzed.issue.key,
-    summary: analyzed.issue.summary,
-    riskScore: analyzed.riskScore,
-    riskLevel: analyzed.riskLevel,
-    riskFactors: analyzed.riskFactors,
-    hasTribalKnowledgeGap: analyzed.hasTribalKnowledgeGap,
-    linkedConfluenceDocs: analyzed.linkedPages.map((p) => ({ title: p.title, url: p.url })),
-    recommendedReplacements: analyzed.recommendedReplacements.slice(0, 3),
-    briefText,
-  };
+  try {
+    const { analyzed, briefText } = await getTicketContinuityBrief(payload.issueKey.trim());
+    return {
+      issueKey: analyzed.issue.key,
+      summary: analyzed.issue.summary,
+      riskScore: analyzed.riskScore,
+      riskLevel: analyzed.riskLevel,
+      riskFactors: analyzed.riskFactors,
+      hasTribalKnowledgeGap: analyzed.hasTribalKnowledgeGap,
+      linkedConfluenceDocs: analyzed.linkedPages.map((p) => ({ title: p.title, url: p.url })),
+      recommendedReplacements: analyzed.recommendedReplacements.slice(0, 3),
+      briefText,
+    };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Unable to fetch ticket brief.' };
+  }
 }
 
 export async function getHandoffHistoryAction(payload: { limit?: number }) {
@@ -109,38 +114,68 @@ export async function getTeamBusFactorAction(payload: { projectKey?: string }) {
   };
 }
 
-export async function executeTicketHandoffAction(payload: {
-  issueKey: string;
-  newAssigneeAccountId: string;
+export async function executeTicketHandoffAction(payload?: {
+  issueKey?: string;
+  newAssigneeAccountId?: string;
   handoffNotes?: string;
 }) {
-  return executeSingleTicketHandoff({
-    issueKey: payload.issueKey,
-    newAssigneeAccountId: payload.newAssigneeAccountId,
-    handoffNotes: payload.handoffNotes,
-  });
+  if (!payload?.issueKey?.trim()) {
+    return { error: 'issueKey is required to execute a ticket handoff.' };
+  }
+  if (!payload?.newAssigneeAccountId?.trim()) {
+    return { error: 'newAssigneeAccountId is required to reassign the ticket.' };
+  }
+  try {
+    return await executeSingleTicketHandoff({
+      issueKey: payload.issueKey.trim(),
+      newAssigneeAccountId: payload.newAssigneeAccountId.trim(),
+      handoffNotes: payload.handoffNotes,
+    });
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Ticket handoff failed.' };
+  }
 }
 
-export async function publishHandoffDossierAction(payload: {
-  accountId: string;
-  spaceId: string;
+export async function publishHandoffDossierAction(payload?: {
+  accountId?: string;
+  spaceId?: string;
   projectKey?: string;
+  executeReassignments?: boolean;
 }) {
-  const preview = await analyzeUserHandoff(
-    payload.accountId || 'current',
-    payload.projectKey || undefined
-  );
-  const assignments = preview.tickets
-    .filter((t) => Boolean(t.defaultReplacementAccountId))
-    .map((t) => ({
-      issueKey: t.issue.key,
-      newAssigneeAccountId: t.defaultReplacementAccountId!,
-    }));
+  if (!payload?.spaceId?.trim()) {
+    return { error: 'spaceId is required to publish a Confluence Handoff Dossier.' };
+  }
+  try {
+    const preview = await analyzeUserHandoff(
+      payload.accountId || 'current',
+      payload.projectKey || undefined
+    );
 
-  return executeBatchHandoff({
-    outgoingAccountId: preview.outgoingUser.accountId,
-    projectKey: payload.projectKey,
-    spaceId: payload.spaceId,
-    assignments,
-  });
+    // Non-destructive draft by default unless executeReassignments is explicitly confirmed
+    if (!payload.executeReassignments) {
+      return await publishDraftHandoffDossier({
+        preview,
+        spaceId: payload.spaceId.trim(),
+      });
+    }
+
+    const assignments = preview.tickets
+      .filter((t) => Boolean(t.defaultReplacementAccountId))
+      .map((t) => ({
+        issueKey: t.issue.key,
+        newAssigneeAccountId: t.defaultReplacementAccountId!,
+      }));
+
+    return await executeBatchHandoff(
+      {
+        outgoingAccountId: preview.outgoingUser.accountId,
+        projectKey: payload.projectKey,
+        spaceId: payload.spaceId.trim(),
+        assignments,
+      },
+      preview
+    );
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Failed to publish Handoff Dossier.' };
+  }
 }
