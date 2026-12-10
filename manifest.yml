@@ -23,6 +23,7 @@ modules:
         function: resolver
       render: native
       title: Baton Continuity Card
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
 
   rovo:agent:
     - key: baton-handoff-agent
