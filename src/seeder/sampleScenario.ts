@@ -117,7 +117,8 @@ export async function seedSampleHandoffScenario(params: {
       },
     ];
 
-    for (const p of pagesToCreate) {
+    for (let idx = 0; idx < pagesToCreate.length; idx++) {
+      const p = pagesToCreate[idx];
       try {
         const res = await api.asUser().requestConfluence(route`/wiki/api/v2/pages`, {
           method: 'POST',
@@ -137,11 +138,33 @@ export async function seedSampleHandoffScenario(params: {
           };
           const base = created._links?.base ?? '';
           const webui = created._links?.webui ?? '';
-          createdConfluencePages.push({
-            id: String(created.id ?? ''),
-            title: String(created.title ?? p.title),
-            url: webui.startsWith('http') ? webui : `${base}${webui}`,
-          });
+          const pageId = String(created.id ?? '');
+          const pageUrl = webui.startsWith('http') ? webui : `${base}${webui}`;
+          const pageTitle = String(created.title ?? p.title);
+          createdConfluencePages.push({ id: pageId, title: pageTitle, url: pageUrl });
+
+          // Auto-link the first Confluence spec to the first seeded Jira issue
+          if (idx === 0 && createdIssueKeys[0] && pageId) {
+            try {
+              await api
+                .asUser()
+                .requestJira(route`/rest/api/3/issue/${createdIssueKeys[0]}/remotelink`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    globalId: `appId=baton&pageId=${pageId}`,
+                    application: { type: 'com.atlassian.confluence', name: 'Confluence' },
+                    relationship: 'mentioned in',
+                    object: {
+                      url: pageUrl || `https://atlassian.net/wiki/pages/${pageId}`,
+                      title: pageTitle,
+                    },
+                  }),
+                });
+            } catch {
+              // Ignore remote link errors on restricted sites
+            }
+          }
         }
       } catch {
         // Ignore if Confluence write fails

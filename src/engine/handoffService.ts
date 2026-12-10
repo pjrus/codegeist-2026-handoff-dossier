@@ -79,6 +79,9 @@ export async function analyzeUserHandoff(
       ? currentUser
       : { accountId: outgoingAccountId, displayName: 'Selected User' });
 
+  const otherTeammates = teammates.filter((t) => t.accountId !== outgoingAccountId);
+  const singleUserMode = otherTeammates.length === 0;
+
   const pageById = new Map(confluenceResult.pages.map((p) => [p.id, p]));
 
   const analyzedTickets: AnalyzedTicket[] = issues
@@ -93,15 +96,25 @@ export async function analyzeUserHandoff(
         ['highest', 'high', 'blocker', 'critical'].includes(issue.priority.toLowerCase());
       const hasTribalKnowledgeGap = linkedPages.length === 0 && isActiveOrHigh;
 
-      const recommendedReplacements = rankReplacementCandidates(
-        issue,
-        linkedPages,
-        issues,
-        teammates,
-        twgEdges,
-        wipByAccountId,
-        outgoingAccountId
-      );
+      const recommendedReplacements = singleUserMode
+        ? [
+            {
+              accountId: currentUser.accountId,
+              displayName: `${currentUser.displayName} (Self-Handoff · Sandbox)`,
+              score: 18,
+              reasons: ['Single-user site fallback', 'Posts full continuity brief & dossier'],
+              currentWip: issues.length,
+            },
+          ]
+        : rankReplacementCandidates(
+            issue,
+            linkedPages,
+            issues,
+            teammates,
+            twgEdges,
+            wipByAccountId,
+            outgoingAccountId
+          );
 
       return {
         issue,
@@ -136,10 +149,11 @@ export async function analyzeUserHandoff(
     soloMaintainedDocCount: soloDocs.length,
     twgSignalCount: twgEdges.length,
     confluenceAvailable: confluenceResult.available,
+    singleUserMode,
     tickets: analyzedTickets,
     gaps,
     soloDocs,
-    availableTeammates: teammates.filter((t) => t.accountId !== outgoingAccountId),
+    availableTeammates: singleUserMode ? [currentUser] : otherTeammates,
   };
 }
 

@@ -115,6 +115,7 @@ export interface HandoffPreview {
   soloMaintainedDocCount: number;
   twgSignalCount: number;
   confluenceAvailable: boolean;
+  singleUserMode: boolean;
   tickets: AnalyzedTicket[];
   gaps: TribalKnowledgeGap[];
   soloDocs: ConfluencePageSnapshot[];
