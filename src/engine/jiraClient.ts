@@ -169,6 +169,9 @@ export async function listJiraProjects(): Promise<JiraProjectSummary[]> {
   }));
 }
 
+const SYSTEM_SERVICE_NAME_RE =
+  /^(oneatlassian|automation for jira|jira service|bitbucket\d*|confluence\d*|atlassian\s+(bot|assist|service))/i;
+
 export async function listAssignableUsers(projectKey?: string): Promise<JiraUser[]> {
   const safeProject = projectKey ? assertSafeKey(projectKey, 'Jira project key') : undefined;
   const res = safeProject
@@ -182,7 +185,14 @@ export async function listAssignableUsers(projectKey?: string): Promise<JiraUser
   if (!res.ok) return [];
   const raw = (await res.json()) as Array<Record<string, unknown>>;
   return raw
-    .filter((u) => u.accountType === 'atlassian' && u.active !== false)
+    .filter((u) => {
+      const name = String(u.displayName ?? '');
+      return (
+        u.accountType === 'atlassian' &&
+        u.active !== false &&
+        !SYSTEM_SERVICE_NAME_RE.test(name.trim())
+      );
+    })
     .map((u) => ({
       accountId: String(u.accountId ?? ''),
       displayName: String(u.displayName ?? 'Unknown User'),

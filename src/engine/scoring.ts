@@ -316,43 +316,68 @@ export function computeWalkAwayRiskScore(params: {
   walkAwayRiskScore: number;
   status: BusFactorStatus;
   riskDrivers: string[];
+  riskBreakdown: RiskFactor[];
 } {
   let score = 0;
   const riskDrivers: string[] = [];
+  const riskBreakdown: RiskFactor[] = [];
 
   if (params.criticalOrHighCount > 0) {
     const pts = Math.min(36, params.criticalOrHighCount * 12);
     score += pts;
-    riskDrivers.push(`${params.criticalOrHighCount} Critical/High ticket${params.criticalOrHighCount === 1 ? '' : 's'}`);
+    const label = `${params.criticalOrHighCount} Critical/High`;
+    riskDrivers.push(label);
+    riskBreakdown.push({
+      label: `${params.criticalOrHighCount} Critical/High ticket${params.criticalOrHighCount === 1 ? '' : 's'}`,
+      points: pts,
+    });
   }
 
   if (params.blockedOrBlockingCount > 0) {
     const pts = Math.min(18, params.blockedOrBlockingCount * 9);
     score += pts;
-    riskDrivers.push(`${params.blockedOrBlockingCount} blocker dependency`);
+    const label = `${params.blockedOrBlockingCount} blocker${params.blockedOrBlockingCount === 1 ? '' : 's'}`;
+    riskDrivers.push(label);
+    riskBreakdown.push({
+      label: `${params.blockedOrBlockingCount} blocker dependenc${params.blockedOrBlockingCount === 1 ? 'y' : 'ies'}`,
+      points: pts,
+    });
   }
 
   if (params.undocumentedTicketCount > 0) {
     const pts = Math.min(24, params.undocumentedTicketCount * 8);
     score += pts;
-    riskDrivers.push(`${params.undocumentedTicketCount} undocumented active ticket${params.undocumentedTicketCount === 1 ? '' : 's'}`);
+    const label = `${params.undocumentedTicketCount} undoc ticket${params.undocumentedTicketCount === 1 ? '' : 's'}`;
+    riskDrivers.push(label);
+    riskBreakdown.push({
+      label: `${params.undocumentedTicketCount} undocumented active ticket${params.undocumentedTicketCount === 1 ? '' : 's'}`,
+      points: pts,
+    });
   }
 
   if (params.soloMaintainedDocCount > 0) {
     const pts = Math.min(16, params.soloMaintainedDocCount * 8);
     score += pts;
-    riskDrivers.push(`${params.soloMaintainedDocCount} solo-maintained Confluence doc${params.soloMaintainedDocCount === 1 ? '' : 's'}`);
+    const label = `${params.soloMaintainedDocCount} solo doc${params.soloMaintainedDocCount === 1 ? '' : 's'}`;
+    riskDrivers.push(label);
+    riskBreakdown.push({
+      label: `${params.soloMaintainedDocCount} solo-maintained Confluence doc${params.soloMaintainedDocCount === 1 ? '' : 's'}`,
+      points: pts,
+    });
   }
 
   const hasAnyRiskLoad = params.openTicketCount > 0 || params.soloMaintainedDocCount > 0;
   if (hasAnyRiskLoad && !params.hasStrongBackup) {
     score += 10;
-    riskDrivers.push('No strong backup owner detected');
+    riskDrivers.push('No strong backup');
+    riskBreakdown.push({ label: 'No strong backup owner detected', points: 10 });
   }
 
   if (params.totalProjectTickets >= 3 && params.shareOfProjectTickets >= 0.6) {
     score += 8;
-    riskDrivers.push(`Owns ${Math.round(params.shareOfProjectTickets * 100)}% of project workload`);
+    const pct = Math.round(params.shareOfProjectTickets * 100);
+    riskDrivers.push(`${pct}% workload share`);
+    riskBreakdown.push({ label: `Owns ${pct}% of project workload`, points: 8 });
   }
 
   const clamped = Math.min(100, Math.max(0, score));
@@ -360,7 +385,7 @@ export function computeWalkAwayRiskScore(params: {
   if (clamped >= 70) status = 'Critical SPOF';
   else if (clamped >= 40) status = 'Elevated';
 
-  return { walkAwayRiskScore: clamped, status, riskDrivers };
+  return { walkAwayRiskScore: clamped, status, riskDrivers, riskBreakdown };
 }
 
 /**
@@ -400,7 +425,9 @@ export function rankTeamMemberBackup(
 
   scored.sort((a, b) => b.score - a.score || a.currentWip - b.currentWip);
   const top = scored[0];
-  return top ? { accountId: top.accountId, displayName: top.displayName, score: top.score } : undefined;
+  // Require at least one positive collaboration signal (> 0) before recommending as a matched backup
+  if (!top || top.score <= 0) return undefined;
+  return { accountId: top.accountId, displayName: top.displayName, score: top.score };
 }
 
 /**

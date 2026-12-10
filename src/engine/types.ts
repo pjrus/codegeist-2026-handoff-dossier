@@ -238,6 +238,7 @@ export interface BusFactorMemberRow {
     score: number;
   };
   riskDrivers: string[];
+  riskBreakdown: RiskFactor[];
 }
 
 export interface TeamBusFactorReport {

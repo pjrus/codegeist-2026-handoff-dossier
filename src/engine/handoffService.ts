@@ -683,7 +683,7 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
     const shareOfProjectTickets =
       totalProjectTickets > 0 ? ownedIssues.length / totalProjectTickets : 0;
 
-    const { walkAwayRiskScore, status, riskDrivers } = computeWalkAwayRiskScore({
+    const { walkAwayRiskScore, status, riskDrivers, riskBreakdown } = computeWalkAwayRiskScore({
       openTicketCount: ownedIssues.length,
       criticalOrHighCount,
       blockedOrBlockingCount,
@@ -708,6 +708,7 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
       soloDocTitles,
       topBackup,
       riskDrivers,
+      riskBreakdown,
     };
   });
 
@@ -732,7 +733,7 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
         undocKeys.push(issue.key);
       }
     }
-    const { walkAwayRiskScore, status, riskDrivers } = computeWalkAwayRiskScore({
+    const { walkAwayRiskScore, status, riskDrivers, riskBreakdown } = computeWalkAwayRiskScore({
       openTicketCount: unassignedIssues.length,
       criticalOrHighCount: unassignedHighRiskCount,
       blockedOrBlockingCount: blockedCount,
@@ -757,6 +758,7 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
       undocumentedTicketKeys: undocKeys,
       soloDocTitles: [],
       riskDrivers: ['No owner assigned', ...riskDrivers],
+      riskBreakdown: [{ label: 'Unassigned tickets with no owner', points: 0 }, ...riskBreakdown],
     });
   }
 

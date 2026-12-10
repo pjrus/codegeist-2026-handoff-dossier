@@ -36,6 +36,7 @@ import {
   JiraUser,
   TeamBusFactorReport,
 } from '../engine/types';
+import { MemberContinuityPage } from './MemberContinuityPage';
 import {
   cardRowStyle as cardStyle,
   kpiDangerStyle,
@@ -64,6 +65,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
   onPrepHandoff,
 }) => {
   const [report, setReport] = useState<TeamBusFactorReport | null>(null);
+  const [selectedMember, setSelectedMember] = useState<BusFactorMemberRow | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const scanRequestIdRef = useRef(0);
@@ -98,6 +100,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
   };
 
   useEffect(() => {
+    setSelectedMember(null);
     void runScan();
   }, [projectKey]);
 
@@ -181,7 +184,13 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
           content: (
             <Stack space="space.050">
               <Inline space="space.100" alignBlock="center">
-                <Strong>{member.displayName}</Strong>
+                <Button
+                  appearance="subtle"
+                  spacing="compact"
+                  onClick={() => setSelectedMember(member)}
+                >
+                  {member.displayName}
+                </Button>
                 {member.isUnassigned ? <Lozenge appearance="removed">Unassigned</Lozenge> : null}
               </Inline>
               {member.riskDrivers.length > 0 ? (
@@ -200,12 +209,10 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
           key: `${member.accountId}-risk`,
           content: (
             <Stack space="space.050">
-              <Inline space="space.100" alignBlock="center">
-                <Lozenge appearance={statusAppearance(member.status)} isBold>
-                  {member.status}
-                </Lozenge>
-                <Strong>{`${member.walkAwayRiskScore}/100`}</Strong>
-              </Inline>
+              <Lozenge appearance={statusAppearance(member.status)} isBold>
+                {member.status}
+              </Lozenge>
+              <Strong>{`${member.walkAwayRiskScore}/100`}</Strong>
               <ProgressBar
                 value={member.walkAwayRiskScore / 100}
                 appearance={member.walkAwayRiskScore >= 70 ? 'default' : 'success'}
@@ -239,6 +246,9 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
           key: `${member.accountId}-actions`,
           content: (
             <ButtonGroup>
+              <Button appearance="subtle" onClick={() => setSelectedMember(member)}>
+                View Profile
+              </Button>
               {!member.isUnassigned ? (
                 <Button appearance="primary" onClick={() => onPrepHandoff(member.accountId)}>
                   Prep Handoff
@@ -261,25 +271,6 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
   return (
     <Box paddingBlockStart="space.200">
       <Stack space="space.250">
-        <Inline spread="space-between" alignBlock="center">
-          <Stack space="space.050">
-            <Heading as="h2">Proactive Bus Factor Radar</Heading>
-            <Text>
-              Identifies single points of failure (SPOFs), undocumented critical commitments, and
-              solo-maintained Confluence pages BEFORE anyone goes on leave.
-            </Text>
-          </Stack>
-          <Button appearance="default" isDisabled={loading} onClick={runScan}>
-            {loading ? 'Scanning Team...' : 'Rescan Team Bus Factor'}
-          </Button>
-        </Inline>
-
-        {error ? (
-          <SectionMessage appearance="error" title="Bus Factor Scan Error">
-            <Text>{error}</Text>
-          </SectionMessage>
-        ) : null}
-
         {taskResult ? (
           <SectionMessage
             appearance={taskResult.created ? 'success' : 'information'}
@@ -299,6 +290,36 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
             </Stack>
           </SectionMessage>
         ) : null}
+
+        {selectedMember ? (
+          <MemberContinuityPage
+            member={selectedMember}
+            projectKey={projectKey}
+            canCreateGapTask={Boolean(projectKey || projects.length > 0)}
+            onBack={() => setSelectedMember(null)}
+            onPrepHandoff={onPrepHandoff}
+            onOpenGapTask={openGapTaskModal}
+          />
+        ) : (
+          <Stack space="space.250">
+            <Inline spread="space-between" alignBlock="center">
+              <Stack space="space.050">
+                <Heading as="h2">Proactive Bus Factor Radar</Heading>
+                <Text>
+                  Click any teammate to open their full Continuity Profile, or prep handoffs and
+                  close tribal knowledge gaps before anyone goes on leave.
+                </Text>
+              </Stack>
+              <Button appearance="default" isDisabled={loading} onClick={runScan}>
+                {loading ? 'Scanning Team...' : 'Rescan Team Bus Factor'}
+              </Button>
+            </Inline>
+
+            {error ? (
+              <SectionMessage appearance="error" title="Bus Factor Scan Error">
+                <Text>{error}</Text>
+              </SectionMessage>
+            ) : null}
 
         {loading && !report ? (
           <Inline space="space.200" alignBlock="center">
@@ -390,6 +411,8 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
             )}
           </Stack>
         ) : null}
+          </Stack>
+        )}
 
         {/* Preview-then-Create Continuity Gap Task Modal */}
         <ModalTransition>

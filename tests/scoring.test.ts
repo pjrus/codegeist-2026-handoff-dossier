@@ -178,6 +178,7 @@ describe('Baton deterministic scoring engine', () => {
     expect(result.walkAwayRiskScore).toBeGreaterThanOrEqual(70);
     expect(result.status).toBe('Critical SPOF');
     expect(result.riskDrivers.length).toBeGreaterThanOrEqual(4);
+    expect(result.riskBreakdown.some((f) => f.label === '2 blocker dependencies')).toBe(true);
   });
 
   it('scores a well-documented teammate with a strong backup as Resilient', () => {
