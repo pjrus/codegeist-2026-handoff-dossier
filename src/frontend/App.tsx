@@ -51,14 +51,20 @@ import {
 import {
   autoBalanceAssignments,
   computeProjectedWorkloads,
+  DEFAULT_OVERLOAD_HIGH_RISK_THRESHOLD,
 } from '../engine/scoring';
 import { BusFactorTab } from './BusFactorTab';
 import { ConfluenceBylinePanel } from './ConfluenceBylinePanel';
+import {
+  HandoffHistoryModals,
+  HandoffHistoryTab,
+  StatusBanner,
+} from './HandoffHistoryTab';
 import { IssueContinuityPanel } from './IssueContinuityPanel';
 import { IssueDetailPage } from './IssueDetailPage';
 import { openBatonRovoAgent } from './rovoHelper';
+import { RovoFallbackModal } from './RovoFallbackModal';
 import {
-  cardRowStyle,
   controlFieldStyle,
   flushPressableStyle,
   kpiDangerStyle,
@@ -99,15 +105,26 @@ function getDaysUntilIsoDate(isoDate?: string): number | null {
   if (!isoDate) return null;
   const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (!match) return null;
-  const targetUtc = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const targetLocal = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
   const now = new Date();
-  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  return Math.round((targetUtc - todayUtc) / (1000 * 60 * 60 * 24));
+  const todayLocal = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((targetLocal - todayLocal) / (1000 * 60 * 60 * 24));
 }
 
 export const App: React.FC = () => {
   const productContext = useProductContext();
-  const extension = productContext?.extension as
+  if (!productContext) {
+    return (
+      <Box padding="space.200">
+        <Inline space="space.150" alignBlock="center">
+          <Spinner size="small" />
+          <Text>Loading Baton...</Text>
+        </Inline>
+      </Box>
+    );
+  }
+
+  const extension = productContext.extension as
     | {
         project?: { key?: string };
         issue?: { key?: string };
@@ -165,29 +182,26 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
   const [welcomeBackLoading, setWelcomeBackLoading] = useState(false);
   const [welcomeBackDiff, setWelcomeBackDiff] = useState<WelcomeBackDiff | null>(null);
   const [reclaiming, setReclaiming] = useState(false);
-  const [reclaimBanner, setReclaimBanner] = useState<{
-    appearance: 'success' | 'warning';
-    message: string;
-  } | null>(null);
+  const [reclaimBanner, setReclaimBanner] = useState<StatusBanner | null>(null);
   const [rollbackTargetPlan, setRollbackTargetPlan] = useState<ExecutedHandoffPlan | null>(null);
   const [rollingBack, setRollingBack] = useState(false);
-  const [rollbackBanner, setRollbackBanner] = useState<{
-    appearance: 'success' | 'warning';
-    message: string;
-  } | null>(null);
+  const [rollbackBanner, setRollbackBanner] = useState<StatusBanner | null>(null);
   const [activeTab, setActiveTab] = useState<number>(0);
   const [selectedIssueKey, setSelectedIssueKey] = useState<string | null>(null);
   const [selectedBusFactorMember, setSelectedBusFactorMember] =
     useState<BusFactorMemberRow | null>(null);
+  const bootstrapRequestIdRef = useRef(0);
   const analysisRequestIdRef = useRef(0);
 
   const loadBootstrap = async (projectScope?: string) => {
+    const reqId = ++bootstrapRequestIdRef.current;
     setLoadingBootstrap(true);
     setErrorMessage(null);
     try {
       const data = await invoke<BootstrapData>('getBootstrap', {
         projectKey: projectScope || undefined,
       });
+      if (reqId !== bootstrapRequestIdRef.current) return;
       setBootstrap(data);
       setHistory(data.history ?? []);
       setSelectedUserId((prev) => prev || data.currentUser.accountId);
@@ -196,9 +210,12 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
         setSelectedSpaceId((prev) => prev || data.confluenceSpaces[0].id);
       }
     } catch (err) {
+      if (reqId !== bootstrapRequestIdRef.current) return;
       setErrorMessage(err instanceof Error ? err.message : 'Failed to initialize Baton Studio.');
     } finally {
-      setLoadingBootstrap(false);
+      if (reqId === bootstrapRequestIdRef.current) {
+        setLoadingBootstrap(false);
+      }
     }
   };
 
@@ -409,6 +426,9 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
       });
       setSeedMessage(res.message);
       setSelectedProjectKey(projectForSeed);
+      if (bootstrap?.currentUser.accountId) {
+        setSelectedUserId(bootstrap.currentUser.accountId);
+      }
       await runAnalysis(bootstrap?.currentUser.accountId, projectForSeed);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to seed sample scenario.');
@@ -681,7 +701,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
                     <Lozenge appearance="removed" isBold>
                       {`Overload Risk · ${projectedLoad.projectedWip} WIP`}
                     </Lozenge>
-                    {projectedLoad.assignedHighRiskCount >= 3 ? (
+                    {projectedLoad.assignedHighRiskCount >= DEFAULT_OVERLOAD_HIGH_RISK_THRESHOLD ? (
                       <Lozenge appearance="moved">
                         {`${projectedLoad.assignedHighRiskCount} High/Crit`}
                       </Lozenge>
@@ -871,6 +891,19 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
                 </SectionMessage>
               ) : (
                 <Stack space="space.250">
+                  {preview.truncated ? (
+                    <SectionMessage
+                      appearance="warning"
+                      title="Showing Top 40 Highest-Priority Commitments"
+                    >
+                      <Text>
+                        {preview.outgoingUser.displayName} has more than 40 open Jira issues in
+                        this scope. Scope by a single project or run a second pass after handing off
+                        this batch so no open tickets are left behind.
+                      </Text>
+                    </SectionMessage>
+                  ) : null}
+
                   {preview.singleUserMode ? (
                     <SectionMessage
                       appearance="discovery"
@@ -999,25 +1032,59 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
                     </SectionMessage>
                   ) : null}
 
-                  {executionResult ? (
-                    <SectionMessage
-                      appearance="success"
-                      title={`Handoff Executed — ${executionResult.reassignedCount}/${executionResult.totalTickets} tickets updated`}
-                    >
-                      <Stack space="space.100">
-                        <Text>
-                          {executionResult.twgIngested
-                            ? `Continuity briefs were posted to each Jira issue, backed by Teamwork Graph signals (${executionResult.twgEntityId}), and the Handoff Plan was saved to Baton History.`
-                            : 'Continuity briefs were posted to each Jira issue and the Handoff Plan was saved to Baton History.'}
-                        </Text>
-                        {executionResult.confluenceDossierUrl ? (
-                          <Link href={executionResult.confluenceDossierUrl} openNewTab>
-                            Open Published Confluence Handoff Dossier
-                          </Link>
-                        ) : null}
-                      </Stack>
-                    </SectionMessage>
-                  ) : null}
+                  {executionResult ? (() => {
+                    const failedTickets = executionResult.tickets.filter(
+                      (t) => !t.reassigned || !t.commentPosted || Boolean(t.error)
+                    );
+                    const hasDossierError = Boolean(executionResult.confluenceDossierError);
+                    const appearance: 'success' | 'warning' | 'error' =
+                      executionResult.reassignedCount === 0
+                        ? 'error'
+                        : failedTickets.length > 0 || hasDossierError
+                          ? 'warning'
+                          : 'success';
+                    const title =
+                      executionResult.reassignedCount === 0
+                        ? `Handoff Failed — 0/${executionResult.totalTickets} tickets reassigned`
+                        : failedTickets.length > 0 || hasDossierError
+                          ? `Handoff Partially Completed — ${executionResult.reassignedCount}/${executionResult.totalTickets} tickets reassigned`
+                          : `Handoff Executed — ${executionResult.reassignedCount}/${executionResult.totalTickets} tickets updated`;
+
+                    return (
+                      <SectionMessage appearance={appearance} title={title}>
+                        <Stack space="space.100">
+                          <Text>
+                            {executionResult.reassignedCount === 0
+                              ? 'None of the selected Jira tickets could be reassigned. Check Jira Assign Issue permissions and review the errors below.'
+                              : executionResult.twgIngested
+                                ? `Reassigned ${executionResult.reassignedCount} ticket(s), synced to Teamwork Graph (${executionResult.twgEntityId}), and saved the Handoff Plan to Baton History.`
+                                : `Reassigned ${executionResult.reassignedCount} ticket(s) and saved the Handoff Plan to Baton History.`}
+                          </Text>
+                          {failedTickets.length > 0 ? (
+                            <Stack space="space.050">
+                              <Strong>Tickets with errors:</Strong>
+                              {failedTickets.slice(0, 6).map((t) => (
+                                <Text key={`exec-err-${t.issueKey}`}>
+                                  {`• ${t.issueKey}: ${t.error ?? (t.reassigned ? 'Continuity brief comment failed' : 'Reassignment failed')}`}
+                                </Text>
+                              ))}
+                              {failedTickets.length > 6 ? (
+                                <Text>{`+${failedTickets.length - 6} more ticket error(s).`}</Text>
+                              ) : null}
+                            </Stack>
+                          ) : null}
+                          {executionResult.confluenceDossierError ? (
+                            <Text>{executionResult.confluenceDossierError}</Text>
+                          ) : null}
+                          {executionResult.confluenceDossierUrl ? (
+                            <Link href={executionResult.confluenceDossierUrl} openNewTab>
+                              Open Published Confluence Handoff Dossier
+                            </Link>
+                          ) : null}
+                        </Stack>
+                      </SectionMessage>
+                    );
+                  })() : null}
 
                   {preview.tickets.length === 0 ? (
                     <SectionMessage appearance="information" title="No open commitments found">
@@ -1123,235 +1190,50 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
 
           {/* Tab 4: Handoff History & Audit Log */}
           <TabPanel>
-            <Box xcss={tabPanelContentStyle}>
-              <Stack space="space.200">
-                {reclaimBanner ? (
-                  <SectionMessage
-                    appearance={reclaimBanner.appearance}
-                    title={
-                      reclaimBanner.appearance === 'warning'
-                        ? 'Return-to-Work Reclaim Partially Completed'
-                        : 'Return-to-Work Reclaim Complete'
-                    }
-                  >
-                    <Text>{reclaimBanner.message}</Text>
-                  </SectionMessage>
-                ) : null}
-
-                {rollbackBanner ? (
-                  <SectionMessage
-                    appearance={rollbackBanner.appearance}
-                    title={
-                      rollbackBanner.appearance === 'warning'
-                        ? 'Handoff Rollback Partially Completed'
-                        : 'Handoff Rollback Complete'
-                    }
-                  >
-                    <Text>{rollbackBanner.message}</Text>
-                  </SectionMessage>
-                ) : null}
-
-                {history.length === 0 ? (
-                  <SectionMessage appearance="information" title="No handoffs executed yet">
-                    <Text>
-                      Executed Handoff Plans are automatically persisted in Forge KVS so managers
-                      and Rovo Agents can audit continuity history anytime.
-                    </Text>
-                  </SectionMessage>
-                ) : (
-                  <Stack space="space.150">
-                    {history.map((plan) => {
-                      const totalHandedOff =
-                        plan.tickets.filter((t) => t.reassigned).length || plan.reassignedCount;
-                      const acknowledgedCount = Object.keys(plan.acknowledgments ?? {}).length;
-                      const isRolledBack = Boolean(plan.rolledBackAt);
-
-                      return (
-                        <Box key={plan.id} xcss={cardRowStyle}>
-                          <Stack space="space.100">
-                            <Inline spread="space-between" alignBlock="center">
-                              <Inline space="space.100" alignBlock="center">
-                                <Strong>{plan.outgoingDisplayName}</Strong>
-                                <Lozenge appearance="success">
-                                  {`${plan.reassignedCount}/${plan.totalTickets} reassigned`}
-                                </Lozenge>
-                                {!isRolledBack && totalHandedOff > 0 ? (
-                                  <Lozenge
-                                    appearance={
-                                      acknowledgedCount >= totalHandedOff
-                                        ? 'success'
-                                        : acknowledgedCount > 0
-                                          ? 'inprogress'
-                                          : 'default'
-                                    }
-                                  >
-                                    {`${acknowledgedCount}/${totalHandedOff} acknowledged`}
-                                  </Lozenge>
-                                ) : null}
-                                {plan.twgIngested ? (
-                                  <Lozenge appearance="inprogress">TWG Enriched</Lozenge>
-                                ) : null}
-                                {plan.reclaimedAt ? (
-                                  <Lozenge appearance="moved">Reclaimed</Lozenge>
-                                ) : null}
-                                {isRolledBack ? (
-                                  <Lozenge appearance="removed" isBold>
-                                    Rolled back
-                                  </Lozenge>
-                                ) : null}
-                              </Inline>
-                              <Inline space="space.100" alignBlock="center">
-                                <Text>{plan.executedAt.slice(0, 16).replace('T', ' ')}</Text>
-                                {!isRolledBack ? (
-                                  <ButtonGroup>
-                                    <Button
-                                      appearance="default"
-                                      isDisabled={welcomeBackLoading}
-                                      onClick={() => handleOpenWelcomeBack(plan.id)}
-                                    >
-                                      {welcomeBackLoading
-                                        ? 'Loading Diff...'
-                                        : 'Welcome Back & Reclaim'}
-                                    </Button>
-                                    {!plan.reclaimedAt && plan.reassignedCount > 0 ? (
-                                      <Button
-                                        appearance="subtle"
-                                        isDisabled={rollingBack}
-                                        onClick={() => setRollbackTargetPlan(plan)}
-                                      >
-                                        Rollback
-                                      </Button>
-                                    ) : null}
-                                  </ButtonGroup>
-                                ) : null}
-                              </Inline>
-                            </Inline>
-                            <Text>
-                              {`Scope: ${plan.projectKey ?? 'All Projects'} · High/Critical Risk: ${plan.criticalOrHighRiskCount} · Tribal Gaps: ${plan.tribalKnowledgeGapCount}${plan.leaveStartDate || plan.returnDate ? ` · Leave: ${plan.leaveStartDate ?? 'TBD'} → ${plan.returnDate ?? 'TBD'}` : ''}`}
-                            </Text>
-                            {isRolledBack && plan.rolledBackAt ? (
-                              <Text>
-                                {`Rolled back on ${plan.rolledBackAt.slice(0, 16).replace('T', ' ')}${plan.rolledBackByDisplayName ? ` by ${plan.rolledBackByDisplayName}` : ''}.`}
-                              </Text>
-                            ) : null}
-                            {plan.confluenceDossierUrl ? (
-                              <Link href={plan.confluenceDossierUrl} openNewTab>
-                                {plan.confluenceDossierTitle ?? 'Open Confluence Handoff Dossier'}
-                              </Link>
-                            ) : null}
-                          </Stack>
-                        </Box>
-                      );
-                    })}
-                  </Stack>
-                )}
-              </Stack>
-            </Box>
+            <HandoffHistoryTab
+              history={history}
+              welcomeBackLoading={welcomeBackLoading}
+              rollingBack={rollingBack}
+              reclaimBanner={reclaimBanner}
+              rollbackBanner={rollbackBanner}
+              onOpenWelcomeBack={handleOpenWelcomeBack}
+              onSelectRollback={setRollbackTargetPlan}
+            />
           </TabPanel>
         </Tabs>
 
-        {/* Welcome Back "While You Were Out" Diff Modal */}
-        <ModalTransition>
-          {welcomeBackDiff ? (
-            <Modal onClose={() => setWelcomeBackDiff(null)}>
-              <ModalHeader>
-                <ModalTitle>
-                  Welcome Back — {welcomeBackDiff.outgoingDisplayName}
-                </ModalTitle>
-              </ModalHeader>
-              <ModalBody>
-                <Stack space="space.200">
-                  <SectionMessage
-                    appearance="discovery"
-                    title={`While You Were Out: ${welcomeBackDiff.resolvedCount} resolved · ${welcomeBackDiff.stillOpenCount} still open · ${welcomeBackDiff.totalNewComments} new comment(s)`}
-                  >
-                    <Text>
-                      Live status diff since handoff on{' '}
-                      {welcomeBackDiff.executedAt.slice(0, 16).replace('T', ' ')}.
-                    </Text>
-                  </SectionMessage>
-                  {welcomeBackDiff.tickets.map((t) => (
-                    <Box key={t.issueKey} xcss={cardRowStyle}>
-                      <Stack space="space.050">
-                        <Inline spread="space-between" alignBlock="center">
-                          <Inline space="space.100" alignBlock="center">
-                            <Link href={`/browse/${t.issueKey}`} openNewTab>
-                              <Strong>{t.issueKey}</Strong>
-                            </Link>
-                            <Lozenge appearance={t.isDone ? 'success' : 'inprogress'}>
-                              {t.currentStatus}
-                            </Lozenge>
-                          </Inline>
-                          <Text>{`Owner: ${t.currentAssigneeName}`}</Text>
-                        </Inline>
-                        <Text>{t.summary}</Text>
-                        <Text>
-                          {t.newCommentsCount > 0
-                            ? `${t.newCommentsCount} new comment(s) — Latest: "${t.latestCommentExcerpt ?? ''}"`
-                            : 'No new comments since handoff.'}
-                        </Text>
-                      </Stack>
-                    </Box>
-                  ))}
-                </Stack>
-              </ModalBody>
-              <ModalFooter>
-                <Button appearance="subtle" onClick={() => setWelcomeBackDiff(null)}>
-                  Close
-                </Button>
-                <Button
-                  appearance="primary"
-                  isDisabled={reclaiming || welcomeBackDiff.stillOpenCount === 0}
-                  onClick={handleReclaimOpenTickets}
-                >
-                  {reclaiming
-                    ? 'Reclaiming Open Tickets...'
-                    : `Reclaim ${welcomeBackDiff.stillOpenCount} Still-Open Ticket(s)`}
-                </Button>
-              </ModalFooter>
-            </Modal>
-          ) : null}
-        </ModalTransition>
+        <HandoffHistoryModals
+          welcomeBackDiff={welcomeBackDiff}
+          reclaiming={reclaiming}
+          onCloseWelcomeBack={() => setWelcomeBackDiff(null)}
+          onReclaimOpenTickets={handleReclaimOpenTickets}
+          rollbackTargetPlan={rollbackTargetPlan}
+          rollingBack={rollingBack}
+          onCloseRollback={() => setRollbackTargetPlan(null)}
+          onConfirmRollback={handleConfirmRollback}
+        />
 
-        {/* Rovo Fallback Brief Modal (when Rovo Chat sidebar is inactive on a dev site) */}
-        <ModalTransition>
-          {rovoFallbackOpen ? (
-            <Modal onClose={() => setRovoFallbackOpen(false)}>
-              <ModalHeader>
-                <ModalTitle>Baton Handoff Concierge (Rovo Agent)</ModalTitle>
-              </ModalHeader>
-              <ModalBody>
-                <Stack space="space.150">
-                  <SectionMessage
-                    appearance="information"
-                    title="Rovo Chat Sidebar Not Active on This Dev Site"
-                  >
-                    <Text>
-                      The <Strong>Baton Handoff Concierge</Strong> Rovo Agent is deployed in your
-                      manifest, but Rovo Chat is not yet enabled on this site. Activate Rovo in{' '}
-                      <Strong>admin.atlassian.com → Products → Rovo</Strong> (or open Rovo Chat from
-                      the top nav bar) to converse with it directly.
-                    </Text>
-                  </SectionMessage>
-                  <Text>
-                    <Strong>Ready-to-Use Rovo Prompt:</Strong>
-                  </Text>
-                  <Text>{rovoFallbackPrompt}</Text>
-                  {preview ? (
-                    <Text>
-                      {`Current Snapshot: ${preview.totalOpenTickets} open commitments · ${preview.criticalOrHighRiskCount} Critical/High risk · ${preview.tribalKnowledgeGapCount} undocumented tickets · ${preview.soloMaintainedDocCount} solo Confluence docs.`}
-                    </Text>
-                  ) : null}
-                </Stack>
-              </ModalBody>
-              <ModalFooter>
-                <Button appearance="primary" onClick={() => setRovoFallbackOpen(false)}>
-                  Got It
-                </Button>
-              </ModalFooter>
-            </Modal>
-          ) : null}
-        </ModalTransition>
+        <RovoFallbackModal
+          isOpen={rovoFallbackOpen}
+          title="Baton Handoff Concierge (Rovo Agent)"
+          onClose={() => setRovoFallbackOpen(false)}
+          infoTitle="Rovo Chat Sidebar Not Active on This Dev Site"
+          infoBody={
+            <Text>
+              The <Strong>Baton Handoff Concierge</Strong> Rovo Agent is deployed in your manifest,
+              but Rovo Chat is not yet enabled on this site. Activate Rovo in{' '}
+              <Strong>admin.atlassian.com → Products → Rovo</Strong> (or open Rovo Chat from the top
+              nav bar) to converse with it directly.
+            </Text>
+          }
+          promptLabel="Ready-to-Use Rovo Prompt:"
+          content={rovoFallbackPrompt}
+          footerNote={
+            preview
+              ? `Current Snapshot: ${preview.totalOpenTickets} open commitments · ${preview.criticalOrHighRiskCount} Critical/High risk · ${preview.tribalKnowledgeGapCount} undocumented tickets · ${preview.soloMaintainedDocCount} solo Confluence docs.`
+              : undefined
+          }
+        />
 
         {/* Preview Confirmation Modal */}
         <ModalTransition>
@@ -1391,57 +1273,6 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
                 </Button>
                 <Button appearance="primary" onClick={handleExecuteHandoff}>
                   Execute Handoff Now
-                </Button>
-              </ModalFooter>
-            </Modal>
-          ) : null}
-        </ModalTransition>
-
-        {/* Rollback Confirmation Modal */}
-        <ModalTransition>
-          {rollbackTargetPlan ? (
-            <Modal onClose={() => !rollingBack && setRollbackTargetPlan(null)}>
-              <ModalHeader>
-                <ModalTitle>
-                  Confirm Rollback — {rollbackTargetPlan.outgoingDisplayName}
-                </ModalTitle>
-              </ModalHeader>
-              <ModalBody>
-                <Stack space="space.150">
-                  <SectionMessage
-                    appearance="warning"
-                    title="Revert Jira Reassignments?"
-                  >
-                    <Text>
-                      This will reassign{' '}
-                      <Strong>{rollbackTargetPlan.reassignedCount} ticket(s)</Strong> back to{' '}
-                      <Strong>{rollbackTargetPlan.outgoingDisplayName}</Strong> and post a
-                      rollback audit comment on each reverted issue.
-                    </Text>
-                  </SectionMessage>
-                  <Text>
-                    <Strong>Affected issues:</Strong>{' '}
-                    {rollbackTargetPlan.tickets
-                      .filter((t) => t.reassigned)
-                      .map((t) => t.issueKey)
-                      .join(', ') || 'None'}
-                  </Text>
-                </Stack>
-              </ModalBody>
-              <ModalFooter>
-                <Button
-                  appearance="subtle"
-                  isDisabled={rollingBack}
-                  onClick={() => setRollbackTargetPlan(null)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  appearance="danger"
-                  isDisabled={rollingBack}
-                  onClick={handleConfirmRollback}
-                >
-                  {rollingBack ? 'Rolling Back...' : 'Rollback Reassignments'}
                 </Button>
               </ModalFooter>
             </Modal>

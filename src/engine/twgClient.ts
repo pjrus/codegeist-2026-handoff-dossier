@@ -1,7 +1,7 @@
 import api from '@forge/api';
 import { kvs } from '@forge/kvs';
 import { graph, types as twgTypes } from '@forge/teamwork-graph';
-import { listHandoffHistory, saveHandoffPlan } from './historyStore';
+import { listHandoffHistory, markPlanTwgIngested } from './historyStore';
 import { ExecutedHandoffPlan, TwgCollaborationEdge } from './types';
 
 const TWG_CONNECTIONS_KEY = 'baton:twg:connections:v1';
@@ -241,9 +241,6 @@ function buildSearchablePlanContent(plan: ExecutedHandoffPlan): string {
       `Confluence Handoff Dossier: ${plan.confluenceDossierTitle ?? 'Handoff Dossier'} (${plan.confluenceDossierUrl})`
     );
   }
-  if (plan.notes) {
-    lines.push(`Manager Notes: ${plan.notes}`);
-  }
   if (plan.rolledBackAt) {
     lines.push(
       `Rolled Back: ${plan.rolledBackAt}${plan.rolledBackByDisplayName ? ` by ${plan.rolledBackByDisplayName}` : ''}`
@@ -253,13 +250,15 @@ function buildSearchablePlanContent(plan: ExecutedHandoffPlan): string {
     lines.push(`Reclaimed At: ${plan.reclaimedAt}`);
   }
 
+  // Omit private Jira ticket summaries and raw manager notes because connector documents
+  // use site-wide visibility (`replicatesPermissions: false`).
   if (plan.tickets.length > 0) {
     lines.push('Tickets:');
     for (const t of plan.tickets) {
       const ack = plan.acknowledgments?.[t.issueKey];
       const ackNote = ack ? ` [Acknowledged by ${ack.acknowledgedByDisplayName}]` : '';
       lines.push(
-        `- ${t.issueKey}: ${t.summary} -> ${t.newAssigneeDisplayName} (Risk ${t.riskScore}/100 ${t.riskLevel})${ackNote}`
+        `- ${t.issueKey} -> ${t.newAssigneeDisplayName} (Risk ${t.riskScore}/100 ${t.riskLevel})${ackNote}`
       );
     }
   }
@@ -285,13 +284,15 @@ export function buildHandoffPlanGraphObject(
   // Incorporate acknowledgment count so acknowledgment updates advance updateSequenceNumber monotonically.
   const updateSequenceNumber = (Number.isNaN(parsedUpdateMs) ? Date.now() : parsedUpdateMs) + ackCount;
 
-  const fallbackUrl = siteBaseUrl
-    ? `${siteBaseUrl.replace(/\/$/, '')}/jira`
-    : 'https://www.atlassian.com/software/jira';
+  const cleanBase = siteBaseUrl?.trim().replace(/\/+$/, '');
+  const fallbackUrl = cleanBase ? `${cleanBase}/jira` : 'https://www.atlassian.com/software/jira';
+  const rawDossierUrl = plan.confluenceDossierUrl?.trim();
   const url =
-    plan.confluenceDossierUrl && /^https?:\/\//i.test(plan.confluenceDossierUrl)
-      ? plan.confluenceDossierUrl
-      : fallbackUrl;
+    rawDossierUrl && /^https?:\/\//i.test(rawDossierUrl)
+      ? rawDossierUrl
+      : rawDossierUrl && cleanBase
+        ? `${cleanBase}${rawDossierUrl.startsWith('/') ? '' : '/'}${rawDossierUrl}`
+        : fallbackUrl;
 
   const labels = ['baton-handoff', status];
   if (plan.projectKey) {
@@ -468,11 +469,7 @@ export async function onTwgConnectionChangeHandler(
     if (ingestion.ingested) {
       await Promise.all(
         existingPlans.map((plan) =>
-          saveHandoffPlan({
-            ...plan,
-            twgIngested: true,
-            twgEntityId: `twg:${connectionId}:${plan.id}`,
-          }).catch(() => undefined)
+          markPlanTwgIngested(plan.id, `twg:${connectionId}:${plan.id}`).catch(() => undefined)
         )
       );
     }

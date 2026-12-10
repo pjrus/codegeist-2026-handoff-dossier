@@ -1,0 +1,417 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ExecutedHandoffPlan, HandoffAcknowledgment } from '../src/engine/types';
+
+// In-memory KVS double supporting get/set/delete/query(beginsWith + limit + cursor)
+const kvsStore = vi.hoisted(() => new Map<string, unknown>());
+
+const mockKvs = vi.hoisted(() => ({
+  get: vi.fn(async (key: string) => kvsStore.get(key)),
+  set: vi.fn(async (key: string, value: unknown) => {
+    kvsStore.set(key, value);
+  }),
+  delete: vi.fn(async (key: string) => {
+    kvsStore.delete(key);
+  }),
+  query: vi.fn(() => {
+    let prefix = '';
+    let maxLimit = 10;
+    let startAfter = 0;
+    const builder = {
+      where: (_prop: string, cond: { value: string }) => {
+        prefix = cond.value;
+        return builder;
+      },
+      limit: (n: number) => {
+        maxLimit = n;
+        return builder;
+      },
+      cursor: (c: string) => {
+        startAfter = Number(c);
+        return builder;
+      },
+      getMany: async () => {
+        const matching = Array.from(kvsStore.entries())
+          .filter(([k]) => k.startsWith(prefix))
+          .sort(([a], [b]) => a.localeCompare(b));
+        const slice = matching.slice(startAfter, startAfter + maxLimit);
+        const nextIndex = startAfter + slice.length;
+        return {
+          results: slice.map(([key, value]) => ({ key, value })),
+          nextCursor: nextIndex < matching.length ? String(nextIndex) : undefined,
+        };
+      },
+    };
+    return builder;
+  }),
+}));
+
+const mockRequestJira = vi.hoisted(() => vi.fn());
+const mockRequestConfluence = vi.hoisted(() => vi.fn());
+
+vi.mock('@forge/kvs', () => ({
+  kvs: mockKvs,
+  WhereConditions: {
+    beginsWith: (value: string) => ({ type: 'beginsWith', value }),
+  },
+}));
+
+vi.mock('@forge/api', () => ({
+  default: {
+    asUser: () => ({
+      requestJira: mockRequestJira,
+      requestConfluence: mockRequestConfluence,
+    }),
+  },
+  route: (strings: TemplateStringsArray, ...values: unknown[]) =>
+    strings.reduce((acc, s, i) => acc + s + (values[i] !== undefined ? String(values[i]) : ''), ''),
+}));
+
+import {
+  buildPlanKey,
+  findLatestActivePlanForIssue,
+  getHandoffPlanById,
+  listHandoffHistory,
+  markPlanTwgIngested,
+  saveHandoffPlan,
+  saveTicketAcknowledgment,
+} from '../src/engine/historyStore';
+import {
+  buildAdfDoc,
+  countOpenWipByAssignee,
+  fetchIssuesByKeys,
+  fetchOpenIssuesForUser,
+  listAssignableUsers,
+} from '../src/engine/jiraClient';
+import {
+  fetchConfluencePageDetailsById,
+  fetchConfluencePagesForUser,
+  publishConfluenceHandoffDossier,
+} from '../src/engine/confluenceClient';
+
+function makePlan(id: string, executedAt: string, issueKey = 'REL-1'): ExecutedHandoffPlan {
+  return {
+    id,
+    executedAt,
+    executedByAccountId: 'acc-mgr',
+    outgoingAccountId: 'acc-alex',
+    outgoingDisplayName: 'Alex Rivera',
+    projectKey: 'REL',
+    totalTickets: 1,
+    reassignedCount: 1,
+    criticalOrHighRiskCount: 1,
+    tribalKnowledgeGapCount: 0,
+    twgIngested: false,
+    tickets: [
+      {
+        issueKey,
+        summary: 'Task',
+        riskLevel: 'High',
+        riskScore: 60,
+        newAssigneeAccountId: 'acc-maya',
+        newAssigneeDisplayName: 'Maya Chen',
+        reassigned: true,
+        commentPosted: true,
+      },
+    ],
+  };
+}
+
+describe('historyStore — KVS indexing, pagination, and concurrent acks', () => {
+  beforeEach(() => {
+    kvsStore.clear();
+    vi.clearAllMocks();
+  });
+
+  it('finds plans past the 50-plan boundary in O(1) via plan-id index and active-issue pointer', async () => {
+    const oldest = makePlan('plan-old-1', '2026-01-01T00:00:00.000Z', 'REL-OLD');
+    await saveHandoffPlan(oldest);
+
+    for (let i = 0; i < 55; i++) {
+      const ts = new Date(Date.UTC(2026, 5, 1, 0, i)).toISOString();
+      await saveHandoffPlan(makePlan(`plan-new-${i}`, ts, `REL-${i}`));
+    }
+
+    const foundById = await getHandoffPlanById('plan-old-1');
+    expect(foundById?.id).toBe('plan-old-1');
+
+    const foundByIssue = await findLatestActivePlanForIssue('REL-OLD');
+    expect(foundByIssue?.id).toBe('plan-old-1');
+
+    // Removing active status clears active-issue pointer cleanly
+    await saveHandoffPlan({ ...oldest, rolledBackAt: '2026-06-02T00:00:00.000Z' });
+    const afterRollback = await findLatestActivePlanForIssue('REL-OLD');
+    expect(afterRollback).toBeUndefined();
+  });
+
+  it('stores per-ticket acknowledgments separately so concurrent sign-offs never overwrite each other', async () => {
+    const plan = makePlan('plan-concurrent', '2026-12-10T10:00:00.000Z', 'REL-1');
+    plan.tickets.push({
+      issueKey: 'REL-2',
+      summary: 'Task 2',
+      riskLevel: 'Medium',
+      riskScore: 30,
+      newAssigneeAccountId: 'acc-sam',
+      newAssigneeDisplayName: 'Sam Patel',
+      reassigned: true,
+      commentPosted: true,
+    });
+    await saveHandoffPlan(plan);
+
+    const ack1: HandoffAcknowledgment = {
+      issueKey: 'REL-1',
+      acknowledgedByAccountId: 'acc-maya',
+      acknowledgedByDisplayName: 'Maya Chen',
+      acknowledgedAt: '2026-12-10T11:00:00.000Z',
+    };
+    const ack2: HandoffAcknowledgment = {
+      issueKey: 'REL-2',
+      acknowledgedByAccountId: 'acc-sam',
+      acknowledgedByDisplayName: 'Sam Patel',
+      acknowledgedAt: '2026-12-10T11:00:01.000Z',
+    };
+
+    await Promise.all([
+      saveTicketAcknowledgment(plan.id, ack1),
+      saveTicketAcknowledgment(plan.id, ack2),
+    ]);
+
+    const loaded = await getHandoffPlanById(plan.id);
+    expect(loaded?.acknowledgments?.['REL-1']?.acknowledgedByAccountId).toBe('acc-maya');
+    expect(loaded?.acknowledgments?.['REL-2']?.acknowledgedByAccountId).toBe('acc-sam');
+
+    const listed = await listHandoffHistory(5);
+    expect(Object.keys(listed[0].acknowledgments ?? {})).toHaveLength(2);
+  });
+
+  it('markPlanTwgIngested re-reads fresh state so concurrent rollback metadata is preserved', async () => {
+    const plan = makePlan('plan-backfill', '2026-12-10T10:00:00.000Z');
+    await saveHandoffPlan(plan);
+    await saveHandoffPlan({ ...plan, rolledBackAt: '2026-12-10T12:00:00.000Z' });
+
+    await markPlanTwgIngested(plan.id, 'twg:conn-1:plan-backfill');
+    const latest = await getHandoffPlanById(plan.id);
+    expect(latest?.twgIngested).toBe(true);
+    expect(latest?.rolledBackAt).toBe('2026-12-10T12:00:00.000Z');
+    expect(buildPlanKey(plan)).toContain('baton:plan:');
+  });
+});
+
+describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('builds ADF documents skipping blank lines', () => {
+    const doc = buildAdfDoc(['Line 1', '   ', 'Line 2']) as {
+      content: Array<{ content: Array<{ text: string }> }>;
+    };
+    expect(doc.content).toHaveLength(2);
+    expect(doc.content[1].content[0].text).toBe('Line 2');
+  });
+
+  it('paginates countOpenWipByAssignee across nextPageToken pages', async () => {
+    mockRequestJira
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          issues: [
+            { fields: { assignee: { accountId: 'acc-maya' } } },
+            { fields: { assignee: { accountId: 'acc-maya' } } },
+          ],
+          nextPageToken: 'page-2',
+          isLast: false,
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          issues: [
+            { fields: { assignee: { accountId: 'acc-maya' } } },
+            { fields: { assignee: { accountId: 'acc-sam' } } },
+          ],
+          isLast: true,
+        }),
+      });
+
+    const wip = await countOpenWipByAssignee('REL');
+    expect(wip).toEqual({ 'acc-maya': 3, 'acc-sam': 1 });
+    expect(mockRequestJira).toHaveBeenCalledTimes(2);
+  });
+
+  it('fetchOpenIssuesForUser reports truncated flag and retries HTTP 429 on remote links', async () => {
+    mockRequestJira
+      // 1. search/jql
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          issues: [
+            {
+              id: '1',
+              key: 'REL-1',
+              fields: {
+                summary: 'Urgent',
+                status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } },
+                priority: { name: 'High' },
+                project: { key: 'REL' },
+                updated: '2026-12-10T00:00:00Z',
+                comment: { comments: [] },
+                issuelinks: [],
+                watches: { watchCount: 1 },
+              },
+            },
+          ],
+          nextPageToken: 'more-pages',
+          isLast: false,
+        }),
+      })
+      // 2. remotelink returns 429 first
+      .mockResolvedValueOnce({ ok: false, status: 429 })
+      // 3. remotelink succeeds on retry
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => [
+          {
+            globalId: 'appId=abc&pageId=777',
+            object: { url: 'https://demo.atlassian.net/wiki/pages/777', title: 'Runbook' },
+          },
+        ],
+      });
+
+    const { issues, truncated } = await fetchOpenIssuesForUser('acc-alex', 'REL');
+    expect(truncated).toBe(true);
+    expect(issues).toHaveLength(1);
+    expect(issues[0].remoteConfluencePageIds).toEqual(['777']);
+    expect(issues[0].docsChecked).toBe(true);
+  });
+
+  it('listAssignableUsers filters out inactive and system bot accounts', async () => {
+    mockRequestJira.mockResolvedValueOnce({
+      ok: true,
+      json: async () => [
+        { accountId: 'u1', displayName: 'Maya Chen', accountType: 'atlassian', active: true },
+        { accountId: 'u2', displayName: 'Automation for Jira', accountType: 'atlassian', active: true },
+        { accountId: 'u3', displayName: 'Former User', accountType: 'atlassian', active: false },
+        { accountId: 'u4', displayName: 'App Bot', accountType: 'app', active: true },
+      ],
+    });
+
+    const users = await listAssignableUsers('REL');
+    expect(users.map((u) => u.accountId)).toEqual(['u1']);
+  });
+
+  it('fetchIssuesByKeys batches multiple keys in 1 JQL call and skips remotelinks when disabled', async () => {
+    mockRequestJira.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        issues: [
+          { id: '1', key: 'REL-1', fields: { summary: 'One', status: { name: 'Done', statusCategory: { key: 'done' } } } },
+          { id: '2', key: 'REL-2', fields: { summary: 'Two', status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } } } },
+        ],
+      }),
+    });
+
+    const issues = await fetchIssuesByKeys(['REL-1', 'REL-2'], { includeRemoteLinks: false });
+    expect(issues.map((i) => i.key)).toEqual(['REL-1', 'REL-2']);
+    expect(mockRequestJira).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('confluenceClient — XHTML escaping, status reporting, and contributor extraction', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('escapes XHTML characters and accurately reports comment failures in published dossier', async () => {
+    mockRequestConfluence.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        id: '900',
+        title: 'Dossier',
+        _links: { webui: '/spaces/ENG/pages/900' },
+      }),
+    });
+
+    const res = await publishConfluenceHandoffDossier({
+      spaceId: 'space-1',
+      preview: {
+        generatedAt: '2026-12-10T00:00:00Z',
+        outgoingUser: { accountId: 'acc-alex', displayName: 'Alex <Admin>' },
+        totalOpenTickets: 1,
+        criticalOrHighRiskCount: 1,
+        tribalKnowledgeGapCount: 0,
+        soloMaintainedDocCount: 0,
+        twgSignalCount: 0,
+        confluenceAvailable: true,
+        singleUserMode: false,
+        tickets: [],
+        gaps: [],
+        soloDocs: [],
+        availableTeammates: [],
+      },
+      executedTickets: [
+        {
+          issueKey: 'REL-1',
+          summary: 'Fix <script> & "quotes"',
+          riskLevel: 'High',
+          riskScore: 60,
+          newAssigneeAccountId: 'acc-maya',
+          newAssigneeDisplayName: 'Maya',
+          reassigned: true,
+          commentPosted: false,
+          error: '403 Comment blocked',
+        },
+      ],
+    });
+
+    expect(res?.url).toBe('/wiki/spaces/ENG/pages/900');
+    const [, init] = mockRequestConfluence.mock.calls[0] as [string, { body: string }];
+    const parsed = JSON.parse(init.body) as { body: { value: string } };
+    expect(parsed.body.value).toContain('Alex &lt;Admin&gt;');
+    expect(parsed.body.value).toContain('Fix &lt;script&gt; &amp; &quot;quotes&quot;');
+    expect(parsed.body.value).toContain('Reassigned (Brief comment failed)');
+    expect(parsed.body.value).not.toContain('Reassigned &amp; Brief Posted');
+  });
+
+  it('deduplicates creator and publisher contributors across both page queries', async () => {
+    const rawPage = {
+      id: '555',
+      title: 'Ops Runbook',
+      space: { id: 'sp-1', key: 'OPS' },
+      _links: { webui: '/spaces/OPS/pages/555' },
+      version: { when: '2026-12-01T00:00:00Z' },
+      history: {
+        createdBy: { accountId: 'acc-alex', displayName: 'Alex' },
+        contributors: {
+          publishers: {
+            users: [
+              { accountId: 'acc-alex', displayName: 'Alex' },
+              { accountId: 'acc-maya', displayName: 'Maya' },
+            ],
+          },
+        },
+      },
+    };
+
+    mockRequestConfluence
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ _links: { base: 'https://demo.atlassian.net/wiki' }, results: [rawPage] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ _links: { base: 'https://demo.atlassian.net/wiki' }, results: [rawPage] }),
+      });
+
+    const userPages = await fetchConfluencePagesForUser('acc-alex');
+    expect(userPages.pages[0].contributorAccountIds).toEqual(['acc-alex', 'acc-maya']);
+
+    const details = await fetchConfluencePageDetailsById('555');
+    expect(details?.contributors).toHaveLength(2);
+    expect(details?.contributors[0]).toEqual({
+      accountId: 'acc-alex',
+      displayName: 'Alex',
+      isCreator: true,
+    });
+  });
+});

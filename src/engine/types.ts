@@ -132,6 +132,7 @@ export interface HandoffPreview {
   twgSignalCount: number;
   confluenceAvailable: boolean;
   singleUserMode: boolean;
+  truncated?: boolean;
   tickets: AnalyzedTicket[];
   gaps: TribalKnowledgeGap[];
   soloDocs: ConfluencePageSnapshot[];
@@ -227,11 +228,13 @@ export interface ExecutedHandoffPlan {
   tribalKnowledgeGapCount: number;
   confluenceDossierUrl?: string;
   confluenceDossierTitle?: string;
+  confluenceDossierError?: string;
   twgIngested: boolean;
   twgEntityId?: string;
   leaveStartDate?: string;
   returnDate?: string;
   reclaimedAt?: string;
+  reclaimedIssueKeys?: string[];
   rolledBackAt?: string;
   rolledBackByAccountId?: string;
   rolledBackByDisplayName?: string;

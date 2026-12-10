@@ -7,12 +7,6 @@ import {
   Inline,
   Link,
   Lozenge,
-  Modal,
-  ModalBody,
-  ModalFooter,
-  ModalHeader,
-  ModalTitle,
-  ModalTransition,
   ProgressBar,
   SectionMessage,
   Spinner,
@@ -28,6 +22,7 @@ import {
   AnalyzedTicket,
 } from '../engine/types';
 import { openBatonRovoAgent } from './rovoHelper';
+import { RovoFallbackModal } from './RovoFallbackModal';
 import { cardRowStyle, kpiInfoStyle, kpiSuccessStyle, riskAppearance } from './styles';
 
 interface TicketBriefResponse {
@@ -290,32 +285,20 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
           </Stack>
         </Inline>
 
-        <ModalTransition>
-          {fallbackModalOpen ? (
-            <Modal onClose={() => setFallbackModalOpen(false)}>
-              <ModalHeader>
-                <ModalTitle>Baton Continuity Brief — {issueKey}</ModalTitle>
-              </ModalHeader>
-              <ModalBody>
-                <Stack space="space.150">
-                  <SectionMessage appearance="information" title="Rovo Chat Sidebar Not Active on This Site">
-                    <Text>
-                      Rovo is either disabled or not yet activated on this Atlassian site. Enable
-                      Rovo in Atlassian Admin to launch <Strong>Baton Handoff Concierge</Strong>{' '}
-                      directly in the sidebar. Meanwhile, here is your live continuity brief:
-                    </Text>
-                  </SectionMessage>
-                  <Text>{briefText}</Text>
-                </Stack>
-              </ModalBody>
-              <ModalFooter>
-                <Button appearance="primary" onClick={() => setFallbackModalOpen(false)}>
-                  Close
-                </Button>
-              </ModalFooter>
-            </Modal>
-          ) : null}
-        </ModalTransition>
+        <RovoFallbackModal
+          isOpen={fallbackModalOpen}
+          title={`Baton Continuity Brief — ${issueKey}`}
+          onClose={() => setFallbackModalOpen(false)}
+          infoBody={
+            <Text>
+              Rovo is either disabled or not yet activated on this Atlassian site. Enable Rovo in
+              Atlassian Admin to launch <Strong>Baton Handoff Concierge</Strong> directly in the
+              sidebar. Meanwhile, here is your live continuity brief:
+            </Text>
+          }
+          content={briefText}
+          closeLabel="Close"
+        />
       </Stack>
     </Box>
   );

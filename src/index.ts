@@ -1,4 +1,5 @@
 import Resolver from '@forge/resolver';
+import { listConfluencePagesBySpaceKey } from './engine/confluenceClient';
 import {
   acknowledgeTicketHandoff,
   analyzeTeamBusFactor,
@@ -15,7 +16,6 @@ import {
   getWelcomeBackDiff,
   linkExistingDocToTicket,
   listHandoffHistory,
-  listSpacePagesForLinking,
   nudgeOwnerForTicketDoc,
   reclaimHandoffTickets,
   rollbackHandoffPlan,
@@ -101,7 +101,7 @@ resolver.define('createContinuityGapTask', async (req) => {
 
 resolver.define('listSpacePages', async (req) => {
   const payload = (req.payload ?? {}) as { spaceKey?: string };
-  return listSpacePagesForLinking(payload.spaceKey);
+  return listConfluencePagesBySpaceKey(payload.spaceKey);
 });
 
 resolver.define('draftAndLinkRunbook', async (req) => {

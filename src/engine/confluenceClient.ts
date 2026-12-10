@@ -16,6 +16,43 @@ function escapeHtml(input: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function extractPageContributors(page: Record<string, unknown>): {
+  authorAccountId?: string;
+  contributors: ConfluencePageContributor[];
+} {
+  const history = (page.history ?? {}) as Record<string, unknown>;
+  const createdBy = (history.createdBy ?? {}) as Record<string, unknown>;
+  const contributorsObj = (history.contributors ?? {}) as Record<string, unknown>;
+  const publishers = (contributorsObj.publishers ?? {}) as Record<string, unknown>;
+  const pubUsers = (publishers.users ?? []) as Array<Record<string, unknown>>;
+
+  const creatorId = typeof createdBy.accountId === 'string' ? createdBy.accountId : '';
+  const contributorMap = new Map<string, ConfluencePageContributor>();
+
+  if (creatorId) {
+    contributorMap.set(creatorId, {
+      accountId: creatorId,
+      displayName: String(createdBy.displayName ?? createdBy.publicName ?? 'Page Author'),
+      isCreator: true,
+    });
+  }
+
+  for (const u of pubUsers) {
+    const id = typeof u.accountId === 'string' ? u.accountId : '';
+    if (!id || contributorMap.has(id)) continue;
+    contributorMap.set(id, {
+      accountId: id,
+      displayName: String(u.displayName ?? u.publicName ?? 'Contributor'),
+      isCreator: false,
+    });
+  }
+
+  return {
+    authorAccountId: creatorId || undefined,
+    contributors: Array.from(contributorMap.values()),
+  };
+}
+
 export async function listConfluenceSpaces(): Promise<{
   available: boolean;
   spaces: ConfluenceSpaceSummary[];
@@ -59,23 +96,11 @@ export async function fetchConfluencePagesForUser(accountId: string): Promise<{
 
     const pages: ConfluencePageSnapshot[] = (data.results ?? []).map((p) => {
       const history = (p.history ?? {}) as Record<string, unknown>;
-      const createdBy = (history.createdBy ?? {}) as Record<string, unknown>;
-      const contributors = (history.contributors ?? {}) as Record<string, unknown>;
-      const publishers = (contributors.publishers ?? {}) as Record<string, unknown>;
-      const pubUsers = (publishers.users ?? []) as Array<Record<string, unknown>>;
       const version = (p.version ?? {}) as Record<string, unknown>;
       const space = (p.space ?? {}) as Record<string, unknown>;
       const links = (p._links ?? {}) as Record<string, unknown>;
       const webui = String(links.webui ?? '');
-
-      const contributorIds = Array.from(
-        new Set(
-          [
-            typeof createdBy.accountId === 'string' ? createdBy.accountId : '',
-            ...pubUsers.map((u) => String(u.accountId ?? '')),
-          ].filter(Boolean)
-        )
-      );
+      const { authorAccountId, contributors } = extractPageContributors(p);
 
       return {
         id: String(p.id ?? ''),
@@ -84,9 +109,8 @@ export async function fetchConfluencePagesForUser(accountId: string): Promise<{
         spaceKey: space.key ? String(space.key) : undefined,
         url: buildConfluenceUrl(base, webui),
         lastUpdated: String(version.when ?? history.createdDate ?? ''),
-        authorAccountId:
-          typeof createdBy.accountId === 'string' ? createdBy.accountId : undefined,
-        contributorAccountIds: contributorIds,
+        authorAccountId,
+        contributorAccountIds: contributors.map((c) => c.accountId),
       };
     });
 
@@ -118,7 +142,13 @@ export async function publishConfluenceHandoffDossier(params: {
         `<td>${escapeHtml(t.summary)}</td>` +
         `<td>${escapeHtml(t.riskLevel)} (${t.riskScore}/100)</td>` +
         `<td>${escapeHtml(t.newAssigneeDisplayName)}</td>` +
-        `<td>${t.reassigned ? 'Reassigned &amp; Brief Posted' : escapeHtml(t.error ?? 'Skipped')}</td>` +
+        `<td>${
+          t.reassigned && t.commentPosted
+            ? 'Reassigned &amp; Brief Posted'
+            : t.reassigned
+              ? 'Reassigned (Brief comment failed)'
+              : escapeHtml(t.error ?? 'Skipped')
+        }</td>` +
         `</tr>`
     )
     .join('');
@@ -182,7 +212,10 @@ export async function publishConfluenceHandoffDossier(params: {
     });
 
     if (!res.ok) {
-      console.warn(`Baton: Confluence dossier creation returned ${res.status}`);
+      const errText = await res.text().catch(() => '');
+      console.warn(
+        `Baton: Confluence dossier creation returned ${res.status}: ${errText.slice(0, 200)}`
+      );
       return undefined;
     }
 
@@ -346,36 +379,10 @@ export async function fetchConfluencePageDetailsById(pageId: string): Promise<{
 
   const base = data._links?.base ?? '';
   const history = (page.history ?? {}) as Record<string, unknown>;
-  const createdBy = (history.createdBy ?? {}) as Record<string, unknown>;
-  const contributorsObj = (history.contributors ?? {}) as Record<string, unknown>;
-  const publishers = (contributorsObj.publishers ?? {}) as Record<string, unknown>;
-  const pubUsers = (publishers.users ?? []) as Array<Record<string, unknown>>;
   const version = (page.version ?? {}) as Record<string, unknown>;
   const space = (page.space ?? {}) as Record<string, unknown>;
   const links = (page._links ?? {}) as Record<string, unknown>;
-
-  const creatorId = typeof createdBy.accountId === 'string' ? createdBy.accountId : '';
-  const contributorMap = new Map<string, ConfluencePageContributor>();
-
-  if (creatorId) {
-    contributorMap.set(creatorId, {
-      accountId: creatorId,
-      displayName: String(createdBy.displayName ?? createdBy.publicName ?? 'Page Author'),
-      isCreator: true,
-    });
-  }
-
-  for (const u of pubUsers) {
-    const id = typeof u.accountId === 'string' ? u.accountId : '';
-    if (!id) continue;
-    if (!contributorMap.has(id)) {
-      contributorMap.set(id, {
-        accountId: id,
-        displayName: String(u.displayName ?? u.publicName ?? 'Contributor'),
-        isCreator: false,
-      });
-    }
-  }
+  const { contributors } = extractPageContributors(page);
 
   return {
     pageId: String(page.id ?? safeId),
@@ -383,6 +390,6 @@ export async function fetchConfluencePageDetailsById(pageId: string): Promise<{
     spaceKey: space.key ? String(space.key) : undefined,
     url: buildConfluenceUrl(base, String(links.webui ?? '')),
     lastUpdated: String(version.when ?? history.createdDate ?? ''),
-    contributors: Array.from(contributorMap.values()),
+    contributors,
   };
 }

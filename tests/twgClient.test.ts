@@ -13,16 +13,21 @@ const mockGraph = vi.hoisted(() => ({
 
 const mockHistory = vi.hoisted(() => ({
   listHandoffHistory: vi.fn(),
-  saveHandoffPlan: vi.fn(),
+  markPlanTwgIngested: vi.fn(),
+}));
+
+const mockApi = vi.hoisted(() => ({
+  asUser: vi.fn(),
 }));
 
 vi.mock('@forge/kvs', () => ({ kvs: mockKvs }));
 vi.mock('@forge/teamwork-graph', () => ({ graph: mockGraph, types: {} }));
 vi.mock('../src/engine/historyStore', () => mockHistory);
-vi.mock('@forge/api', () => ({ default: { asUser: vi.fn() } }));
+vi.mock('@forge/api', () => ({ default: mockApi }));
 
 import {
   buildHandoffPlanGraphObject,
+  fetchTeamworkGraphContext,
   ingestHandoffPlansToTeamworkGraph,
   onTwgConnectionChangeHandler,
 } from '../src/engine/twgClient';
@@ -44,33 +49,33 @@ function makePlan(overrides: Partial<ExecutedHandoffPlan> = {}): ExecutedHandoff
     twgIngested: false,
     leaveStartDate: '2026-12-15',
     returnDate: '2026-12-22',
+    notes: 'Confidential HR layoff details',
     tickets: [
       {
         issueKey: 'REL-1',
-        summary: 'Enterprise Renewal',
+        summary: 'Confidential Enterprise Renewal Terms',
         riskScore: 78,
         riskLevel: 'Critical',
-        previousAssigneeDisplayName: 'Alex Rivera',
         newAssigneeAccountId: 'acc-maya',
         newAssigneeDisplayName: 'Maya Chen',
         reassigned: true,
-        commented: true,
+        commentPosted: true,
       },
     ],
     ...overrides,
   };
 }
 
-describe('twgClient — Teamwork Graph Ingestion', () => {
+describe('twgClient — Teamwork Graph Read & Ingestion', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockKvs.get.mockResolvedValue([]);
     mockKvs.set.mockResolvedValue(undefined);
     mockHistory.listHandoffHistory.mockResolvedValue([]);
-    mockHistory.saveHandoffPlan.mockResolvedValue(undefined);
+    mockHistory.markPlanTwgIngested.mockResolvedValue(undefined);
   });
 
-  it('maps an ExecutedHandoffPlan to a searchable atlassian:document object', () => {
+  it('maps an ExecutedHandoffPlan to a searchable atlassian:document without leaking private summaries or notes', () => {
     const plan = makePlan({
       acknowledgments: {
         'REL-1': {
@@ -89,9 +94,21 @@ describe('twgClient — Teamwork Graph Ingestion', () => {
     expect(doc.url).toBe('https://demo.atlassian.net/wiki/spaces/ENG/pages/55');
     expect(doc['atlassian:document'].type.category).toBe('DOCUMENT');
     expect(doc['atlassian:document'].labels).toEqual(['baton-handoff', 'active', 'REL']);
-    expect(doc['atlassian:document'].content.text).toContain('REL-1: Enterprise Renewal -> Maya Chen');
+    expect(doc['atlassian:document'].content.text).toContain('REL-1 -> Maya Chen');
     expect(doc['atlassian:document'].content.text).toContain('Leave Window: 2026-12-15 to 2026-12-22');
     expect(doc['atlassian:document'].content.text).toContain('Acknowledged by Maya Chen');
+    // Must NOT leak restricted ticket summaries or manager notes into EVERYONE-visible graph objects
+    expect(doc['atlassian:document'].content.text).not.toContain('Confidential Enterprise Renewal Terms');
+    expect(doc['atlassian:document'].content.text).not.toContain('Confidential HR layoff details');
+  });
+
+  it('resolves relative Confluence dossier URLs against siteBaseUrl instead of falling back to atlassian.com', () => {
+    const plan = makePlan({
+      confluenceDossierUrl: '/wiki/spaces/ENG/pages/55',
+    });
+
+    const doc = buildHandoffPlanGraphObject(plan, 'https://demo.atlassian.net');
+    expect(doc.url).toBe('https://demo.atlassian.net/wiki/spaces/ENG/pages/55');
   });
 
   it('degrades gracefully when no active TWG connector connection is configured', async () => {
@@ -111,7 +128,9 @@ describe('twgClient — Teamwork Graph Ingestion', () => {
       results: { accepted: [{ id: 'plan-100' }], rejected: [] },
     });
 
-    const res = await ingestHandoffPlansToTeamworkGraph([makePlan()]);
+    const res = await ingestHandoffPlansToTeamworkGraph([makePlan()], {
+      siteBaseUrl: 'https://demo.atlassian.net',
+    });
     expect(res.ingested).toBe(true);
     expect(res.acceptedCount).toBe(1);
     expect(res.rejectedCount).toBe(0);
@@ -146,7 +165,7 @@ describe('twgClient — Teamwork Graph Ingestion', () => {
     expect(res.errors.length).toBeGreaterThan(0);
   });
 
-  it('registers connection and backfills historical plans on CREATED, and unregisters on DELETED', async () => {
+  it('registers connection and backfills historical plans via markPlanTwgIngested on CREATED, and unregisters on DELETED', async () => {
     const existingPlan = makePlan({ id: 'plan-hist-1', twgIngested: false });
     mockKvs.get.mockResolvedValue([]);
     mockHistory.listHandoffHistory.mockResolvedValue([existingPlan]);
@@ -162,12 +181,9 @@ describe('twgClient — Teamwork Graph Ingestion', () => {
     expect(createRes.success).toBe(true);
     expect(mockKvs.set).toHaveBeenCalledWith('baton:twg:connections:v1', ['conn-xyz']);
     expect(mockGraph.setObjects).toHaveBeenCalledTimes(1);
-    expect(mockHistory.saveHandoffPlan).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 'plan-hist-1',
-        twgIngested: true,
-        twgEntityId: 'twg:conn-xyz:plan-hist-1',
-      })
+    expect(mockHistory.markPlanTwgIngested).toHaveBeenCalledWith(
+      'plan-hist-1',
+      'twg:conn-xyz:plan-hist-1'
     );
 
     mockKvs.get.mockResolvedValue(['conn-xyz']);
@@ -177,5 +193,58 @@ describe('twgClient — Teamwork Graph Ingestion', () => {
     });
     expect(deleteRes.success).toBe(true);
     expect(mockKvs.set).toHaveBeenCalledWith('baton:twg:connections:v1', []);
+  });
+
+  it('fetchTeamworkGraphContext aggregates multi-team collaborator weights and excludes self', async () => {
+    const requestTeamworkGraph = vi
+      .fn()
+      // 1. atlassianUserAssignedJiraWorkItems
+      .mockResolvedValueOnce({
+        data: {
+          atlassianUserAssignedJiraWorkItems: {
+            edges: [{ node: { id: 'w1' } }, { node: { id: 'w2' } }],
+          },
+        },
+      })
+      // 2. atlassianUserInTeams
+      .mockResolvedValueOnce({
+        data: {
+          atlassianUserInTeams: {
+            edges: [{ node: { id: 'ari:team/1' } }, { node: { id: 'ari:team/2' } }],
+          },
+        },
+      })
+      // 3. Team 1 members
+      .mockResolvedValueOnce({
+        data: {
+          atlassianTeamMembers: {
+            edges: [
+              { node: { id: 'ari:cloud:identity::user/acc-alex', name: 'Alex' } },
+              { node: { id: 'ari:cloud:identity::user/acc-maya', name: 'Maya' } },
+            ],
+          },
+        },
+      })
+      // 4. Team 2 members (Maya appears in both teams -> weight sums to 4)
+      .mockResolvedValueOnce({
+        data: {
+          atlassianTeamMembers: {
+            edges: [
+              { node: { id: 'ari:cloud:identity::user/acc-maya', name: 'Maya' } },
+              { node: { id: 'ari:cloud:identity::user/acc-sam', name: 'Sam' } },
+            ],
+          },
+        },
+      });
+
+    mockApi.asUser.mockReturnValue({ requestTeamworkGraph });
+
+    const ctx = await fetchTeamworkGraphContext('acc-alex');
+    expect(ctx.connected).toBe(true);
+    expect(ctx.connectedWorkItemCount).toBe(2);
+    expect(ctx.edges).toHaveLength(2);
+    const mayaEdge = ctx.edges.find((e) => e.targetAccountId === 'acc-maya');
+    expect(mayaEdge?.weight).toBe(4);
+    expect(ctx.edges.some((e) => e.targetAccountId === 'acc-alex')).toBe(false);
   });
 });

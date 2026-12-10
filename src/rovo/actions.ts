@@ -27,6 +27,7 @@ export async function analyzeUserHandoffAction(payload?: {
         tribalKnowledgeGapCount: preview.tribalKnowledgeGapCount,
         soloMaintainedDocCount: preview.soloMaintainedDocCount,
         twgSignalCount: preview.twgSignalCount,
+        truncated: Boolean(preview.truncated),
       },
       tickets: preview.tickets.map((t) => ({
         issueKey: t.issue.key,

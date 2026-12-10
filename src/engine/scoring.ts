@@ -36,6 +36,29 @@ export function isHighOrActiveIssue(issue: JiraIssueSnapshot): boolean {
 }
 
 /**
+ * Shared rule for whether an issue has an undocumented tribal knowledge gap.
+ */
+export function hasTribalKnowledgeGap(
+  issue: JiraIssueSnapshot,
+  linkedPagesCount: number
+): boolean {
+  return issue.docsChecked !== false && linkedPagesCount === 0 && isHighOrActiveIssue(issue);
+}
+
+/**
+ * Shared rule for whether a Confluence page is maintained solely by the given user.
+ */
+export function isSoloMaintainedBy(
+  page: ConfluencePageSnapshot,
+  accountId: string
+): boolean {
+  const uniqueContributors = new Set(
+    [...page.contributorAccountIds, page.authorAccountId].filter(Boolean)
+  );
+  return uniqueContributors.size <= 1 && uniqueContributors.has(accountId);
+}
+
+/**
  * Deterministic Handoff Risk Score (0-100) computed from Jira + Confluence signals.
  */
 export function computeRiskScore(
@@ -175,10 +198,6 @@ export function rankReplacementCandidates(
       reasons.push(`High WIP (${currentWip} open)`);
     }
 
-    if (reasons.length === 0) {
-      reasons.push('Available project teammate');
-    }
-
     return {
       accountId: member.accountId,
       displayName: member.displayName,
@@ -228,12 +247,7 @@ export function detectTribalKnowledgeGaps(
     }
   }
 
-  const soloDocs = allUserPages.filter((page) => {
-    const uniqueContributors = new Set(
-      [...page.contributorAccountIds, page.authorAccountId].filter(Boolean)
-    );
-    return uniqueContributors.size <= 1 && uniqueContributors.has(outgoingAccountId);
-  });
+  const soloDocs = allUserPages.filter((page) => isSoloMaintainedBy(page, outgoingAccountId));
 
   for (const doc of soloDocs) {
     gaps.push({

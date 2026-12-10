@@ -1,5 +1,6 @@
 import api, { route } from '@forge/api';
 import {
+  buildAdfDoc,
   getCurrentUser,
   linkConfluencePageToJiraIssue,
   listAssignableUsers,
@@ -138,16 +139,7 @@ export async function seedSampleHandoffScenario(params: {
         issuetype: { name: issueTypeName },
         summary: spec.summary,
         assignee: { accountId: assigneeAccountId },
-        description: {
-          type: 'doc',
-          version: 1,
-          content: [
-            {
-              type: 'paragraph',
-              content: [{ type: 'text', text: spec.description }],
-            },
-          ],
-        },
+        description: buildAdfDoc([spec.description]),
       };
 
       let res = await api.asUser().requestJira(route`/rest/api/3/issue`, {

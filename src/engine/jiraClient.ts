@@ -39,17 +39,21 @@ function extractTextFromAdf(node: unknown): string {
   return '';
 }
 
-function buildAdfComment(text: string): Record<string, unknown> {
-  const paragraphs = text.split('\n').filter((line) => line.trim().length > 0);
+export function buildAdfDoc(lines: string[]): Record<string, unknown> {
+  const paragraphs = lines.filter((line) => line.trim().length > 0);
   return {
-    body: {
-      type: 'doc',
-      version: 1,
-      content: paragraphs.map((line) => ({
-        type: 'paragraph',
-        content: [{ type: 'text', text: line }],
-      })),
-    },
+    type: 'doc',
+    version: 1,
+    content: paragraphs.map((line) => ({
+      type: 'paragraph',
+      content: [{ type: 'text', text: line }],
+    })),
+  };
+}
+
+function buildAdfComment(text: string): Record<string, unknown> {
+  return {
+    body: buildAdfDoc(text.split('\n')),
   };
 }
 
@@ -250,8 +254,9 @@ async function fetchRemoteConfluenceLinks(
 
 export async function fetchOpenIssuesForUser(
   accountId: string,
-  projectKey?: string
-): Promise<JiraIssueSnapshot[]> {
+  projectKey?: string,
+  maxResults = 40
+): Promise<{ issues: JiraIssueSnapshot[]; truncated: boolean }> {
   const safeAccountId = escapeQueryLiteral(accountId);
   const jqlParts = [`assignee = "${safeAccountId}"`, `statusCategory != Done`];
   if (projectKey) {
@@ -265,7 +270,7 @@ export async function fetchOpenIssuesForUser(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       jql,
-      maxResults: 40,
+      maxResults,
       fields: JIRA_ISSUE_FIELDS,
     }),
   });
@@ -275,11 +280,66 @@ export async function fetchOpenIssuesForUser(
     throw new Error(`Jira search failed (${res.status}): ${errText.slice(0, 200)}`);
   }
 
-  const data = (await res.json()) as { issues?: Array<Record<string, unknown>> };
-  const issues = data.issues ?? [];
+  const data = (await res.json()) as {
+    issues?: Array<Record<string, unknown>>;
+    nextPageToken?: string;
+    isLast?: boolean;
+  };
+  const rawIssues = data.issues ?? [];
+  const truncated = Boolean(data.nextPageToken) || data.isLast === false;
 
   // Bounded concurrency (6 in-flight) prevents HTTP 429 rate-limit spikes
-  return mapWithConcurrency(issues, 6, async (raw) => {
+  const issues = await mapWithConcurrency(rawIssues, 6, async (raw) => {
+    const key = String(raw.key ?? '');
+    const remote = await fetchRemoteConfluenceLinks(key);
+    return mapRawJiraIssue(raw, remote.links, remote.checked);
+  });
+  return { issues, truncated };
+}
+
+/**
+ * Batch-fetches a specific list of Jira issue keys in a single JQL query (instead of N
+ * individual issue requests), optionally skipping `/remotelink` calls when not needed.
+ */
+export async function fetchIssuesByKeys(
+  issueKeys: string[],
+  options?: { includeRemoteLinks?: boolean; fields?: string[] }
+): Promise<JiraIssueSnapshot[]> {
+  const uniqueSafeKeys = Array.from(
+    new Set(issueKeys.map((k) => assertSafeKey(k, 'Jira issue key')))
+  );
+  if (uniqueSafeKeys.length === 0) return [];
+
+  const fields = options?.fields ?? JIRA_ISSUE_FIELDS;
+  const includeRemoteLinks = options?.includeRemoteLinks ?? false;
+  const rawIssues: Array<Record<string, unknown>> = [];
+
+  // Jira JQL `key in (...)` handles up to 50 keys cleanly per batch
+  for (let i = 0; i < uniqueSafeKeys.length; i += 50) {
+    const chunk = uniqueSafeKeys.slice(i, i + 50);
+    const jql = `key in (${chunk.map((k) => `"${escapeQueryLiteral(k)}"`).join(', ')})`;
+    const res = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jql,
+        maxResults: chunk.length,
+        fields,
+      }),
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Jira batch issue fetch failed (${res.status}): ${errText.slice(0, 200)}`);
+    }
+    const data = (await res.json()) as { issues?: Array<Record<string, unknown>> };
+    rawIssues.push(...(data.issues ?? []));
+  }
+
+  if (!includeRemoteLinks) {
+    return rawIssues.map((raw) => mapRawJiraIssue(raw, [], false));
+  }
+
+  return mapWithConcurrency(rawIssues, 6, async (raw) => {
     const key = String(raw.key ?? '');
     const remote = await fetchRemoteConfluenceLinks(key);
     return mapRawJiraIssue(raw, remote.links, remote.checked);
@@ -308,19 +368,33 @@ export async function countOpenWipByAssignee(projectKey?: string): Promise<Recor
     : `statusCategory != Done AND assignee is not EMPTY`;
 
   try {
-    const res = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jql, maxResults: 100, fields: ['assignee'] }),
-    });
-    if (!res.ok) return {};
-    const data = (await res.json()) as { issues?: Array<Record<string, unknown>> };
     const counts: Record<string, number> = {};
-    for (const issue of data.issues ?? []) {
-      const fields = (issue.fields ?? {}) as Record<string, unknown>;
-      const assignee = fields.assignee as Record<string, unknown> | undefined;
-      const id = typeof assignee?.accountId === 'string' ? assignee.accountId : '';
-      if (id) counts[id] = (counts[id] ?? 0) + 1;
+    let nextPageToken: string | undefined;
+
+    // Paginate up to 500 open issues (lightweight `assignee`-only projection) so WIP counts stay accurate
+    for (let page = 0; page < 5; page++) {
+      const body: Record<string, unknown> = { jql, maxResults: 100, fields: ['assignee'] };
+      if (nextPageToken) body.nextPageToken = nextPageToken;
+
+      const res = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) break;
+      const data = (await res.json()) as {
+        issues?: Array<Record<string, unknown>>;
+        nextPageToken?: string;
+        isLast?: boolean;
+      };
+      for (const issue of data.issues ?? []) {
+        const fields = (issue.fields ?? {}) as Record<string, unknown>;
+        const assignee = fields.assignee as Record<string, unknown> | undefined;
+        const id = typeof assignee?.accountId === 'string' ? assignee.accountId : '';
+        if (id) counts[id] = (counts[id] ?? 0) + 1;
+      }
+      if (!data.nextPageToken || data.isLast) break;
+      nextPageToken = data.nextPageToken;
     }
     return counts;
   } catch {
@@ -484,16 +558,7 @@ export async function createContinuityGapJiraTask(params: {
         summary: params.summary,
         assignee: params.assigneeAccountId ? { accountId: params.assigneeAccountId } : undefined,
         labels: ['baton-continuity-gap', ownerLabel],
-        description: {
-          type: 'doc',
-          version: 1,
-          content: params.descriptionLines
-            .filter((line) => line.trim().length > 0)
-            .map((line) => ({
-              type: 'paragraph',
-              content: [{ type: 'text', text: line }],
-            })),
-        },
+        description: buildAdfDoc(params.descriptionLines),
       },
     }),
   });
@@ -507,20 +572,30 @@ export async function createContinuityGapJiraTask(params: {
   return { key: String(data.key ?? '') };
 }
 
-export async function resolveAbsoluteSiteUrl(url: string): Promise<string> {
-  const trimmed = url.trim();
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+export async function getSiteBaseUrl(): Promise<string | undefined> {
   try {
     const res = await api.asUser().requestJira(route`/rest/api/3/serverInfo`);
     if (res.ok) {
       const data = (await res.json()) as { baseUrl?: string };
       if (typeof data.baseUrl === 'string' && /^https?:\/\//i.test(data.baseUrl)) {
-        const base = data.baseUrl.replace(/\/+$/, '');
-        return `${base}${trimmed.startsWith('/') ? '' : '/'}${trimmed}`;
+        return data.baseUrl.replace(/\/+$/, '');
       }
     }
   } catch {
-    // Fall through to original URL
+    // Fall through
+  }
+  return undefined;
+}
+
+export async function resolveAbsoluteSiteUrl(
+  url: string,
+  knownBaseUrl?: string
+): Promise<string> {
+  const trimmed = url.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  const base = knownBaseUrl?.replace(/\/+$/, '') || (await getSiteBaseUrl());
+  if (base) {
+    return `${base}${trimmed.startsWith('/') ? '' : '/'}${trimmed}`;
   }
   return trimmed;
 }
@@ -530,10 +605,12 @@ export async function linkConfluencePageToJiraIssue(params: {
   pageId: string;
   pageTitle: string;
   pageUrl: string;
+  siteBaseUrl?: string;
 }): Promise<void> {
   const safeKey = assertSafeKey(params.issueKey, 'Jira issue key');
   const absoluteUrl = await resolveAbsoluteSiteUrl(
-    params.pageUrl || `/wiki/pages/${params.pageId}`
+    params.pageUrl || `/wiki/pages/${params.pageId}`,
+    params.siteBaseUrl
   );
   const res = await api.asUser().requestJira(route`/rest/api/3/issue/${safeKey}/remotelink`, {
     method: 'POST',
@@ -587,14 +664,7 @@ export async function createBackupDocReviewJiraTask(params: {
         summary: `[Baton Doc Review] Co-own solo runbook: ${params.pageTitle.slice(0, 80)}`,
         assignee: params.assigneeAccountId ? { accountId: params.assigneeAccountId } : undefined,
         labels: ['baton-doc-backup-review'],
-        description: {
-          type: 'doc',
-          version: 1,
-          content: descriptionLines.map((line) => ({
-            type: 'paragraph',
-            content: [{ type: 'text', text: line }],
-          })),
-        },
+        description: buildAdfDoc(descriptionLines),
       },
     }),
   });

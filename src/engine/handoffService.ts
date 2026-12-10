@@ -2,25 +2,28 @@ import {
   createConfluenceRunbookStub,
   fetchConfluencePageDetailsById,
   fetchConfluencePagesForUser,
-  listConfluencePagesBySpaceKey,
   listConfluenceSpaces,
   publishConfluenceHandoffDossier,
 } from './confluenceClient';
 import {
   findLatestActivePlanForIssue,
   getHandoffPlanById,
-  listHandoffHistory,
+  listAcknowledgmentsForPlan,
+  listHandoffHistory as listStoredHandoffHistory,
   saveHandoffPlan,
+  saveTicketAcknowledgment,
 } from './historyStore';
 import {
   countOpenWipByAssignee,
   createBackupDocReviewJiraTask,
   createContinuityGapJiraTask,
+  fetchIssuesByKeys,
   fetchOpenIssuesForProject,
   fetchOpenIssuesForUser,
   fetchSingleIssue,
   findOpenContinuityGapTask,
   getCurrentUser,
+  getSiteBaseUrl,
   linkConfluencePageToJiraIssue,
   listAssignableUsers,
   listJiraProjects,
@@ -34,7 +37,8 @@ import {
   computeTeamResilienceScore,
   computeWalkAwayRiskScore,
   detectTribalKnowledgeGaps,
-  isHighOrActiveIssue,
+  hasTribalKnowledgeGap,
+  isSoloMaintainedBy,
   rankReplacementCandidates,
   rankTeamMemberBackup,
 } from './scoring';
@@ -114,14 +118,61 @@ function resolveLinkedConfluencePages(
   return resolved;
 }
 
+function canUserViewPlan(
+  plan: ExecutedHandoffPlan,
+  userAccountId: string,
+  visibleProjectKeys: Set<string>
+): boolean {
+  if (
+    plan.outgoingAccountId === userAccountId ||
+    plan.executedByAccountId === userAccountId ||
+    plan.tickets.some((t) => t.newAssigneeAccountId === userAccountId)
+  ) {
+    return true;
+  }
+  if (plan.projectKey) {
+    return visibleProjectKeys.has(plan.projectKey);
+  }
+  const ticketProjects = Array.from(
+    new Set(
+      plan.tickets
+        .map((t) => t.issueKey.split('-')[0])
+        .filter((k): k is string => Boolean(k))
+    )
+  );
+  return ticketProjects.length > 0 && ticketProjects.every((pk) => visibleProjectKeys.has(pk));
+}
+
+/**
+ * Lists recent Handoff Plans visible to the current Jira user (filtering out private
+ * project handoffs that the caller does not have permission to view).
+ */
+export async function listHandoffHistory(limit = 10): Promise<ExecutedHandoffPlan[]> {
+  const capped = Math.max(1, Math.min(50, limit));
+  const [currentUser, visibleProjects, storedPlans] = await Promise.all([
+    getCurrentUser(),
+    listJiraProjects().catch(() => []),
+    listStoredHandoffHistory(Math.min(50, Math.max(capped * 2, 20))),
+  ]);
+  const visibleProjectKeys = new Set(visibleProjects.map((p) => p.key));
+  return storedPlans
+    .filter((plan) => canUserViewPlan(plan, currentUser.accountId, visibleProjectKeys))
+    .slice(0, capped);
+}
+
 export async function getStudioBootstrapData(scopedProjectKey?: string) {
-  const [currentUser, projects, users, confluenceSpaces, history] = await Promise.all([
+  const [currentUser, projects, users, confluenceSpaces, storedHistory] = await Promise.all([
     getCurrentUser(),
     listJiraProjects(),
     listAssignableUsers(scopedProjectKey),
     listConfluenceSpaces(),
-    listHandoffHistory(10),
+    listStoredHandoffHistory(20),
   ]);
+
+  const visibleProjectKeys = new Set(projects.map((p) => p.key));
+  const history = storedHistory
+    .filter((plan) => canUserViewPlan(plan, currentUser.accountId, visibleProjectKeys))
+    .slice(0, 10);
 
   const uniqueUsers = new Map<string, JiraUser>();
   uniqueUsers.set(currentUser.accountId, currentUser);
@@ -149,13 +200,14 @@ export async function analyzeUserHandoff(
       ? currentUser.accountId
       : requestedAccountId;
 
-  const [issues, teammates, wipByAccountId, confluenceResult, twgContext] = await Promise.all([
+  const [issueSearch, teammates, wipByAccountId, confluenceResult, twgContext] = await Promise.all([
     fetchOpenIssuesForUser(outgoingAccountId, projectKey),
     listAssignableUsers(projectKey),
     countOpenWipByAssignee(projectKey),
     fetchConfluencePagesForUser(outgoingAccountId),
     fetchTeamworkGraphContext(outgoingAccountId),
   ]);
+  const { issues, truncated } = issueSearch;
   const twgEdges = twgContext.edges;
 
   const outgoingUser =
@@ -174,8 +226,7 @@ export async function analyzeUserHandoff(
       const linkedPages = resolveLinkedConfluencePages(issue, pageById);
       const effectiveLinkedCount = issue.docsChecked === false ? 1 : linkedPages.length;
       const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, effectiveLinkedCount);
-      const hasTribalKnowledgeGap =
-        issue.docsChecked !== false && linkedPages.length === 0 && isHighOrActiveIssue(issue);
+      const hasGap = hasTribalKnowledgeGap(issue, linkedPages.length);
 
       const recommendedReplacements = singleUserMode
         ? [
@@ -203,7 +254,7 @@ export async function analyzeUserHandoff(
         riskLevel,
         riskFactors,
         linkedPages,
-        hasTribalKnowledgeGap,
+        hasTribalKnowledgeGap: hasGap,
         recommendedReplacements,
         defaultReplacementAccountId: recommendedReplacements[0]?.accountId,
       };
@@ -231,6 +282,7 @@ export async function analyzeUserHandoff(
     twgSignalCount: twgEdges.length + twgContext.connectedWorkItemCount,
     confluenceAvailable: confluenceResult.available,
     singleUserMode,
+    truncated,
     tickets: analyzedTickets,
     gaps,
     soloDocs,
@@ -264,8 +316,7 @@ export async function getTicketContinuityBrief(issueKey: string): Promise<{
 
   const effectiveLinkedCount = issue.docsChecked === false ? 1 : linkedPages.length;
   const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, effectiveLinkedCount);
-  const hasTribalKnowledgeGap =
-    issue.docsChecked !== false && linkedPages.length === 0 && isHighOrActiveIssue(issue);
+  const hasGap = hasTribalKnowledgeGap(issue, linkedPages.length);
 
   const recommendedReplacements = rankReplacementCandidates(
     issue,
@@ -283,7 +334,7 @@ export async function getTicketContinuityBrief(issueKey: string): Promise<{
     riskLevel,
     riskFactors,
     linkedPages,
-    hasTribalKnowledgeGap,
+    hasTribalKnowledgeGap: hasGap,
     recommendedReplacements,
     defaultReplacementAccountId: recommendedReplacements[0]?.accountId,
   };
@@ -409,22 +460,112 @@ export async function publishDraftHandoffDossier(params: {
     error: 'Draft only (not reassigned)',
   }));
 
-  const dossier = await publishConfluenceHandoffDossier({
-    spaceId,
-    preview,
-    executedTickets: draftTickets,
-    handoffNotes,
-  });
+  const [dossier, siteBaseUrl] = await Promise.all([
+    publishConfluenceHandoffDossier({
+      spaceId,
+      preview,
+      executedTickets: draftTickets,
+      handoffNotes,
+    }),
+    getSiteBaseUrl(),
+  ]);
+  const absoluteDossierUrl = dossier?.url
+    ? await resolveAbsoluteSiteUrl(dossier.url, siteBaseUrl)
+    : undefined;
 
   return {
     mode: 'draft',
     outgoingUser: preview.outgoingUser.displayName,
     totalOpenTickets: preview.totalOpenTickets,
-    confluenceDossierUrl: dossier?.url,
+    confluenceDossierUrl: absoluteDossierUrl,
     confluenceDossierTitle: dossier?.title,
-    message: dossier?.url
-      ? `Published draft Confluence Handoff Dossier (${dossier.title}) without modifying Jira tickets.`
+    message: absoluteDossierUrl
+      ? `Published draft Confluence Handoff Dossier (${dossier?.title}) without modifying Jira tickets.`
       : 'Could not publish Confluence Handoff Dossier — check Confluence space permissions.',
+  };
+}
+
+/**
+ * Lightweight context builder for `executeBatchHandoff` when no `existingPreview` was passed:
+ * fetches ONLY the selected issue keys (skipping team WIP counts, Teamwork Graph queries,
+ * and replacement ranking) so large batch executions stay safely under Forge's 25s timeout.
+ */
+async function buildLightweightExecutionPreview(
+  input: ExecuteHandoffInput,
+  executor: JiraUser
+): Promise<HandoffPreview> {
+  const outgoingAccountId =
+    !input.outgoingAccountId || input.outgoingAccountId === 'current'
+      ? executor.accountId
+      : input.outgoingAccountId;
+  const requestedKeys = input.assignments
+    .filter((s) => Boolean(s.newAssigneeAccountId) && Boolean(s.issueKey?.trim()))
+    .map((s) => s.issueKey.trim());
+
+  const [fetchedIssues, teammates, confluenceResult] = await Promise.all([
+    fetchIssuesByKeys(requestedKeys, { includeRemoteLinks: true }),
+    listAssignableUsers(input.projectKey),
+    input.spaceId
+      ? fetchConfluencePagesForUser(outgoingAccountId)
+      : Promise.resolve({ available: false, pages: [] as ConfluencePageSnapshot[] }),
+  ]);
+
+  const openSelectedIssues = fetchedIssues.filter(
+    (issue) =>
+      issue.statusCategory.toLowerCase() !== 'done' &&
+      (!issue.assignee?.accountId || issue.assignee.accountId === outgoingAccountId) &&
+      (!input.projectKey || issue.projectKey === input.projectKey)
+  );
+
+  const outgoingUser =
+    teammates.find((u) => u.accountId === outgoingAccountId) ??
+    openSelectedIssues.find((i) => i.assignee?.accountId === outgoingAccountId)?.assignee ??
+    (outgoingAccountId === executor.accountId
+      ? executor
+      : { accountId: outgoingAccountId, displayName: 'Selected User' });
+
+  const pageById = new Map(confluenceResult.pages.map((p) => [p.id, p]));
+  const analyzedTickets: AnalyzedTicket[] = openSelectedIssues.map((issue) => {
+    const linkedPages = resolveLinkedConfluencePages(issue, pageById);
+    const effectiveLinkedCount = issue.docsChecked === false ? 1 : linkedPages.length;
+    const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, effectiveLinkedCount);
+    return {
+      issue,
+      riskScore,
+      riskLevel,
+      riskFactors,
+      linkedPages,
+      hasTribalKnowledgeGap: hasTribalKnowledgeGap(issue, linkedPages.length),
+      recommendedReplacements: [],
+    };
+  });
+
+  const { gaps, soloDocs } = detectTribalKnowledgeGaps(
+    analyzedTickets,
+    confluenceResult.pages,
+    outgoingAccountId
+  );
+
+  const otherTeammates = teammates.filter((t) => t.accountId !== outgoingAccountId);
+  const singleUserMode = otherTeammates.length === 0;
+
+  return {
+    generatedAt: new Date().toISOString(),
+    outgoingUser,
+    projectKey: input.projectKey,
+    totalOpenTickets: analyzedTickets.length,
+    criticalOrHighRiskCount: analyzedTickets.filter(
+      (t) => t.riskLevel === 'Critical' || t.riskLevel === 'High'
+    ).length,
+    tribalKnowledgeGapCount: gaps.filter((g) => g.kind === 'undocumented_ticket').length,
+    soloMaintainedDocCount: soloDocs.length,
+    twgSignalCount: 0,
+    confluenceAvailable: confluenceResult.available,
+    singleUserMode,
+    tickets: analyzedTickets,
+    gaps,
+    soloDocs,
+    availableTeammates: singleUserMode ? [executor] : otherTeammates,
   };
 }
 
@@ -432,12 +573,8 @@ export async function executeBatchHandoff(
   input: ExecuteHandoffInput,
   existingPreview?: HandoffPreview
 ): Promise<ExecutedHandoffPlan> {
-  const [executor, preview] = await Promise.all([
-    getCurrentUser(),
-    existingPreview
-      ? Promise.resolve(existingPreview)
-      : analyzeUserHandoff(input.outgoingAccountId, input.projectKey),
-  ]);
+  const [executor, siteBaseUrl] = await Promise.all([getCurrentUser(), getSiteBaseUrl()]);
+  const preview = existingPreview ?? (await buildLightweightExecutionPreview(input, executor));
 
   const ticketByKey = new Map(preview.tickets.map((t) => [t.issue.key, t]));
   const teammateById = new Map(preview.availableTeammates.map((u) => [u.accountId, u]));
@@ -500,6 +637,8 @@ export async function executeBatchHandoff(
   );
 
   let dossier: { id: string; title: string; url: string } | undefined;
+  let confluenceDossierUrl: string | undefined;
+  let confluenceDossierError: string | undefined;
   if (input.spaceId) {
     dossier = await publishConfluenceHandoffDossier({
       spaceId: input.spaceId,
@@ -509,6 +648,12 @@ export async function executeBatchHandoff(
       leaveStartDate,
       returnDate,
     });
+    if (dossier?.url) {
+      confluenceDossierUrl = await resolveAbsoluteSiteUrl(dossier.url, siteBaseUrl);
+    } else {
+      confluenceDossierError =
+        'Confluence Handoff Dossier could not be published — check Confluence space permissions.';
+    }
   }
 
   const selectedAnalyzed = validSelections.map((s) => ticketByKey.get(s.issueKey)!);
@@ -530,8 +675,9 @@ export async function executeBatchHandoff(
     reassignedCount: executedTickets.filter((t) => t.reassigned).length,
     criticalOrHighRiskCount: selectedCriticalOrHigh,
     tribalKnowledgeGapCount: selectedTribalGaps,
-    confluenceDossierUrl: dossier?.url,
+    confluenceDossierUrl,
     confluenceDossierTitle: dossier?.title,
+    confluenceDossierError,
     twgIngested: false,
     twgEntityId: undefined,
     leaveStartDate,
@@ -541,7 +687,7 @@ export async function executeBatchHandoff(
   };
 
   try {
-    const ingestion = await ingestHandoffPlansToTeamworkGraph([plan]);
+    const ingestion = await ingestHandoffPlansToTeamworkGraph([plan], { siteBaseUrl });
     if (ingestion.ingested) {
       plan.twgIngested = true;
       plan.twgEntityId = ingestion.entityIds[0];
@@ -556,6 +702,8 @@ export async function executeBatchHandoff(
 
 /**
  * Records incoming owner acknowledgment sign-off for a handed-off ticket on its active plan.
+ * Verifies Jira issue access and participant authorization, and writes to a per-ticket KVS key
+ * so concurrent acknowledgments never overwrite each other.
  */
 export async function acknowledgeTicketHandoff(params: {
   issueKey: string;
@@ -566,11 +714,12 @@ export async function acknowledgeTicketHandoff(params: {
     throw new Error('issueKey is required to acknowledge a handoff.');
   }
 
-  const [currentUser, plan] = await Promise.all([
+  const [currentUser, plan, siteBaseUrl] = await Promise.all([
     getCurrentUser(),
     params.planId
       ? getHandoffPlanById(params.planId)
       : findLatestActivePlanForIssue(issueKey),
+    getSiteBaseUrl(),
   ]);
 
   if (!plan) {
@@ -579,10 +728,22 @@ export async function acknowledgeTicketHandoff(params: {
   if (plan.rolledBackAt) {
     throw new Error(`Handoff plan ${plan.id} was rolled back and cannot be acknowledged.`);
   }
-  const hasTicket = plan.tickets.some((t) => t.issueKey === issueKey);
-  if (!hasTicket) {
+  const ticketEntry = plan.tickets.find((t) => t.issueKey === issueKey);
+  if (!ticketEntry) {
     throw new Error(`Issue ${issueKey} is not part of handoff plan ${plan.id}.`);
   }
+
+  // Enforce participant authorization + live Jira issue read access
+  const isAuthorizedParticipant =
+    currentUser.accountId === ticketEntry.newAssigneeAccountId ||
+    currentUser.accountId === plan.executedByAccountId ||
+    currentUser.accountId === plan.outgoingAccountId;
+  if (!isAuthorizedParticipant) {
+    throw new Error(
+      `Only the assigned backup owner (${ticketEntry.newAssigneeDisplayName}) or handoff coordinator can acknowledge ${issueKey}.`
+    );
+  }
+  await fetchSingleIssue(issueKey);
 
   const acknowledgment: HandoffAcknowledgment = {
     issueKey,
@@ -591,18 +752,17 @@ export async function acknowledgeTicketHandoff(params: {
     acknowledgedAt: new Date().toISOString(),
   };
 
-  const acknowledgments: Record<string, HandoffAcknowledgment> = {
+  await saveTicketAcknowledgment(plan.id, acknowledgment);
+  const acknowledgments = await listAcknowledgmentsForPlan(plan.id, {
     ...(plan.acknowledgments ?? {}),
     [issueKey]: acknowledgment,
-  };
+  });
 
   const updatedPlan: ExecutedHandoffPlan = {
     ...plan,
     acknowledgments,
   };
-
-  await saveHandoffPlan(updatedPlan);
-  await ingestHandoffPlansToTeamworkGraph([updatedPlan]).catch(() => undefined);
+  await ingestHandoffPlansToTeamworkGraph([updatedPlan], { siteBaseUrl }).catch(() => undefined);
 
   const reassignedTickets = plan.tickets.filter((t) => t.reassigned);
   const trackedTickets = reassignedTickets.length > 0 ? reassignedTickets : plan.tickets;
@@ -623,7 +783,11 @@ export async function acknowledgeTicketHandoff(params: {
  * and records rollback metadata on the plan in Forge KVS.
  */
 export async function rollbackHandoffPlan(planId: string): Promise<RollbackResult> {
-  const plan = await getHandoffPlanById(planId);
+  const [plan, currentUser, siteBaseUrl] = await Promise.all([
+    getHandoffPlanById(planId),
+    getCurrentUser(),
+    getSiteBaseUrl(),
+  ]);
   if (!plan) {
     throw new Error(`Handoff plan ${planId} not found.`);
   }
@@ -631,8 +795,10 @@ export async function rollbackHandoffPlan(planId: string): Promise<RollbackResul
     throw new Error(`Handoff plan ${planId} was already rolled back.`);
   }
 
-  const currentUser = await getCurrentUser();
   const targetTickets = plan.tickets.filter((t) => t.reassigned);
+  if (targetTickets.length === 0) {
+    throw new Error(`Handoff plan ${planId} has no reassigned tickets to roll back.`);
+  }
   const revertedKeys: string[] = [];
   const failedKeys: Array<{ issueKey: string; error: string }> = [];
 
@@ -667,7 +833,7 @@ export async function rollbackHandoffPlan(planId: string): Promise<RollbackResul
       rolledBackByDisplayName: currentUser.displayName,
     };
     await saveHandoffPlan(updatedPlan);
-    await ingestHandoffPlansToTeamworkGraph([updatedPlan]).catch(() => undefined);
+    await ingestHandoffPlansToTeamworkGraph([updatedPlan], { siteBaseUrl }).catch(() => undefined);
   }
 
   return {
@@ -689,41 +855,68 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
     throw new Error('No executed handoff plan found to generate a Welcome Back diff.');
   }
 
-  const executedMs = new Date(plan.executedAt).getTime();
-
-  const tickets: WelcomeBackTicketDiff[] = await mapWithConcurrency(
-    plan.tickets,
-    4,
-    async (t) => {
-      try {
-        const live = await fetchSingleIssue(t.issueKey);
-        const newComments = live.comments.filter((c) => {
-          const ts = new Date(c.created).getTime();
-          return !Number.isNaN(ts) && ts > executedMs;
-        });
-        const isDone = live.statusCategory.toLowerCase() === 'done';
-        return {
-          issueKey: live.key,
-          summary: live.summary,
-          currentStatus: live.status,
-          isDone,
-          currentAssigneeName: live.assignee?.displayName ?? 'Unassigned',
-          newCommentsCount: newComments.length,
-          latestCommentExcerpt:
-            newComments.length > 0 ? newComments[newComments.length - 1].excerpt : undefined,
-        };
-      } catch {
-        return {
-          issueKey: t.issueKey,
-          summary: t.summary,
-          currentStatus: 'Unknown',
-          isDone: false,
-          currentAssigneeName: t.newAssigneeDisplayName,
-          newCommentsCount: 0,
-        };
-      }
+  if (planId) {
+    const [currentUser, visibleProjects] = await Promise.all([
+      getCurrentUser(),
+      listJiraProjects().catch(() => []),
+    ]);
+    const visibleProjectKeys = new Set(visibleProjects.map((p) => p.key));
+    if (!canUserViewPlan(plan, currentUser.accountId, visibleProjectKeys)) {
+      throw new Error(`You do not have permission to view handoff plan ${plan.id}.`);
     }
-  );
+  }
+
+  const executedMs = new Date(plan.executedAt).getTime();
+  const handedOffTickets = plan.tickets.filter((t) => t.reassigned);
+
+  // Batch-fetch all handed-off tickets in 1 JQL request (skipping unused `/remotelink` calls)
+  const liveByKey = new Map<string, JiraIssueSnapshot>();
+  if (handedOffTickets.length > 0) {
+    try {
+      const liveIssues = await fetchIssuesByKeys(
+        handedOffTickets.map((t) => t.issueKey),
+        {
+          includeRemoteLinks: false,
+          fields: ['summary', 'status', 'assignee', 'comment'],
+        }
+      );
+      for (const issue of liveIssues) {
+        liveByKey.set(issue.key, issue);
+      }
+    } catch {
+      // Fall through to graceful per-ticket fallback below
+    }
+  }
+
+  const tickets: WelcomeBackTicketDiff[] = handedOffTickets.map((t) => {
+    const live = liveByKey.get(t.issueKey);
+    if (!live) {
+      return {
+        issueKey: t.issueKey,
+        summary: t.summary,
+        currentStatus: 'Unknown',
+        isDone: false,
+        currentAssigneeName: t.newAssigneeDisplayName,
+        newCommentsCount: 0,
+      };
+    }
+
+    const newComments = live.comments.filter((c) => {
+      const ts = new Date(c.created).getTime();
+      return !Number.isNaN(ts) && ts > executedMs;
+    });
+    const isDone = live.statusCategory.toLowerCase() === 'done';
+    return {
+      issueKey: live.key,
+      summary: live.summary,
+      currentStatus: live.status,
+      isDone,
+      currentAssigneeName: live.assignee?.displayName ?? 'Unassigned',
+      newCommentsCount: newComments.length,
+      latestCommentExcerpt:
+        newComments.length > 0 ? newComments[newComments.length - 1].excerpt : undefined,
+    };
+  });
 
   const resolvedCount = tickets.filter((t) => t.isDone).length;
   const stillOpenCount = tickets.length - resolvedCount;
@@ -744,9 +937,15 @@ export async function reclaimHandoffTickets(params: {
   planId: string;
   issueKeys?: string[];
 }): Promise<ReclaimResult> {
-  const plan = await getHandoffPlanById(params.planId);
+  const [plan, siteBaseUrl] = await Promise.all([
+    getHandoffPlanById(params.planId),
+    getSiteBaseUrl(),
+  ]);
   if (!plan) {
     throw new Error(`Handoff plan ${params.planId} not found.`);
+  }
+  if (plan.rolledBackAt) {
+    throw new Error(`Handoff plan ${plan.id} was rolled back and cannot be reclaimed.`);
   }
 
   const diff = await getWelcomeBackDiff(plan.id);
@@ -762,11 +961,15 @@ export async function reclaimHandoffTickets(params: {
   await mapWithConcurrency(targetKeys, 4, async (key) => {
     try {
       await reassignJiraIssue(key, plan.outgoingAccountId);
-      await postJiraComment(
-        key,
-        `[Baton Welcome Back]\nReclaimed by ${plan.outgoingDisplayName} after returning from leave/transition (Handoff Plan ${plan.id}).`
-      );
       reclaimedKeys.push(key);
+      try {
+        await postJiraComment(
+          key,
+          `[Baton Welcome Back]\nReclaimed by ${plan.outgoingDisplayName} after returning from leave/transition (Handoff Plan ${plan.id}).`
+        );
+      } catch {
+        // Non-fatal if welcome-back comment fails after assignee was already reclaimed
+      }
     } catch {
       failedKeys.push(key);
     }
@@ -774,9 +977,15 @@ export async function reclaimHandoffTickets(params: {
 
   const reclaimedAt = new Date().toISOString();
   if (reclaimedKeys.length > 0 && failedKeys.length === 0) {
-    const updatedPlan: ExecutedHandoffPlan = { ...plan, reclaimedAt };
+    const mergedReclaimedSet = new Set([...(plan.reclaimedIssueKeys ?? []), ...reclaimedKeys]);
+    const allOpenReclaimed = openKeys.every((k) => mergedReclaimedSet.has(k));
+    const updatedPlan: ExecutedHandoffPlan = {
+      ...plan,
+      reclaimedIssueKeys: Array.from(mergedReclaimedSet),
+      reclaimedAt: allOpenReclaimed ? reclaimedAt : plan.reclaimedAt,
+    };
     await saveHandoffPlan(updatedPlan);
-    await ingestHandoffPlansToTeamworkGraph([updatedPlan]).catch(() => undefined);
+    await ingestHandoffPlansToTeamworkGraph([updatedPlan], { siteBaseUrl }).catch(() => undefined);
   }
 
   return {
@@ -835,19 +1044,14 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
   const allTeammatesList = Array.from(userMap.values());
   const totalProjectTickets = projectIssues.length;
 
-  // Fetch Confluence solo-doc counts for top 8 active users with bounded concurrency (3 in-flight)
-  const confluenceUserIds = Array.from(new Set(sortedUsers.slice(0, 8).map((u) => u.accountId)));
+  // Fetch Confluence solo-doc counts for all scanned users (up to 12) with bounded concurrency
+  const confluenceUserIds = Array.from(new Set(sortedUsers.map((u) => u.accountId)));
   const confluenceResults = new Map<string, { soloDocTitles: string[] }>();
 
-  await mapWithConcurrency(confluenceUserIds, 3, async (accountId) => {
+  await mapWithConcurrency(confluenceUserIds, 4, async (accountId) => {
     try {
       const res = await fetchConfluencePagesForUser(accountId);
-      const soloDocs = res.pages.filter((page) => {
-        const uniqueContributors = new Set(
-          [...page.contributorAccountIds, page.authorAccountId].filter(Boolean)
-        );
-        return uniqueContributors.size <= 1 && uniqueContributors.has(accountId);
-      });
+      const soloDocs = res.pages.filter((page) => isSoloMaintainedBy(page, accountId));
       confluenceResults.set(accountId, {
         soloDocTitles: soloDocs.map((d) => d.title),
       });
@@ -872,11 +1076,7 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
       if (issue.links.some((l) => l.isBlocker)) {
         blockedOrBlockingCount += 1;
       }
-      if (
-        issue.docsChecked !== false &&
-        isHighOrActiveIssue(issue) &&
-        issue.remoteConfluencePageIds.length === 0
-      ) {
+      if (hasTribalKnowledgeGap(issue, issue.remoteConfluencePageIds.length)) {
         undocumentedTicketKeys.push(issue.key);
       }
     }
@@ -937,11 +1137,7 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
         unassignedHighRiskCount += 1;
       }
       if (issue.links.some((l) => l.isBlocker)) blockedCount += 1;
-      if (
-        issue.docsChecked !== false &&
-        issue.remoteConfluencePageIds.length === 0 &&
-        isHighOrActiveIssue(issue)
-      ) {
+      if (hasTribalKnowledgeGap(issue, issue.remoteConfluencePageIds.length)) {
         undocKeys.push(issue.key);
       }
     }
@@ -1066,10 +1262,6 @@ export async function createContinuityGapMitigationTask(
   };
 }
 
-export async function listSpacePagesForLinking(spaceKey?: string) {
-  return listConfluencePagesBySpaceKey(spaceKey);
-}
-
 /**
  * Drafts a structured Confluence Runbook stub pre-populated with a Jira issue's context,
  * blockers, and recent comments, then attaches it back to the Jira issue via Remote Link.
@@ -1077,6 +1269,7 @@ export async function listSpacePagesForLinking(spaceKey?: string) {
 export async function draftAndLinkRunbookForTicket(params: {
   issueKey: string;
   spaceId: string;
+  siteBaseUrl?: string;
 }): Promise<GapRemediationResult> {
   const issue = await fetchSingleIssue(params.issueKey);
   const blockers = issue.links
@@ -1099,7 +1292,8 @@ export async function draftAndLinkRunbookForTicket(params: {
   });
 
   const absolutePageUrl = await resolveAbsoluteSiteUrl(
-    page.url || `/wiki/pages/${page.id}`
+    page.url || `/wiki/pages/${page.id}`,
+    params.siteBaseUrl
   );
 
   await linkConfluencePageToJiraIssue({
@@ -1107,6 +1301,7 @@ export async function draftAndLinkRunbookForTicket(params: {
     pageId: page.id,
     pageTitle: page.title,
     pageUrl: absolutePageUrl,
+    siteBaseUrl: params.siteBaseUrl,
   });
 
   try {
@@ -1138,10 +1333,15 @@ export async function bulkDraftAndLinkRunbooks(params: {
   const skippedCount = Math.max(0, params.issueKeys.length - batchKeys.length);
   const succeeded: Array<{ issueKey: string; pageTitle: string; pageUrl: string }> = [];
   const failed: Array<{ issueKey: string; error: string }> = [];
+  const siteBaseUrl = await getSiteBaseUrl();
 
   await mapWithConcurrency(batchKeys, 4, async (issueKey) => {
     try {
-      const res = await draftAndLinkRunbookForTicket({ issueKey, spaceId: params.spaceId });
+      const res = await draftAndLinkRunbookForTicket({
+        issueKey,
+        spaceId: params.spaceId,
+        siteBaseUrl,
+      });
       succeeded.push({
         issueKey,
         pageTitle: res.pageTitle ?? issueKey,
@@ -1265,5 +1465,3 @@ export async function getConfluencePageContinuity(
     users,
   };
 }
-
-export { listHandoffHistory };

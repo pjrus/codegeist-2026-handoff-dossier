@@ -10,12 +10,6 @@ import {
   Label,
   Link,
   Lozenge,
-  Modal,
-  ModalBody,
-  ModalFooter,
-  ModalHeader,
-  ModalTitle,
-  ModalTransition,
   ProgressBar,
   SectionMessage,
   Select,
@@ -34,6 +28,7 @@ import {
   JiraUser,
 } from '../engine/types';
 import { openBatonRovoAgent } from './rovoHelper';
+import { RovoFallbackModal } from './RovoFallbackModal';
 import {
   cardRowStyle,
   kpiDangerStyle,
@@ -171,12 +166,25 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
         newAssigneeDisplayName: targetDisplayName,
         handoffNotes: handoffNotes || undefined,
       });
-      if (res.error) {
+      if (!res.reassigned) {
+        setBanner({
+          appearance: 'error',
+          title: `Ticket Handoff Failed for ${issueKey}`,
+          message: res.error ?? 'Unable to reassign this Jira ticket.',
+        });
+      } else if (res.error || !res.commentPosted) {
         setBanner({
           appearance: 'warning',
-          title: `Handoff Partially Completed for ${issueKey}`,
-          message: res.error,
+          title: `${issueKey} Reassigned to ${res.newAssigneeDisplayName}, but Brief Comment Failed`,
+          message:
+            res.error ??
+            'The Jira assignee was updated, but posting the continuity brief comment failed.',
+          linkUrl: `/browse/${issueKey}`,
+          linkLabel: `View ${issueKey} in Jira`,
         });
+        setHandoffNotes('');
+        onMutated();
+        await loadDetail();
       } else {
         setBanner({
           appearance: 'success',
@@ -577,32 +585,12 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
           </Stack>
         </Box>
 
-        {/* Rovo Fallback Modal */}
-        <ModalTransition>
-          {rovoFallbackOpen ? (
-            <Modal onClose={() => setRovoFallbackOpen(false)}>
-              <ModalHeader>
-                <ModalTitle>Baton Handoff Concierge — {issue.key}</ModalTitle>
-              </ModalHeader>
-              <ModalBody>
-                <Stack space="space.150">
-                  <SectionMessage
-                    appearance="information"
-                    title="Rovo Chat Sidebar Not Active on This Site"
-                  >
-                    <Text>Copy this prompt into Rovo Chat once enabled:</Text>
-                  </SectionMessage>
-                  <Text>{rovoPrompt}</Text>
-                </Stack>
-              </ModalBody>
-              <ModalFooter>
-                <Button appearance="primary" onClick={() => setRovoFallbackOpen(false)}>
-                  Got It
-                </Button>
-              </ModalFooter>
-            </Modal>
-          ) : null}
-        </ModalTransition>
+        <RovoFallbackModal
+          isOpen={rovoFallbackOpen}
+          title={`Baton Handoff Concierge — ${issue.key}`}
+          onClose={() => setRovoFallbackOpen(false)}
+          content={rovoPrompt}
+        />
       </Stack>
     </Box>
   );

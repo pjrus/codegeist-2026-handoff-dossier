@@ -37,6 +37,7 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
   const [assigneeId, setAssigneeId] = useState('');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [result, setResult] = useState<GapRemediationResult | null>(null);
   const [rovoFallbackPrompt, setRovoFallbackPrompt] = useState<string | null>(null);
 
@@ -44,6 +45,7 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
     let active = true;
     setLoading(true);
     setError(null);
+    setSubmitError(null);
     setResult(null);
     setRovoFallbackPrompt(null);
     setNotes('');
@@ -81,7 +83,7 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
   const handleAssignBackup = async () => {
     if (!data || !projectKey || !assigneeId) return;
     setSubmitting(true);
-    setError(null);
+    setSubmitError(null);
     try {
       const creatorName =
         data.contributors.find((c) => c.isCreator)?.displayName ??
@@ -99,7 +101,7 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
       setResult(res);
       setShowAssignForm(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create backup review task.');
+      setSubmitError(err instanceof Error ? err.message : 'Could not create backup review task.');
     } finally {
       setSubmitting(false);
     }
@@ -262,6 +264,11 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
                   onChange={(e) => setNotes(e.target.value)}
                 />
               </Stack>
+              {submitError ? (
+                <SectionMessage appearance="error" title="Could not create backup review task">
+                  <Text>{submitError}</Text>
+                </SectionMessage>
+              ) : null}
               <Button
                 appearance="primary"
                 isDisabled={submitting || !projectKey || !assigneeId}

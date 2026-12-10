@@ -9,12 +9,6 @@ import {
   Inline,
   Link,
   Lozenge,
-  Modal,
-  ModalBody,
-  ModalFooter,
-  ModalHeader,
-  ModalTitle,
-  ModalTransition,
   Pressable,
   ProgressBar,
   SectionMessage,
@@ -27,6 +21,7 @@ import {
 } from '@forge/react';
 import { BusFactorMemberRow, HandoffPreview } from '../engine/types';
 import { openBatonRovoAgent } from './rovoHelper';
+import { RovoFallbackModal } from './RovoFallbackModal';
 import {
   cardRowStyle,
   controlFieldStyle,
@@ -526,34 +521,12 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
           </Stack>
         ) : null}
 
-        {/* Rovo Fallback Modal */}
-        <ModalTransition>
-          {rovoFallbackOpen ? (
-            <Modal onClose={() => setRovoFallbackOpen(false)}>
-              <ModalHeader>
-                <ModalTitle>Baton Handoff Concierge — {member.displayName}</ModalTitle>
-              </ModalHeader>
-              <ModalBody>
-                <Stack space="space.150">
-                  <SectionMessage
-                    appearance="information"
-                    title="Rovo Chat Sidebar Not Active on This Site"
-                  >
-                    <Text>
-                      Copy the prompt below into Rovo Chat once enabled in Atlassian Admin:
-                    </Text>
-                  </SectionMessage>
-                  <Text>{rovoPrompt}</Text>
-                </Stack>
-              </ModalBody>
-              <ModalFooter>
-                <Button appearance="primary" onClick={() => setRovoFallbackOpen(false)}>
-                  Got It
-                </Button>
-              </ModalFooter>
-            </Modal>
-          ) : null}
-        </ModalTransition>
+        <RovoFallbackModal
+          isOpen={rovoFallbackOpen}
+          title={`Baton Handoff Concierge — ${member.displayName}`}
+          onClose={() => setRovoFallbackOpen(false)}
+          content={rovoPrompt}
+        />
       </Stack>
     </Box>
   );

@@ -4,7 +4,7 @@
   "description": "Baton — Work Handoff & Continuity: 100% native Atlassian Forge app for Codegeist 2026",
   "private": true,
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run",
     "lint": "forge lint"
   },
