@@ -32,7 +32,6 @@ import {
   ExecutedTicketResult,
   GapRemediationResult,
   JiraUser,
-  RiskLevel,
 } from '../engine/types';
 import {
   cardRowStyle,
@@ -40,6 +39,8 @@ import {
   kpiNeutralStyle,
   kpiSuccessStyle,
   kpiWarningStyle,
+  riskAppearance,
+  studioContainerStyle,
 } from './styles';
 
 interface TicketBriefResponse {
@@ -54,13 +55,6 @@ interface IssueDetailPageProps {
   onBack: () => void;
   onSelectIssue: (issueKey: string) => void;
   onMutated: () => void;
-}
-
-function riskAppearance(level: RiskLevel): 'removed' | 'moved' | 'inprogress' | 'success' {
-  if (level === 'Critical') return 'removed';
-  if (level === 'High') return 'moved';
-  if (level === 'Medium') return 'inprogress';
-  return 'success';
 }
 
 export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
@@ -180,9 +174,13 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
     setHandingOff(true);
     setBanner(null);
     try {
+      const targetDisplayName =
+        data?.analyzed.recommendedReplacements.find((c) => c.accountId === selectedBackupId)
+          ?.displayName ?? users.find((u) => u.accountId === selectedBackupId)?.displayName;
       const res = await invoke<ExecutedTicketResult>('executeSingleHandoff', {
         issueKey,
         newAssigneeAccountId: selectedBackupId,
+        newAssigneeDisplayName: targetDisplayName,
         handoffNotes: handoffNotes || undefined,
       });
       if (res.error) {
@@ -216,7 +214,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
 
   if (loading && !data) {
     return (
-      <Box padding="space.300">
+      <Box xcss={studioContainerStyle}>
         <Stack space="space.200">
           <Button appearance="subtle" onClick={onBack}>
             ← Back to Studio
@@ -232,7 +230,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
 
   if (error || !data) {
     return (
-      <Box padding="space.300">
+      <Box xcss={studioContainerStyle}>
         <Stack space="space.200">
           <Button appearance="subtle" onClick={onBack}>
             ← Back to Studio
@@ -308,7 +306,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
   }));
 
   return (
-    <Box padding="space.300">
+    <Box xcss={studioContainerStyle}>
       <Stack space="space.250">
         {/* Top Breadcrumb + Action Bar */}
         <Inline spread="space-between" alignBlock="center">

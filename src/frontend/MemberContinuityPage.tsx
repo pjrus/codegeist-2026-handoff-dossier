@@ -25,19 +25,17 @@ import {
   TagGroup,
   Text,
 } from '@forge/react';
-import {
-  BusFactorMemberRow,
-  BusFactorStatus,
-  HandoffPreview,
-  RiskLevel,
-} from '../engine/types';
+import { BusFactorMemberRow, HandoffPreview } from '../engine/types';
 import {
   cardRowStyle,
+  controlFieldStyle,
   flushPressableStyle,
   kpiDangerStyle,
   kpiNeutralStyle,
   kpiSuccessStyle,
   kpiWarningStyle,
+  riskAppearance,
+  statusAppearance,
 } from './styles';
 
 interface MemberContinuityPageProps {
@@ -48,19 +46,6 @@ interface MemberContinuityPageProps {
   onPrepHandoff: (accountId: string) => void;
   onOpenGapTask: (member: BusFactorMemberRow) => void;
   onSelectIssue: (issueKey: string) => void;
-}
-
-function statusAppearance(status: BusFactorStatus): 'removed' | 'moved' | 'success' {
-  if (status === 'Critical SPOF') return 'removed';
-  if (status === 'Elevated') return 'moved';
-  return 'success';
-}
-
-function riskAppearance(level: RiskLevel): 'removed' | 'moved' | 'inprogress' | 'success' {
-  if (level === 'Critical') return 'removed';
-  if (level === 'High') return 'moved';
-  if (level === 'Medium') return 'inprogress';
-  return 'success';
 }
 
 export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
@@ -342,7 +327,7 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
   }));
 
   return (
-    <Box paddingBlockStart="space.200">
+    <Box xcss={controlFieldStyle}>
       <Stack space="space.250">
         {/* Top Breadcrumb + Action Bar */}
         <Inline spread="space-between" alignBlock="center">

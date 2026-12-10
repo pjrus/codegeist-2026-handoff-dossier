@@ -42,6 +42,7 @@ resolver.define('executeSingleHandoff', async (req) => {
   const payload = req.payload as {
     issueKey: string;
     newAssigneeAccountId: string;
+    newAssigneeDisplayName?: string;
     handoffNotes?: string;
   };
   return executeSingleTicketHandoff(payload);

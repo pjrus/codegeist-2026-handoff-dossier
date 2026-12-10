@@ -50,14 +50,18 @@ vi.mock('../src/engine/historyStore', () => mockHistory);
 import {
   analyzeTeamBusFactor,
   analyzeUserHandoff,
+  bulkDraftAndLinkRunbooks,
   createContinuityGapMitigationTask,
+  draftAndLinkRunbookForTicket,
   executeBatchHandoff,
+  executeSingleTicketHandoff,
   getConfluencePageContinuity,
   getWelcomeBackDiff,
   reclaimHandoffTickets,
 } from '../src/engine/handoffService';
 import {
   executeTicketHandoffAction,
+  getWelcomeBackBriefAction,
   publishHandoffDossierAction,
 } from '../src/rovo/actions';
 
@@ -436,5 +440,85 @@ describe('Handoff service orchestration', () => {
     expect(continuity.isSoloMaintained).toBe(true);
     expect(continuity.isStale).toBe(true);
     expect(continuity.projects).toHaveLength(1);
+  });
+
+  it('executeSingleTicketHandoff resolves display name on single-user sites instead of posting raw accountId', async () => {
+    mockJira.reassignJiraIssue.mockResolvedValue(undefined);
+    mockJira.postJiraComment.mockResolvedValue(undefined);
+    mockJira.listAssignableUsers.mockResolvedValue([alex]);
+    mockJira.fetchSingleIssue.mockResolvedValue(makeIssue({ key: 'REL-42', assignee: alex }));
+
+    const res = await executeSingleTicketHandoff({
+      issueKey: 'REL-42',
+      newAssigneeAccountId: alex.accountId,
+    });
+
+    expect(res.reassigned).toBe(true);
+    expect(res.newAssigneeDisplayName).toBe('Alex Rivera');
+    expect(mockJira.postJiraComment).toHaveBeenCalledWith(
+      'REL-42',
+      expect.stringContaining('Alex Rivera')
+    );
+  });
+
+  it('executeBatchHandoff logs critical/gap totals only for the selected ticket subset', async () => {
+    const highRiskUndoc = makeIssue({
+      key: 'REL-1',
+      priority: 'Highest',
+      dueDate: '2026-01-01',
+    });
+    const lowRiskDoc = makeIssue({
+      key: 'REL-2',
+      priority: 'Low',
+      status: 'To Do',
+      statusCategory: 'new',
+      remoteConfluencePageIds: ['p-1'],
+      remoteConfluenceLinks: [{ pageId: 'p-1', title: 'Spec', url: '/wiki/pages/p-1' }],
+    });
+    mockJira.fetchOpenIssuesForUser.mockResolvedValue([highRiskUndoc, lowRiskDoc]);
+
+    const plan = await executeBatchHandoff({
+      outgoingAccountId: alex.accountId,
+      assignments: [{ issueKey: 'REL-2', newAssigneeAccountId: maya.accountId }],
+    });
+
+    expect(plan.totalTickets).toBe(1);
+    expect(plan.criticalOrHighRiskCount).toBe(0);
+    expect(plan.tribalKnowledgeGapCount).toBe(0);
+  });
+
+  it('draftAndLinkRunbookForTicket and bulkDraftAndLinkRunbooks report partial failures cleanly', async () => {
+    mockJira.fetchSingleIssue
+      .mockResolvedValueOnce(makeIssue({ key: 'REL-10' }))
+      .mockRejectedValueOnce(new Error('404 Not Found'));
+    mockConfluence.createConfluenceRunbookStub.mockResolvedValue({
+      id: 'rb-1',
+      title: 'Runbook: REL-10',
+      url: '/wiki/pages/rb-1',
+    });
+
+    const bulk = await bulkDraftAndLinkRunbooks({
+      issueKeys: ['REL-10', 'REL-404'],
+      spaceId: 'space-1',
+    });
+
+    expect(bulk.succeeded).toHaveLength(1);
+    expect(bulk.succeeded[0].issueKey).toBe('REL-10');
+    expect(bulk.failed).toHaveLength(1);
+    expect(bulk.failed[0].issueKey).toBe('REL-404');
+    expect(mockJira.linkConfluencePageToJiraIssue).toHaveBeenCalledWith(
+      expect.objectContaining({ issueKey: 'REL-10', pageId: 'rb-1' })
+    );
+
+    mockJira.fetchSingleIssue.mockResolvedValueOnce(makeIssue({ key: 'REL-11' }));
+    const single = await draftAndLinkRunbookForTicket({ issueKey: 'REL-11', spaceId: 'space-1' });
+    expect(single.success).toBe(true);
+    expect(single.pageId).toBe('rb-1');
+  });
+
+  it('Rovo read actions return structured { error } instead of throwing unhandled exceptions', async () => {
+    mockHistory.listHandoffHistory.mockResolvedValue([]);
+    const res = await getWelcomeBackBriefAction({});
+    expect('error' in res).toBe(true);
   });
 });

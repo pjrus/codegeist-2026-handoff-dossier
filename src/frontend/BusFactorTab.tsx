@@ -31,7 +31,6 @@ import {
 } from '@forge/react';
 import {
   BusFactorMemberRow,
-  BusFactorStatus,
   CreateContinuityGapTaskResult,
   JiraProjectSummary,
   JiraUser,
@@ -45,6 +44,8 @@ import {
   kpiNeutralStyle,
   kpiSuccessStyle,
   kpiWarningStyle,
+  statusAppearance,
+  tabPanelContentStyle,
 } from './styles';
 
 interface BusFactorTabProps {
@@ -53,12 +54,6 @@ interface BusFactorTabProps {
   users: JiraUser[];
   onPrepHandoff: (accountId: string) => void;
   onSelectIssue: (issueKey: string) => void;
-}
-
-function statusAppearance(status: BusFactorStatus): 'removed' | 'moved' | 'success' {
-  if (status === 'Critical SPOF') return 'removed';
-  if (status === 'Elevated') return 'moved';
-  return 'success';
 }
 
 export const BusFactorTab: React.FC<BusFactorTabProps> = ({
@@ -269,7 +264,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
   });
 
   return (
-    <Box paddingBlockStart="space.200">
+    <Box xcss={tabPanelContentStyle}>
       <Stack space="space.250">
         {taskResult ? (
           <SectionMessage

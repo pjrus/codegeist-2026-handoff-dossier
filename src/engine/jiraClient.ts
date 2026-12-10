@@ -482,7 +482,6 @@ export async function createContinuityGapJiraTask(params: {
         project: { key: safeProject },
         issuetype: { name: issueTypeName },
         summary: params.summary,
-        priority: { name: 'High' },
         assignee: params.assigneeAccountId ? { accountId: params.assigneeAccountId } : undefined,
         labels: ['baton-continuity-gap', ownerLabel],
         description: {
@@ -565,7 +564,6 @@ export async function createBackupDocReviewJiraTask(params: {
         project: { key: safeProject },
         issuetype: { name: issueTypeName },
         summary: `[Baton Doc Review] Co-own solo runbook: ${params.pageTitle.slice(0, 80)}`,
-        priority: { name: 'High' },
         assignee: params.assigneeAccountId ? { accountId: params.assigneeAccountId } : undefined,
         labels: ['baton-doc-backup-review'],
         description: {

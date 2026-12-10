@@ -45,6 +45,7 @@ import {
   kpiNeutralStyle,
   kpiSuccessStyle,
   kpiWarningStyle,
+  tabPanelContentStyle,
 } from './styles';
 
 interface TribalGapsTabProps {
@@ -149,7 +150,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
 
   if (!preview) {
     return (
-      <Box paddingBlockStart="space.200">
+      <Box xcss={tabPanelContentStyle}>
         <SectionMessage appearance="information" title="Run a Handoff Analysis First">
           <Text>
             Select an outgoing team member and click <Strong>Analyze Handoff</Strong> to inspect
@@ -533,7 +534,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
   }));
 
   return (
-    <Box paddingBlockStart="space.200">
+    <Box xcss={tabPanelContentStyle}>
       <Stack space="space.250">
         {/* Header */}
         <Inline spread="space-between" alignBlock="center">

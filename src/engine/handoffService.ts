@@ -282,14 +282,28 @@ export async function getTicketContinuityBrief(issueKey: string): Promise<{
 export async function executeSingleTicketHandoff(params: {
   issueKey: string;
   newAssigneeAccountId: string;
+  newAssigneeDisplayName?: string;
   handoffNotes?: string;
 }): Promise<ExecutedTicketResult> {
   const { analyzed } = await getTicketContinuityBrief(params.issueKey);
-  const outgoingUser = analyzed.issue.assignee ?? (await getCurrentUser());
+  const currentUser = await getCurrentUser();
+  const outgoingUser = analyzed.issue.assignee ?? currentUser;
   const candidate = analyzed.recommendedReplacements.find(
     (c) => c.accountId === params.newAssigneeAccountId
   );
-  const newAssigneeDisplayName = candidate?.displayName ?? params.newAssigneeAccountId;
+
+  let newAssigneeDisplayName =
+    params.newAssigneeDisplayName?.trim() || candidate?.displayName;
+  if (!newAssigneeDisplayName) {
+    if (params.newAssigneeAccountId === currentUser.accountId) {
+      newAssigneeDisplayName = currentUser.displayName;
+    } else {
+      const teammates = await listAssignableUsers(analyzed.issue.projectKey).catch(() => []);
+      newAssigneeDisplayName =
+        teammates.find((u) => u.accountId === params.newAssigneeAccountId)?.displayName ??
+        params.newAssigneeAccountId;
+    }
+  }
 
   const briefText = buildContinuityBriefText(
     analyzed,
@@ -445,6 +459,12 @@ export async function executeBatchHandoff(
     });
   }
 
+  const selectedAnalyzed = validSelections.map((s) => ticketByKey.get(s.issueKey)!);
+  const selectedCriticalOrHigh = selectedAnalyzed.filter(
+    (t) => t.riskLevel === 'Critical' || t.riskLevel === 'High'
+  ).length;
+  const selectedTribalGaps = selectedAnalyzed.filter((t) => t.hasTribalKnowledgeGap).length;
+
   const randomSuffix = Math.random().toString(36).slice(2, 6);
   const planId = `plan-${Date.now()}-${randomSuffix}`;
   const plan: ExecutedHandoffPlan = {
@@ -456,8 +476,8 @@ export async function executeBatchHandoff(
     projectKey: input.projectKey,
     totalTickets: executedTickets.length,
     reassignedCount: executedTickets.filter((t) => t.reassigned).length,
-    criticalOrHighRiskCount: preview.criticalOrHighRiskCount,
-    tribalKnowledgeGapCount: preview.tribalKnowledgeGapCount,
+    criticalOrHighRiskCount: selectedCriticalOrHigh,
+    tribalKnowledgeGapCount: selectedTribalGaps,
     confluenceDossierUrl: dossier?.url,
     confluenceDossierTitle: dossier?.title,
     twgIngested: preview.twgSignalCount > 0,
@@ -623,28 +643,26 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
   const allTeammatesList = Array.from(userMap.values());
   const totalProjectTickets = projectIssues.length;
 
-  // Fetch Confluence solo-doc counts for top 8 active users in parallel to stay well inside Forge timeout
-  const confluenceUserIds = new Set(sortedUsers.slice(0, 8).map((u) => u.accountId));
+  // Fetch Confluence solo-doc counts for top 8 active users with bounded concurrency (3 in-flight)
+  const confluenceUserIds = Array.from(new Set(sortedUsers.slice(0, 8).map((u) => u.accountId)));
   const confluenceResults = new Map<string, { soloDocTitles: string[] }>();
 
-  await Promise.all(
-    Array.from(confluenceUserIds).map(async (accountId) => {
-      try {
-        const res = await fetchConfluencePagesForUser(accountId);
-        const soloDocs = res.pages.filter((page) => {
-          const uniqueContributors = new Set(
-            [...page.contributorAccountIds, page.authorAccountId].filter(Boolean)
-          );
-          return uniqueContributors.size <= 1 && uniqueContributors.has(accountId);
-        });
-        confluenceResults.set(accountId, {
-          soloDocTitles: soloDocs.map((d) => d.title),
-        });
-      } catch {
-        confluenceResults.set(accountId, { soloDocTitles: [] });
-      }
-    })
-  );
+  await mapWithConcurrency(confluenceUserIds, 3, async (accountId) => {
+    try {
+      const res = await fetchConfluencePagesForUser(accountId);
+      const soloDocs = res.pages.filter((page) => {
+        const uniqueContributors = new Set(
+          [...page.contributorAccountIds, page.authorAccountId].filter(Boolean)
+        );
+        return uniqueContributors.size <= 1 && uniqueContributors.has(accountId);
+      });
+      confluenceResults.set(accountId, {
+        soloDocTitles: soloDocs.map((d) => d.title),
+      });
+    } catch {
+      confluenceResults.set(accountId, { soloDocTitles: [] });
+    }
+  });
 
   const members: BusFactorMemberRow[] = sortedUsers.map((user) => {
     const ownedIssues = issuesByUser.get(user.accountId) ?? [];

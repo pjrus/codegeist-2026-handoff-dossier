@@ -5,7 +5,7 @@ import {
   postJiraComment,
   resolveProjectIssueTypeName,
 } from '../engine/jiraClient';
-import { buildConfluenceUrl } from '../engine/queryUtils';
+import { buildConfluenceUrl, mapWithConcurrency } from '../engine/queryUtils';
 import { SeedScenarioResult } from '../engine/types';
 
 function addDaysIso(days: number): string {
@@ -120,58 +120,61 @@ export async function seedSampleHandoffScenario(params: {
     },
   ];
 
-  const createdIssueKeys: string[] = [];
+  // Create sample issues with bounded concurrency (4 in-flight) while preserving spec index alignment
+  const createdKeysByIdx = await mapWithConcurrency(
+    sampleSpecs,
+    4,
+    async (spec, specIdx): Promise<string | undefined> => {
+      // Keep the first 5 commitments on currentUser (so their handoff is rich);
+      // when 2+ teammates exist, distribute the remaining 3 across teammates for multi-user Bus Factor Radar!
+      const assigneeAccountId =
+        specIdx >= 5 && otherTeammates.length > 0
+          ? otherTeammates[(specIdx - 5) % otherTeammates.length].accountId
+          : currentUser.accountId;
 
-  for (let specIdx = 0; specIdx < sampleSpecs.length; specIdx++) {
-    const spec = sampleSpecs[specIdx];
-    // Keep the first 5 commitments on currentUser (so their handoff is rich);
-    // when 2+ teammates exist, distribute the remaining 3 across teammates for multi-user Bus Factor Radar!
-    const assigneeAccountId =
-      specIdx >= 5 && otherTeammates.length > 0
-        ? otherTeammates[(specIdx - 5) % otherTeammates.length].accountId
-        : currentUser.accountId;
-
-    const res = await api.asUser().requestJira(route`/rest/api/3/issue`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        fields: {
-          project: { key: projectKey },
-          issuetype: { name: issueTypeName },
-          summary: spec.summary,
-          priority: { name: spec.priority },
-          duedate: spec.dueDate,
-          assignee: { accountId: assigneeAccountId },
-          description: {
-            type: 'doc',
-            version: 1,
-            content: [
-              {
-                type: 'paragraph',
-                content: [{ type: 'text', text: spec.description }],
-              },
-            ],
+      const res = await api.asUser().requestJira(route`/rest/api/3/issue`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fields: {
+            project: { key: projectKey },
+            issuetype: { name: issueTypeName },
+            summary: spec.summary,
+            priority: { name: spec.priority },
+            duedate: spec.dueDate,
+            assignee: { accountId: assigneeAccountId },
+            description: {
+              type: 'doc',
+              version: 1,
+              content: [
+                {
+                  type: 'paragraph',
+                  content: [{ type: 'text', text: spec.description }],
+                },
+              ],
+            },
           },
-        },
-      }),
-    });
+        }),
+      });
 
-    if (res.ok) {
+      if (!res.ok) return undefined;
       const created = (await res.json()) as { key?: string };
-      if (created.key) {
-        createdIssueKeys.push(created.key);
-        if (spec.comments) {
-          for (const commentText of spec.comments) {
-            try {
-              await postJiraComment(created.key, commentText);
-            } catch {
-              // Ignore comment errors on restricted sites
-            }
+      if (!created.key) return undefined;
+
+      if (spec.comments && spec.comments.length > 0) {
+        for (const commentText of spec.comments) {
+          try {
+            await postJiraComment(created.key, commentText);
+          } catch {
+            // Ignore comment errors on restricted sites
           }
         }
       }
+      return created.key;
     }
-  }
+  );
+
+  const createdIssueKeys = createdKeysByIdx.filter((k): k is string => Boolean(k));
 
   if (createdIssueKeys.length === 0) {
     throw new Error(
@@ -179,30 +182,33 @@ export async function seedSampleHandoffScenario(params: {
     );
   }
 
-  // Add realistic blocker dependency links (#0 blocks #1 and #0 blocks #2)
+  // Add realistic blocker dependency links (#0 blocks #1 and #0 blocks #2) in parallel
   const blockerPairs: Array<[number, number]> = [
     [0, 1],
     [0, 2],
   ];
-  for (const [fromIdx, toIdx] of blockerPairs) {
-    if (createdIssueKeys[fromIdx] && createdIssueKeys[toIdx]) {
+  await Promise.all(
+    blockerPairs.map(async ([fromIdx, toIdx]) => {
+      const fromKey = createdKeysByIdx[fromIdx];
+      const toKey = createdKeysByIdx[toIdx];
+      if (!fromKey || !toKey) return;
       try {
         await api.asUser().requestJira(route`/rest/api/3/issueLink`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             type: { name: 'Blocks' },
-            inwardIssue: { key: createdIssueKeys[fromIdx] },
-            outwardIssue: { key: createdIssueKeys[toIdx] },
+            inwardIssue: { key: fromKey },
+            outwardIssue: { key: toKey },
           }),
         });
       } catch {
         // Ignore if "Blocks" link type is customized on the site
       }
-    }
-  }
+    })
+  );
 
-  const createdConfluencePages: Array<{ id: string; title: string; url: string }> = [];
+  let createdConfluencePages: Array<{ id: string; title: string; url: string }> = [];
 
   if (spaceId) {
     const dateStamp = `${addDaysIso(0)}-${String(Date.now()).slice(-4)}`;
@@ -225,61 +231,68 @@ export async function seedSampleHandoffScenario(params: {
       },
     ];
 
-    for (const p of pagesToCreate) {
-      try {
-        const res = await api.asUser().requestConfluence(route`/wiki/api/v2/pages`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            spaceId,
-            status: 'current',
-            title: p.title,
-            body: { representation: 'storage', value: p.body },
-          }),
-        });
-        if (res.ok) {
+    const createdPagesByIdx = await Promise.all(
+      pagesToCreate.map(async (p) => {
+        try {
+          const res = await api.asUser().requestConfluence(route`/wiki/api/v2/pages`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              spaceId,
+              status: 'current',
+              title: p.title,
+              body: { representation: 'storage', value: p.body },
+            }),
+          });
+          if (!res.ok) return undefined;
           const created = (await res.json()) as {
             id?: string;
             title?: string;
             _links?: { base?: string; webui?: string };
           };
-          createdConfluencePages.push({
+          return {
             id: String(created.id ?? ''),
             title: String(created.title ?? p.title),
             url: buildConfluenceUrl(created._links?.base, created._links?.webui),
-          });
+          };
+        } catch {
+          return undefined;
         }
-      } catch {
-        // Ignore if Confluence write fails
-      }
-    }
+      })
+    );
 
-    // Auto-link Confluence specs to their corresponding Jira issues
-    for (let i = 0; i < sampleSpecs.length; i++) {
-      const pageIdx = sampleSpecs[i].linkToPageIndex;
-      if (pageIdx === undefined) continue;
-      const issueKey = createdIssueKeys[i];
-      const page = createdConfluencePages[pageIdx];
-      if (!issueKey || !page?.id) continue;
+    createdConfluencePages = createdPagesByIdx.filter(
+      (p): p is { id: string; title: string; url: string } => Boolean(p?.id)
+    );
 
-      try {
-        await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}/remotelink`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            globalId: `appId=baton&pageId=${page.id}`,
-            application: { type: 'com.atlassian.confluence', name: 'Confluence' },
-            relationship: 'mentioned in',
-            object: {
-              url: page.url || `https://atlassian.net/wiki/pages/${page.id}`,
-              title: page.title,
-            },
-          }),
-        });
-      } catch {
-        // Ignore remote link errors on restricted sites
-      }
-    }
+    // Auto-link Confluence specs to their corresponding Jira issues in parallel
+    await Promise.all(
+      sampleSpecs.map(async (spec, i) => {
+        const pageIdx = spec.linkToPageIndex;
+        if (pageIdx === undefined) return;
+        const issueKey = createdKeysByIdx[i];
+        const page = createdPagesByIdx[pageIdx];
+        if (!issueKey || !page?.id) return;
+
+        try {
+          await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}/remotelink`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              globalId: `appId=baton&pageId=${page.id}`,
+              application: { type: 'com.atlassian.confluence', name: 'Confluence' },
+              relationship: 'mentioned in',
+              object: {
+                url: page.url || `https://atlassian.net/wiki/pages/${page.id}`,
+                title: page.title,
+              },
+            }),
+          });
+        } catch {
+          // Ignore remote link errors on restricted sites
+        }
+      })
+    );
   }
 
   return {

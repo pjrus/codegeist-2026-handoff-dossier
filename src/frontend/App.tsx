@@ -42,7 +42,6 @@ import {
   JiraProjectSummary,
   JiraUser,
   ReclaimResult,
-  RiskLevel,
   SeedScenarioResult,
   WelcomeBackDiff,
 } from '../engine/types';
@@ -58,7 +57,10 @@ import {
   kpiInfoStyle,
   kpiNeutralStyle,
   kpiWarningStyle,
+  riskAppearance,
   sectionBoxStyle,
+  studioContainerStyle,
+  tabPanelContentStyle,
 } from './styles';
 import { TribalGapsTab } from './TribalGapsTab';
 
@@ -77,13 +79,6 @@ interface SelectOption {
 }
 
 type FilterMode = 'all' | 'high_risk' | 'tribal_gaps';
-
-function riskAppearance(level: RiskLevel): 'removed' | 'moved' | 'inprogress' | 'success' {
-  if (level === 'Critical') return 'removed';
-  if (level === 'High') return 'moved';
-  if (level === 'Medium') return 'inprogress';
-  return 'success';
-}
 
 function compactFactorLabel(label: string): string {
   return label
@@ -547,7 +542,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
   });
 
   return (
-    <Box padding="space.300">
+    <Box xcss={studioContainerStyle}>
       <Stack space="space.300">
         {/* Header Bar */}
         <Inline spread="space-between" alignBlock="center">
@@ -647,7 +642,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
 
           {/* Tab 1: Preview-then-Apply */}
           <TabPanel>
-            <Box paddingBlockStart="space.200">
+            <Box xcss={tabPanelContentStyle}>
               {analyzing ? (
                 <Inline space="space.200" alignBlock="center">
                   <Spinner size="medium" />
@@ -850,7 +845,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
 
           {/* Tab 4: Handoff History & Audit Log */}
           <TabPanel>
-            <Box paddingBlockStart="space.200">
+            <Box xcss={tabPanelContentStyle}>
               <Stack space="space.200">
                 {reclaimBanner ? (
                   <SectionMessage

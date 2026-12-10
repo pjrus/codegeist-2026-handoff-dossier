@@ -1,4 +1,18 @@
 import { xcss } from '@forge/react';
+import { BusFactorStatus, RiskLevel } from '../engine/types';
+
+export function riskAppearance(level: RiskLevel): 'removed' | 'moved' | 'inprogress' | 'success' {
+  if (level === 'Critical') return 'removed';
+  if (level === 'High') return 'moved';
+  if (level === 'Medium') return 'inprogress';
+  return 'success';
+}
+
+export function statusAppearance(status: BusFactorStatus): 'removed' | 'moved' | 'success' {
+  if (status === 'Critical SPOF') return 'removed';
+  if (status === 'Elevated') return 'moved';
+  return 'success';
+}
 
 export const kpiNeutralStyle = xcss({
   width: '100%',
@@ -50,7 +64,18 @@ export const kpiSuccessStyle = xcss({
   borderColor: 'color.border.success',
 });
 
+export const studioContainerStyle = xcss({
+  width: '100%',
+  padding: 'space.300',
+});
+
+export const tabPanelContentStyle = xcss({
+  width: '100%',
+  paddingBlockStart: 'space.200',
+});
+
 export const sectionBoxStyle = xcss({
+  width: '100%',
   padding: 'space.200',
   backgroundColor: 'elevation.surface',
   borderRadius: 'radius.medium',
@@ -60,6 +85,7 @@ export const sectionBoxStyle = xcss({
 });
 
 export const cardRowStyle = xcss({
+  width: '100%',
   padding: 'space.200',
   backgroundColor: 'elevation.surface.raised',
   borderRadius: 'radius.medium',

@@ -43,6 +43,10 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
     let active = true;
     setLoading(true);
     setError(null);
+    setResult(null);
+    setRovoFallbackPrompt(null);
+    setNotes('');
+    setShowAssignForm(false);
 
     void (async () => {
       try {

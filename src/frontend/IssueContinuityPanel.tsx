@@ -21,29 +21,13 @@ import {
   Tag,
   TagGroup,
   Text,
-  xcss,
 } from '@forge/react';
-import { AnalyzedTicket, RiskLevel } from '../engine/types';
+import { AnalyzedTicket } from '../engine/types';
+import { cardRowStyle, riskAppearance } from './styles';
 
 interface TicketBriefResponse {
   analyzed: AnalyzedTicket;
   briefText: string;
-}
-
-const panelBoxStyle = xcss({
-  padding: 'space.200',
-  backgroundColor: 'elevation.surface.raised',
-  borderRadius: 'radius.medium',
-  borderWidth: 'border.width',
-  borderStyle: 'solid',
-  borderColor: 'color.border',
-});
-
-function riskAppearance(level: RiskLevel): 'removed' | 'moved' | 'inprogress' | 'success' {
-  if (level === 'Critical') return 'removed';
-  if (level === 'High') return 'moved';
-  if (level === 'Medium') return 'inprogress';
-  return 'success';
 }
 
 export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey }) => {
@@ -116,7 +100,7 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
   const topCandidate = analyzed.recommendedReplacements[0];
 
   return (
-    <Box xcss={panelBoxStyle}>
+    <Box xcss={cardRowStyle}>
       <Stack space="space.200">
         <Inline spread="space-between" alignBlock="center">
           <Inline space="space.100" alignBlock="center">
