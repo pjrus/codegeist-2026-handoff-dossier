@@ -43,6 +43,7 @@ const mockHistory = vi.hoisted(() => ({
   listHandoffHistory: vi.fn(),
   saveHandoffPlan: vi.fn(),
   getHandoffPlanById: vi.fn(),
+  findLatestActivePlanForIssue: vi.fn(),
 }));
 
 vi.mock('../src/engine/jiraClient', () => mockJira);
@@ -51,6 +52,7 @@ vi.mock('../src/engine/twgClient', () => mockTwg);
 vi.mock('../src/engine/historyStore', () => mockHistory);
 
 import {
+  acknowledgeTicketHandoff,
   analyzeTeamBusFactor,
   analyzeUserHandoff,
   bulkDraftAndLinkRunbooks,
@@ -59,8 +61,10 @@ import {
   executeBatchHandoff,
   executeSingleTicketHandoff,
   getConfluencePageContinuity,
+  getTicketContinuityBrief,
   getWelcomeBackDiff,
   reclaimHandoffTickets,
+  rollbackHandoffPlan,
 } from '../src/engine/handoffService';
 import {
   executeTicketHandoffAction,
@@ -149,6 +153,7 @@ describe('Handoff service orchestration', () => {
       connected: false,
     });
     mockHistory.saveHandoffPlan.mockResolvedValue(undefined);
+    mockHistory.findLatestActivePlanForIssue.mockResolvedValue(undefined);
   });
 
   it('counts a teammate-authored linked Confluence page as documented (even when absent from user top-50 pages)', async () => {
@@ -562,5 +567,212 @@ describe('Handoff service orchestration', () => {
     const res = await bulkDraftAndLinkRunbooks({ issueKeys: twelveKeys, spaceId: 'space-1' });
     expect(res.succeeded).toHaveLength(10);
     expect(res.message).toContain('2 remaining');
+  });
+
+  it('persists leaveStartDate and returnDate on executed plan, Jira brief comment, and Confluence dossier', async () => {
+    mockJira.fetchOpenIssuesForUser.mockResolvedValue([makeIssue({ key: 'REL-1' })]);
+    mockJira.reassignJiraIssue.mockResolvedValue(undefined);
+    mockJira.postJiraComment.mockResolvedValue(undefined);
+    mockConfluence.publishConfluenceHandoffDossier.mockResolvedValue({
+      id: 'page-88',
+      title: 'Baton Handoff Dossier — Alex Rivera',
+      url: 'https://demo.atlassian.net/wiki/spaces/ENG/pages/88',
+    });
+
+    const plan = await executeBatchHandoff({
+      outgoingAccountId: alex.accountId,
+      projectKey: 'REL',
+      spaceId: 'space-1',
+      leaveStartDate: '2026-12-15',
+      returnDate: '2026-12-23',
+      assignments: [{ issueKey: 'REL-1', newAssigneeAccountId: maya.accountId }],
+    });
+
+    expect(plan.leaveStartDate).toBe('2026-12-15');
+    expect(plan.returnDate).toBe('2026-12-23');
+    expect(mockJira.postJiraComment).toHaveBeenCalledWith(
+      'REL-1',
+      expect.stringContaining('Leave Window: 2026-12-15 to 2026-12-23')
+    );
+    expect(mockConfluence.publishConfluenceHandoffDossier).toHaveBeenCalledWith(
+      expect.objectContaining({
+        leaveStartDate: '2026-12-15',
+        returnDate: '2026-12-23',
+      })
+    );
+  });
+
+  it('returns activeHandoff in getTicketContinuityBrief and records sign-off via acknowledgeTicketHandoff', async () => {
+    const activePlan: ExecutedHandoffPlan = {
+      id: 'plan-ack-1',
+      executedAt: '2026-12-10T08:00:00Z',
+      executedByAccountId: alex.accountId,
+      outgoingAccountId: alex.accountId,
+      outgoingDisplayName: alex.displayName,
+      totalTickets: 2,
+      reassignedCount: 2,
+      criticalOrHighRiskCount: 1,
+      tribalKnowledgeGapCount: 0,
+      twgIngested: false,
+      leaveStartDate: '2026-12-12',
+      returnDate: '2026-12-20',
+      tickets: [
+        {
+          issueKey: 'REL-1',
+          summary: 'Enterprise Renewal',
+          riskLevel: 'High',
+          riskScore: 60,
+          newAssigneeAccountId: maya.accountId,
+          newAssigneeDisplayName: maya.displayName,
+          reassigned: true,
+          commentPosted: true,
+        },
+        {
+          issueKey: 'REL-2',
+          summary: 'Billing Audit',
+          riskLevel: 'Medium',
+          riskScore: 30,
+          newAssigneeAccountId: sam.accountId,
+          newAssigneeDisplayName: sam.displayName,
+          reassigned: true,
+          commentPosted: true,
+        },
+      ],
+    };
+
+    mockJira.fetchSingleIssue.mockResolvedValue(makeIssue({ key: 'REL-1', assignee: maya }));
+    mockHistory.findLatestActivePlanForIssue.mockResolvedValue(activePlan);
+
+    const brief = await getTicketContinuityBrief('REL-1');
+    expect(brief.activeHandoff).toBeDefined();
+    expect(brief.activeHandoff?.planId).toBe('plan-ack-1');
+    expect(brief.activeHandoff?.outgoingDisplayName).toBe('Alex Rivera');
+    expect(brief.activeHandoff?.leaveStartDate).toBe('2026-12-12');
+    expect(brief.activeHandoff?.returnDate).toBe('2026-12-20');
+    expect(brief.activeHandoff?.acknowledged).toBe(false);
+
+    mockJira.getCurrentUser.mockResolvedValue(maya);
+    const ackRes = await acknowledgeTicketHandoff({ issueKey: 'REL-1' });
+    expect(ackRes.planId).toBe('plan-ack-1');
+    expect(ackRes.issueKey).toBe('REL-1');
+    expect(ackRes.acknowledgment.acknowledgedByAccountId).toBe(maya.accountId);
+    expect(ackRes.acknowledgment.acknowledgedByDisplayName).toBe('Maya Chen');
+    expect(ackRes.acknowledgedCount).toBe(1);
+    expect(ackRes.totalHandedOffCount).toBe(2);
+    expect(mockHistory.saveHandoffPlan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'plan-ack-1',
+        acknowledgments: expect.objectContaining({
+          'REL-1': expect.objectContaining({ acknowledgedByAccountId: maya.accountId }),
+        }),
+      })
+    );
+  });
+
+  it('rejects acknowledgeTicketHandoff when the plan was rolled back', async () => {
+    mockHistory.getHandoffPlanById.mockResolvedValue({
+      id: 'plan-rb',
+      executedAt: '2026-12-10T08:00:00Z',
+      executedByAccountId: alex.accountId,
+      outgoingAccountId: alex.accountId,
+      outgoingDisplayName: alex.displayName,
+      totalTickets: 1,
+      reassignedCount: 1,
+      criticalOrHighRiskCount: 0,
+      tribalKnowledgeGapCount: 0,
+      twgIngested: false,
+      rolledBackAt: '2026-12-10T09:00:00Z',
+      tickets: [
+        {
+          issueKey: 'REL-1',
+          summary: 'Enterprise Renewal',
+          riskLevel: 'High',
+          riskScore: 60,
+          newAssigneeAccountId: maya.accountId,
+          newAssigneeDisplayName: maya.displayName,
+          reassigned: true,
+          commentPosted: true,
+        },
+      ],
+    });
+
+    await expect(
+      acknowledgeTicketHandoff({ issueKey: 'REL-1', planId: 'plan-rb' })
+    ).rejects.toThrow(/rolled back/i);
+  });
+
+  it('rollbackHandoffPlan reverts reassigned issues, posts comments, and handles partial failures gracefully', async () => {
+    const plan: ExecutedHandoffPlan = {
+      id: 'plan-undo-1',
+      executedAt: '2026-12-10T08:00:00Z',
+      executedByAccountId: maya.accountId,
+      outgoingAccountId: alex.accountId,
+      outgoingDisplayName: alex.displayName,
+      totalTickets: 2,
+      reassignedCount: 2,
+      criticalOrHighRiskCount: 1,
+      tribalKnowledgeGapCount: 0,
+      twgIngested: false,
+      tickets: [
+        {
+          issueKey: 'REL-1',
+          summary: 'Ticket One',
+          riskLevel: 'High',
+          riskScore: 60,
+          newAssigneeAccountId: maya.accountId,
+          newAssigneeDisplayName: maya.displayName,
+          reassigned: true,
+          commentPosted: true,
+        },
+        {
+          issueKey: 'REL-2',
+          summary: 'Ticket Two',
+          riskLevel: 'Medium',
+          riskScore: 30,
+          newAssigneeAccountId: sam.accountId,
+          newAssigneeDisplayName: sam.displayName,
+          reassigned: true,
+          commentPosted: true,
+        },
+      ],
+    };
+
+    mockHistory.getHandoffPlanById.mockResolvedValue(plan);
+    mockJira.getCurrentUser.mockResolvedValue(maya);
+    mockJira.reassignJiraIssue.mockResolvedValue(undefined);
+    mockJira.postJiraComment.mockResolvedValue(undefined);
+
+    const fullRollback = await rollbackHandoffPlan('plan-undo-1');
+    expect(fullRollback.partial).toBe(false);
+    expect(fullRollback.revertedKeys).toEqual(['REL-1', 'REL-2']);
+    expect(fullRollback.failedKeys).toEqual([]);
+    expect(mockJira.reassignJiraIssue).toHaveBeenCalledWith('REL-1', alex.accountId);
+    expect(mockJira.reassignJiraIssue).toHaveBeenCalledWith('REL-2', alex.accountId);
+    expect(mockJira.postJiraComment).toHaveBeenCalledWith(
+      'REL-1',
+      expect.stringContaining('[Baton Handoff Rolled Back]')
+    );
+    expect(mockHistory.saveHandoffPlan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'plan-undo-1',
+        rolledBackByAccountId: maya.accountId,
+        rolledBackByDisplayName: maya.displayName,
+      })
+    );
+
+    // Partial failure should NOT mark plan as rolled back so the user can retry
+    vi.clearAllMocks();
+    mockHistory.getHandoffPlanById.mockResolvedValue(plan);
+    mockJira.getCurrentUser.mockResolvedValue(maya);
+    mockJira.reassignJiraIssue
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('Issue locked'));
+    mockJira.postJiraComment.mockResolvedValue(undefined);
+
+    const partialRollback = await rollbackHandoffPlan('plan-undo-1');
+    expect(partialRollback.partial).toBe(true);
+    expect(partialRollback.revertedKeys).toEqual(['REL-1']);
+    expect(partialRollback.failedKeys).toEqual([{ issueKey: 'REL-2', error: 'Issue locked' }]);
+    expect(mockHistory.saveHandoffPlan).not.toHaveBeenCalled();
   });
 });

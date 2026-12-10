@@ -6,6 +6,7 @@ import {
   Button,
   ButtonGroup,
   Checkbox,
+  DatePicker,
   DynamicTable,
   Heading,
   Inline,
@@ -43,9 +44,14 @@ import {
   JiraProjectSummary,
   JiraUser,
   ReclaimResult,
+  RollbackResult,
   SeedScenarioResult,
   WelcomeBackDiff,
 } from '../engine/types';
+import {
+  autoBalanceAssignments,
+  computeProjectedWorkloads,
+} from '../engine/scoring';
 import { BusFactorTab } from './BusFactorTab';
 import { ConfluenceBylinePanel } from './ConfluenceBylinePanel';
 import { IssueContinuityPanel } from './IssueContinuityPanel';
@@ -89,6 +95,16 @@ function compactFactorLabel(label: string): string {
     .replace(/blocker dependency links?/i, (m) => (m.endsWith('s') ? 'Blockers' : 'Blocker'));
 }
 
+function getDaysUntilIsoDate(isoDate?: string): number | null {
+  if (!isoDate) return null;
+  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return null;
+  const targetUtc = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const now = new Date();
+  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return Math.round((targetUtc - todayUtc) / (1000 * 60 * 60 * 24));
+}
+
 export const App: React.FC = () => {
   const productContext = useProductContext();
   const extension = productContext?.extension as
@@ -122,6 +138,8 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
   const [selectedProjectKey, setSelectedProjectKey] = useState<string>('');
   const [selectedSpaceId, setSelectedSpaceId] = useState<string>('');
   const [handoffNotes, setHandoffNotes] = useState<string>('');
+  const [leaveStartDate, setLeaveStartDate] = useState<string>('');
+  const [returnDate, setReturnDate] = useState<string>('');
 
   const [preview, setPreview] = useState<HandoffPreview | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
@@ -129,6 +147,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [selectedKeys, setSelectedKeys] = useState<Record<string, boolean>>({});
   const [assignments, setAssignments] = useState<Record<string, string>>({});
+  const [autoBalanceMessage, setAutoBalanceMessage] = useState<string | null>(null);
 
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [executing, setExecuting] = useState(false);
@@ -147,6 +166,12 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
   const [welcomeBackDiff, setWelcomeBackDiff] = useState<WelcomeBackDiff | null>(null);
   const [reclaiming, setReclaiming] = useState(false);
   const [reclaimBanner, setReclaimBanner] = useState<{
+    appearance: 'success' | 'warning';
+    message: string;
+  } | null>(null);
+  const [rollbackTargetPlan, setRollbackTargetPlan] = useState<ExecutedHandoffPlan | null>(null);
+  const [rollingBack, setRollingBack] = useState(false);
+  const [rollbackBanner, setRollbackBanner] = useState<{
     appearance: 'success' | 'warning';
     message: string;
   } | null>(null);
@@ -214,6 +239,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
       }
       setAssignments(initialAssignments);
       setSelectedKeys(initialSelected);
+      setAutoBalanceMessage(null);
       setFilterMode('all');
     } catch (err) {
       if (reqId !== analysisRequestIdRef.current) return;
@@ -229,6 +255,85 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
     if (!preview) return [];
     return preview.tickets.filter((t) => selectedKeys[t.issue.key] && Boolean(assignments[t.issue.key]));
   }, [preview, selectedKeys, assignments]);
+
+  const selectedKeyList = useMemo(
+    () =>
+      preview
+        ? preview.tickets.filter((t) => selectedKeys[t.issue.key]).map((t) => t.issue.key)
+        : [],
+    [preview, selectedKeys]
+  );
+
+  const projectedWorkloadByAccountId = useMemo(() => {
+    if (!preview) return {};
+    return computeProjectedWorkloads(
+      preview.tickets,
+      assignments,
+      selectedKeyList,
+      preview.availableTeammates
+    );
+  }, [preview, assignments, selectedKeyList]);
+
+  const overloadedBackups = useMemo(
+    () =>
+      Object.values(projectedWorkloadByAccountId).filter(
+        (entry) => entry.assignedCount > 0 && entry.isOverloaded
+      ),
+    [projectedWorkloadByAccountId]
+  );
+
+  const handleAutoBalanceWorkload = () => {
+    if (!preview || selectedKeyList.length === 0) return;
+
+    const balanced = autoBalanceAssignments(
+      preview.tickets,
+      selectedKeyList,
+      preview.availableTeammates
+    );
+
+    let reassignedDiffCount = 0;
+    const nextAssignments: Record<string, string> = { ...assignments };
+    for (const [issueKey, accountId] of Object.entries(balanced)) {
+      if (nextAssignments[issueKey] !== accountId) {
+        reassignedDiffCount += 1;
+      }
+      nextAssignments[issueKey] = accountId;
+    }
+
+    setAssignments(nextAssignments);
+    const distinctOwners = new Set(Object.values(balanced).filter(Boolean));
+    setAutoBalanceMessage(
+      reassignedDiffCount > 0
+        ? `Auto-balanced ${selectedKeyList.length} selected ticket(s) across ${distinctOwners.size} teammate(s) (${reassignedDiffCount} updated) to reduce peak WIP while preserving familiarity.`
+        : `Workload is already optimally balanced across ${distinctOwners.size} qualified teammate(s).`
+    );
+  };
+
+  const activeHandoffBannerPlans = useMemo(() => {
+    const active = history.filter(
+      (plan) => !plan.rolledBackAt && !plan.reclaimedAt && plan.reassignedCount > 0
+    );
+    const enriched = active.map((plan) => {
+      const daysUntilReturn = getDaysUntilIsoDate(plan.returnDate);
+      const isReturningSoon = daysUntilReturn !== null && daysUntilReturn <= 7;
+      return { plan, daysUntilReturn, isReturningSoon };
+    });
+    enriched.sort((a, b) => {
+      if (a.isReturningSoon !== b.isReturningSoon) return a.isReturningSoon ? -1 : 1;
+      if (a.daysUntilReturn !== null && b.daysUntilReturn !== null) {
+        return a.daysUntilReturn - b.daysUntilReturn;
+      }
+      if (a.daysUntilReturn !== null) return -1;
+      if (b.daysUntilReturn !== null) return 1;
+      return b.plan.executedAt.localeCompare(a.plan.executedAt);
+    });
+    return enriched;
+  }, [history]);
+
+  const returningSoonCount = useMemo(
+    () => activeHandoffBannerPlans.filter((entry) => entry.isReturningSoon).length,
+    [activeHandoffBannerPlans]
+  );
 
   const readinessRatio = useMemo(() => {
     if (!preview || preview.tickets.length === 0) return 0;
@@ -268,6 +373,8 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
         projectKey: selectedProjectKey || undefined,
         spaceId: selectedSpaceId || undefined,
         handoffNotes: handoffNotes || undefined,
+        leaveStartDate: leaveStartDate || undefined,
+        returnDate: returnDate || undefined,
         assignments: chosen,
       });
 
@@ -366,6 +473,40 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
     }
   };
 
+  const handleConfirmRollback = async () => {
+    if (!rollbackTargetPlan) return;
+    const targetPlan = rollbackTargetPlan;
+    setRollingBack(true);
+    setErrorMessage(null);
+    setRollbackBanner(null);
+    try {
+      const res = await invoke<RollbackResult>('rollbackHandoff', {
+        planId: targetPlan.id,
+      });
+      if (res.partial || res.failedKeys.length > 0) {
+        setRollbackBanner({
+          appearance: 'warning',
+          message: `Rolled back ${res.revertedKeys.length} ticket(s) (${res.revertedKeys.join(', ') || 'none'}) back to ${targetPlan.outgoingDisplayName}, but ${res.failedKeys.length} failed (${res.failedKeys.map((f) => f.issueKey).join(', ')}).`,
+        });
+      } else {
+        setRollbackBanner({
+          appearance: 'success',
+          message: `Rolled back ${res.revertedKeys.length} ticket(s) (${res.revertedKeys.join(', ') || 'none'}) back to ${targetPlan.outgoingDisplayName} and posted rollback audit comments.`,
+        });
+      }
+      setRollbackTargetPlan(null);
+      const refreshedHistory = await invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 });
+      setHistory(refreshedHistory);
+      if (preview && preview.outgoingUser.accountId === targetPlan.outgoingAccountId) {
+        void runAnalysis(preview.outgoingUser.accountId, selectedProjectKey, true);
+      }
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to roll back handoff plan.');
+    } finally {
+      setRollingBack(false);
+    }
+  };
+
   if (loadingBootstrap) {
     return (
       <Box padding="space.400">
@@ -424,7 +565,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
     const candidateOptions: SelectOption[] = (
       t.recommendedReplacements.length > 0
         ? t.recommendedReplacements.map((c, idx) => ({
-            label: `${idx === 0 ? '★ ' : ''}${c.displayName} (Score ${c.score})`,
+            label: `${idx === 0 ? '★ ' : ''}${c.displayName} (Score ${c.score} · WIP ${c.currentWip})`,
             value: c.accountId,
           }))
         : (preview?.availableTeammates ?? []).map((u) => ({
@@ -435,6 +576,10 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
 
     const selectedAssignee = assignments[t.issue.key] ?? '';
     const selectedOption = candidateOptions.find((o) => o.value === selectedAssignee);
+    const projectedLoad = selectedAssignee
+      ? projectedWorkloadByAccountId[selectedAssignee]
+      : undefined;
+    const isTicketSelected = Boolean(selectedKeys[t.issue.key]);
 
     return {
       key: t.issue.key,
@@ -518,16 +663,37 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
         {
           key: `${t.issue.key}-owner`,
           content: (
-            <Select
-              options={candidateOptions}
-              value={selectedOption}
-              placeholder="Select backup owner"
-              onChange={(opt) => {
-                if (opt && typeof opt.value === 'string') {
-                  setAssignments((prev) => ({ ...prev, [t.issue.key]: opt.value }));
-                }
-              }}
-            />
+            <Stack space="space.050">
+              <Select
+                options={candidateOptions}
+                value={selectedOption}
+                placeholder="Select backup owner"
+                onChange={(opt) => {
+                  if (opt && typeof opt.value === 'string') {
+                    setAssignments((prev) => ({ ...prev, [t.issue.key]: opt.value }));
+                    setAutoBalanceMessage(null);
+                  }
+                }}
+              />
+              {isTicketSelected && projectedLoad ? (
+                projectedLoad.isOverloaded ? (
+                  <Inline space="space.050" alignBlock="center">
+                    <Lozenge appearance="removed" isBold>
+                      {`Overload Risk · ${projectedLoad.projectedWip} WIP`}
+                    </Lozenge>
+                    {projectedLoad.assignedHighRiskCount >= 3 ? (
+                      <Lozenge appearance="moved">
+                        {`${projectedLoad.assignedHighRiskCount} High/Crit`}
+                      </Lozenge>
+                    ) : null}
+                  </Inline>
+                ) : (
+                  <Text>
+                    {`Projected WIP: ${projectedLoad.projectedWip} (+${projectedLoad.assignedCount})`}
+                  </Text>
+                )
+              ) : null}
+            </Stack>
           ),
         },
       ],
@@ -565,6 +731,55 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
         {seedMessage ? (
           <SectionMessage appearance="success" title="Sample Handoff Scenario Ready">
             <Text>{seedMessage}</Text>
+          </SectionMessage>
+        ) : null}
+
+        {activeHandoffBannerPlans.length > 0 ? (
+          <SectionMessage
+            appearance={returningSoonCount > 0 ? 'warning' : 'discovery'}
+            title={
+              returningSoonCount > 0
+                ? `Returning Soon — ${returningSoonCount} active handoff${returningSoonCount === 1 ? '' : 's'} approaching return date`
+                : `Active Handoffs — ${activeHandoffBannerPlans.length} un-reclaimed handoff plan${activeHandoffBannerPlans.length === 1 ? '' : 's'}`
+            }
+          >
+            <Stack space="space.100">
+              {activeHandoffBannerPlans.slice(0, 3).map(({ plan, daysUntilReturn }) => {
+                const returnLabel =
+                  daysUntilReturn === null
+                    ? `Handed off ${plan.executedAt.slice(0, 10)}`
+                    : daysUntilReturn < 0
+                      ? `Return overdue (${plan.returnDate})`
+                      : daysUntilReturn === 0
+                        ? `Returning today (${plan.returnDate})`
+                        : `Returns in ${daysUntilReturn}d (${plan.returnDate})`;
+                return (
+                  <Inline key={plan.id} spread="space-between" alignBlock="center">
+                    <Text>
+                      <Strong>{plan.outgoingDisplayName}</Strong>
+                      {` · ${plan.reassignedCount} ticket${plan.reassignedCount === 1 ? '' : 's'} · ${returnLabel}`}
+                    </Text>
+                    <Button
+                      appearance="default"
+                      isDisabled={welcomeBackLoading}
+                      onClick={() => handleOpenWelcomeBack(plan.id)}
+                    >
+                      {welcomeBackLoading ? 'Loading...' : 'Welcome Back Catch-Up'}
+                    </Button>
+                  </Inline>
+                );
+              })}
+              {activeHandoffBannerPlans.length > 3 ? (
+                <Inline space="space.100" alignBlock="center">
+                  <Text>
+                    {`+${activeHandoffBannerPlans.length - 3} more active handoff plan(s) in History.`}
+                  </Text>
+                  <Button appearance="subtle" onClick={() => setActiveTab(3)}>
+                    View All in History
+                  </Button>
+                </Inline>
+              ) : null}
+            </Stack>
           </SectionMessage>
         ) : null}
 
@@ -730,6 +945,15 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
                             >
                               {`Tribal Gaps (${preview.tribalKnowledgeGapCount})`}
                             </Button>
+                            <Button
+                              appearance="default"
+                              isDisabled={
+                                selectedTickets.length === 0 || preview.availableTeammates.length <= 1
+                              }
+                              onClick={handleAutoBalanceWorkload}
+                            >
+                              Auto-Balance Workload
+                            </Button>
                           </ButtonGroup>
                         </Inline>
                         <ProgressBar
@@ -739,6 +963,40 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
                         />
                       </Stack>
                     </Box>
+                  ) : null}
+
+                  {overloadedBackups.length > 0 ? (
+                    <SectionMessage
+                      appearance="warning"
+                      title={`Backup Overload Guardrail — ${overloadedBackups.length} teammate${overloadedBackups.length === 1 ? '' : 's'} at SPOF risk`}
+                    >
+                      <Stack space="space.100">
+                        <Text>
+                          {overloadedBackups
+                            .map(
+                              (b) =>
+                                `${b.displayName} (${b.overloadReasons.join(', ')})`
+                            )
+                            .join(' · ')}
+                        </Text>
+                        {preview.availableTeammates.length > 1 ? (
+                          <Inline space="space.100" alignBlock="center">
+                            <Text>
+                              Reassign some tickets or let Baton balance workload automatically:
+                            </Text>
+                            <Button appearance="default" onClick={handleAutoBalanceWorkload}>
+                              Auto-Balance Workload
+                            </Button>
+                          </Inline>
+                        ) : null}
+                      </Stack>
+                    </SectionMessage>
+                  ) : null}
+
+                  {autoBalanceMessage ? (
+                    <SectionMessage appearance="information" title="Workload Auto-Balanced">
+                      <Text>{autoBalanceMessage}</Text>
+                    </SectionMessage>
                   ) : null}
 
                   {executionResult ? (
@@ -777,6 +1035,27 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
 
                       <Box xcss={sectionBoxStyle}>
                         <Stack space="space.150">
+                          <Inline space="space.200" grow="fill">
+                            <Box xcss={controlFieldStyle}>
+                              <Label labelFor="leave-start-date">Leave Start Date (optional)</Label>
+                              <DatePicker
+                                id="leave-start-date"
+                                placeholder="YYYY-MM-DD"
+                                value={leaveStartDate}
+                                onChange={(val) => setLeaveStartDate(val)}
+                              />
+                            </Box>
+                            <Box xcss={controlFieldStyle}>
+                              <Label labelFor="return-date">Return Date (optional)</Label>
+                              <DatePicker
+                                id="return-date"
+                                placeholder="YYYY-MM-DD"
+                                minDate={leaveStartDate || undefined}
+                                value={returnDate}
+                                onChange={(val) => setReturnDate(val)}
+                              />
+                            </Box>
+                          </Inline>
                           <Label labelFor="handoff-notes">
                             Manager / Outgoing Owner Notes (included in Jira briefs &amp; Confluence
                             Dossier)
@@ -859,6 +1138,19 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
                   </SectionMessage>
                 ) : null}
 
+                {rollbackBanner ? (
+                  <SectionMessage
+                    appearance={rollbackBanner.appearance}
+                    title={
+                      rollbackBanner.appearance === 'warning'
+                        ? 'Handoff Rollback Partially Completed'
+                        : 'Handoff Rollback Complete'
+                    }
+                  >
+                    <Text>{rollbackBanner.message}</Text>
+                  </SectionMessage>
+                ) : null}
+
                 {history.length === 0 ? (
                   <SectionMessage appearance="information" title="No handoffs executed yet">
                     <Text>
@@ -868,44 +1160,89 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
                   </SectionMessage>
                 ) : (
                   <Stack space="space.150">
-                    {history.map((plan) => (
-                      <Box key={plan.id} xcss={cardRowStyle}>
-                        <Stack space="space.100">
-                          <Inline spread="space-between" alignBlock="center">
-                            <Inline space="space.100" alignBlock="center">
-                              <Strong>{plan.outgoingDisplayName}</Strong>
-                              <Lozenge appearance="success">
-                                {`${plan.reassignedCount}/${plan.totalTickets} reassigned`}
-                              </Lozenge>
-                              {plan.twgIngested ? (
-                                <Lozenge appearance="inprogress">TWG Enriched</Lozenge>
-                              ) : null}
-                              {plan.reclaimedAt ? (
-                                <Lozenge appearance="moved">Reclaimed</Lozenge>
-                              ) : null}
+                    {history.map((plan) => {
+                      const totalHandedOff =
+                        plan.tickets.filter((t) => t.reassigned).length || plan.reassignedCount;
+                      const acknowledgedCount = Object.keys(plan.acknowledgments ?? {}).length;
+                      const isRolledBack = Boolean(plan.rolledBackAt);
+
+                      return (
+                        <Box key={plan.id} xcss={cardRowStyle}>
+                          <Stack space="space.100">
+                            <Inline spread="space-between" alignBlock="center">
+                              <Inline space="space.100" alignBlock="center">
+                                <Strong>{plan.outgoingDisplayName}</Strong>
+                                <Lozenge appearance="success">
+                                  {`${plan.reassignedCount}/${plan.totalTickets} reassigned`}
+                                </Lozenge>
+                                {!isRolledBack && totalHandedOff > 0 ? (
+                                  <Lozenge
+                                    appearance={
+                                      acknowledgedCount >= totalHandedOff
+                                        ? 'success'
+                                        : acknowledgedCount > 0
+                                          ? 'inprogress'
+                                          : 'default'
+                                    }
+                                  >
+                                    {`${acknowledgedCount}/${totalHandedOff} acknowledged`}
+                                  </Lozenge>
+                                ) : null}
+                                {plan.twgIngested ? (
+                                  <Lozenge appearance="inprogress">TWG Enriched</Lozenge>
+                                ) : null}
+                                {plan.reclaimedAt ? (
+                                  <Lozenge appearance="moved">Reclaimed</Lozenge>
+                                ) : null}
+                                {isRolledBack ? (
+                                  <Lozenge appearance="removed" isBold>
+                                    Rolled back
+                                  </Lozenge>
+                                ) : null}
+                              </Inline>
+                              <Inline space="space.100" alignBlock="center">
+                                <Text>{plan.executedAt.slice(0, 16).replace('T', ' ')}</Text>
+                                {!isRolledBack ? (
+                                  <ButtonGroup>
+                                    <Button
+                                      appearance="default"
+                                      isDisabled={welcomeBackLoading}
+                                      onClick={() => handleOpenWelcomeBack(plan.id)}
+                                    >
+                                      {welcomeBackLoading
+                                        ? 'Loading Diff...'
+                                        : 'Welcome Back & Reclaim'}
+                                    </Button>
+                                    {!plan.reclaimedAt && plan.reassignedCount > 0 ? (
+                                      <Button
+                                        appearance="subtle"
+                                        isDisabled={rollingBack}
+                                        onClick={() => setRollbackTargetPlan(plan)}
+                                      >
+                                        Rollback
+                                      </Button>
+                                    ) : null}
+                                  </ButtonGroup>
+                                ) : null}
+                              </Inline>
                             </Inline>
-                            <Inline space="space.100" alignBlock="center">
-                              <Text>{plan.executedAt.slice(0, 16).replace('T', ' ')}</Text>
-                              <Button
-                                appearance="default"
-                                isDisabled={welcomeBackLoading}
-                                onClick={() => handleOpenWelcomeBack(plan.id)}
-                              >
-                                {welcomeBackLoading ? 'Loading Diff...' : 'Welcome Back & Reclaim'}
-                              </Button>
-                            </Inline>
-                          </Inline>
-                          <Text>
-                            {`Scope: ${plan.projectKey ?? 'All Projects'} · High/Critical Risk: ${plan.criticalOrHighRiskCount} · Tribal Gaps: ${plan.tribalKnowledgeGapCount}`}
-                          </Text>
-                          {plan.confluenceDossierUrl ? (
-                            <Link href={plan.confluenceDossierUrl} openNewTab>
-                              {plan.confluenceDossierTitle ?? 'Open Confluence Handoff Dossier'}
-                            </Link>
-                          ) : null}
-                        </Stack>
-                      </Box>
-                    ))}
+                            <Text>
+                              {`Scope: ${plan.projectKey ?? 'All Projects'} · High/Critical Risk: ${plan.criticalOrHighRiskCount} · Tribal Gaps: ${plan.tribalKnowledgeGapCount}${plan.leaveStartDate || plan.returnDate ? ` · Leave: ${plan.leaveStartDate ?? 'TBD'} → ${plan.returnDate ?? 'TBD'}` : ''}`}
+                            </Text>
+                            {isRolledBack && plan.rolledBackAt ? (
+                              <Text>
+                                {`Rolled back on ${plan.rolledBackAt.slice(0, 16).replace('T', ' ')}${plan.rolledBackByDisplayName ? ` by ${plan.rolledBackByDisplayName}` : ''}.`}
+                              </Text>
+                            ) : null}
+                            {plan.confluenceDossierUrl ? (
+                              <Link href={plan.confluenceDossierUrl} openNewTab>
+                                {plan.confluenceDossierTitle ?? 'Open Confluence Handoff Dossier'}
+                              </Link>
+                            ) : null}
+                          </Stack>
+                        </Box>
+                      );
+                    })}
                   </Stack>
                 )}
               </Stack>
@@ -1030,6 +1367,12 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
                     <Strong>{preview.outgoingUser.displayName}</Strong> covering{' '}
                     <Strong>{selectedTickets.length} selected Jira commitment(s)</Strong>.
                   </Text>
+                  {leaveStartDate || returnDate ? (
+                    <Text>
+                      Leave Window:{' '}
+                      <Strong>{`${leaveStartDate || 'Immediate'} → ${returnDate || 'TBD'}`}</Strong>
+                    </Text>
+                  ) : null}
                   <Text>Baton will automatically:</Text>
                   <Text>• Reassign each selected issue to its confirmed backup owner</Text>
                   <Text>• Post a structured Continuity Brief comment on each issue</Text>
@@ -1048,6 +1391,57 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
                 </Button>
                 <Button appearance="primary" onClick={handleExecuteHandoff}>
                   Execute Handoff Now
+                </Button>
+              </ModalFooter>
+            </Modal>
+          ) : null}
+        </ModalTransition>
+
+        {/* Rollback Confirmation Modal */}
+        <ModalTransition>
+          {rollbackTargetPlan ? (
+            <Modal onClose={() => !rollingBack && setRollbackTargetPlan(null)}>
+              <ModalHeader>
+                <ModalTitle>
+                  Confirm Rollback — {rollbackTargetPlan.outgoingDisplayName}
+                </ModalTitle>
+              </ModalHeader>
+              <ModalBody>
+                <Stack space="space.150">
+                  <SectionMessage
+                    appearance="warning"
+                    title="Revert Jira Reassignments?"
+                  >
+                    <Text>
+                      This will reassign{' '}
+                      <Strong>{rollbackTargetPlan.reassignedCount} ticket(s)</Strong> back to{' '}
+                      <Strong>{rollbackTargetPlan.outgoingDisplayName}</Strong> and post a
+                      rollback audit comment on each reverted issue.
+                    </Text>
+                  </SectionMessage>
+                  <Text>
+                    <Strong>Affected issues:</Strong>{' '}
+                    {rollbackTargetPlan.tickets
+                      .filter((t) => t.reassigned)
+                      .map((t) => t.issueKey)
+                      .join(', ') || 'None'}
+                  </Text>
+                </Stack>
+              </ModalBody>
+              <ModalFooter>
+                <Button
+                  appearance="subtle"
+                  isDisabled={rollingBack}
+                  onClick={() => setRollbackTargetPlan(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  appearance="danger"
+                  isDisabled={rollingBack}
+                  onClick={handleConfirmRollback}
+                >
+                  {rollingBack ? 'Rolling Back...' : 'Rollback Reassignments'}
                 </Button>
               </ModalFooter>
             </Modal>

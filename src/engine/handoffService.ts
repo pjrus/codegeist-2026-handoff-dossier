@@ -6,7 +6,12 @@ import {
   listConfluenceSpaces,
   publishConfluenceHandoffDossier,
 } from './confluenceClient';
-import { getHandoffPlanById, listHandoffHistory, saveHandoffPlan } from './historyStore';
+import {
+  findLatestActivePlanForIssue,
+  getHandoffPlanById,
+  listHandoffHistory,
+  saveHandoffPlan,
+} from './historyStore';
 import {
   countOpenWipByAssignee,
   createBackupDocReviewJiraTask,
@@ -36,6 +41,8 @@ import {
 import { mapWithConcurrency } from './queryUtils';
 import { fetchTeamworkGraphContext } from './twgClient';
 import {
+  AcknowledgeHandoffResult,
+  ActiveTicketHandoff,
   AnalyzedTicket,
   BulkDraftRunbooksResult,
   BusFactorMemberRow,
@@ -47,10 +54,12 @@ import {
   ExecutedHandoffPlan,
   ExecutedTicketResult,
   GapRemediationResult,
+  HandoffAcknowledgment,
   HandoffPreview,
   JiraIssueSnapshot,
   JiraUser,
   ReclaimResult,
+  RollbackResult,
   TeamBusFactorReport,
   WelcomeBackDiff,
   WelcomeBackTicketDiff,
@@ -232,6 +241,7 @@ export async function analyzeUserHandoff(
 export async function getTicketContinuityBrief(issueKey: string): Promise<{
   analyzed: AnalyzedTicket;
   briefText: string;
+  activeHandoff?: ActiveTicketHandoff;
 }> {
   const issue = await fetchSingleIssue(issueKey);
   const outgoingAccountId = issue.assignee?.accountId ?? (await getCurrentUser()).accountId;
@@ -240,11 +250,12 @@ export async function getTicketContinuityBrief(issueKey: string): Promise<{
     displayName: 'Unassigned',
   };
 
-  const [teammates, wipByAccountId, confluenceResult, twgContext] = await Promise.all([
+  const [teammates, wipByAccountId, confluenceResult, twgContext, activePlan] = await Promise.all([
     listAssignableUsers(issue.projectKey),
     countOpenWipByAssignee(issue.projectKey),
     fetchConfluencePagesForUser(outgoingAccountId),
     fetchTeamworkGraphContext(outgoingAccountId),
+    findLatestActivePlanForIssue(issueKey).catch(() => undefined),
   ]);
   const twgEdges = twgContext.edges;
 
@@ -279,7 +290,28 @@ export async function getTicketContinuityBrief(issueKey: string): Promise<{
 
   const topCandidateName = recommendedReplacements[0]?.displayName ?? 'Incoming Owner';
   const briefText = buildContinuityBriefText(analyzed, outgoingUser, topCandidateName);
-  return { analyzed, briefText };
+
+  let activeHandoff: ActiveTicketHandoff | undefined;
+  if (activePlan) {
+    const ticketEntry = activePlan.tickets.find((t) => t.issueKey === issueKey && t.reassigned);
+    if (ticketEntry) {
+      const ack = activePlan.acknowledgments?.[issueKey];
+      activeHandoff = {
+        planId: activePlan.id,
+        outgoingAccountId: activePlan.outgoingAccountId,
+        outgoingDisplayName: activePlan.outgoingDisplayName,
+        incomingAccountId: ticketEntry.newAssigneeAccountId,
+        incomingDisplayName: ticketEntry.newAssigneeDisplayName,
+        handedOffAt: activePlan.executedAt,
+        leaveStartDate: activePlan.leaveStartDate,
+        returnDate: activePlan.returnDate,
+        acknowledged: Boolean(ack),
+        acknowledgment: ack,
+      };
+    }
+  }
+
+  return { analyzed, briefText, activeHandoff };
 }
 
 export async function executeSingleTicketHandoff(params: {
@@ -287,6 +319,8 @@ export async function executeSingleTicketHandoff(params: {
   newAssigneeAccountId: string;
   newAssigneeDisplayName?: string;
   handoffNotes?: string;
+  leaveStartDate?: string;
+  returnDate?: string;
 }): Promise<ExecutedTicketResult> {
   const { analyzed } = await getTicketContinuityBrief(params.issueKey);
   const currentUser = await getCurrentUser();
@@ -312,7 +346,11 @@ export async function executeSingleTicketHandoff(params: {
     analyzed,
     outgoingUser,
     newAssigneeDisplayName,
-    params.handoffNotes
+    params.handoffNotes,
+    {
+      leaveStartDate: params.leaveStartDate,
+      returnDate: params.returnDate,
+    }
   );
 
   let reassigned = false;
@@ -412,6 +450,9 @@ export async function executeBatchHandoff(
     );
   }
 
+  const leaveStartDate = input.leaveStartDate?.trim() || undefined;
+  const returnDate = input.returnDate?.trim() || undefined;
+
   // Bounded concurrency (4 in-flight) keeps large 30+ ticket handoffs well inside Forge's 25s timeout
   const executedTickets: ExecutedTicketResult[] = await mapWithConcurrency(
     validSelections,
@@ -427,7 +468,8 @@ export async function executeBatchHandoff(
         analyzed,
         preview.outgoingUser,
         targetName,
-        input.handoffNotes
+        input.handoffNotes,
+        { leaveStartDate, returnDate }
       );
 
       let reassigned = false;
@@ -464,6 +506,8 @@ export async function executeBatchHandoff(
       preview,
       executedTickets,
       handoffNotes: input.handoffNotes,
+      leaveStartDate,
+      returnDate,
     });
   }
 
@@ -490,12 +534,135 @@ export async function executeBatchHandoff(
     confluenceDossierTitle: dossier?.title,
     twgIngested: preview.twgSignalCount > 0,
     twgEntityId: preview.twgSignalCount > 0 ? `twg-signals:${preview.twgSignalCount}` : undefined,
+    leaveStartDate,
+    returnDate,
     notes: input.handoffNotes,
     tickets: executedTickets,
   };
 
   await saveHandoffPlan(plan);
   return plan;
+}
+
+/**
+ * Records incoming owner acknowledgment sign-off for a handed-off ticket on its active plan.
+ */
+export async function acknowledgeTicketHandoff(params: {
+  issueKey: string;
+  planId?: string;
+}): Promise<AcknowledgeHandoffResult> {
+  const issueKey = params.issueKey.trim();
+  if (!issueKey) {
+    throw new Error('issueKey is required to acknowledge a handoff.');
+  }
+
+  const [currentUser, plan] = await Promise.all([
+    getCurrentUser(),
+    params.planId
+      ? getHandoffPlanById(params.planId)
+      : findLatestActivePlanForIssue(issueKey),
+  ]);
+
+  if (!plan) {
+    throw new Error(`No active handoff plan found for issue ${issueKey}.`);
+  }
+  if (plan.rolledBackAt) {
+    throw new Error(`Handoff plan ${plan.id} was rolled back and cannot be acknowledged.`);
+  }
+  const hasTicket = plan.tickets.some((t) => t.issueKey === issueKey);
+  if (!hasTicket) {
+    throw new Error(`Issue ${issueKey} is not part of handoff plan ${plan.id}.`);
+  }
+
+  const acknowledgment: HandoffAcknowledgment = {
+    issueKey,
+    acknowledgedByAccountId: currentUser.accountId,
+    acknowledgedByDisplayName: currentUser.displayName,
+    acknowledgedAt: new Date().toISOString(),
+  };
+
+  const acknowledgments: Record<string, HandoffAcknowledgment> = {
+    ...(plan.acknowledgments ?? {}),
+    [issueKey]: acknowledgment,
+  };
+
+  await saveHandoffPlan({
+    ...plan,
+    acknowledgments,
+  });
+
+  const reassignedTickets = plan.tickets.filter((t) => t.reassigned);
+  const trackedTickets = reassignedTickets.length > 0 ? reassignedTickets : plan.tickets;
+  const trackedKeys = new Set(trackedTickets.map((t) => t.issueKey));
+  const acknowledgedCount = Object.keys(acknowledgments).filter((k) => trackedKeys.has(k)).length;
+
+  return {
+    planId: plan.id,
+    issueKey,
+    acknowledgment,
+    acknowledgedCount,
+    totalHandedOffCount: trackedTickets.length,
+  };
+}
+
+/**
+ * Safely reverts all reassigned Jira issues in a handoff plan back to the outgoing owner
+ * and records rollback metadata on the plan in Forge KVS.
+ */
+export async function rollbackHandoffPlan(planId: string): Promise<RollbackResult> {
+  const plan = await getHandoffPlanById(planId);
+  if (!plan) {
+    throw new Error(`Handoff plan ${planId} not found.`);
+  }
+  if (plan.rolledBackAt) {
+    throw new Error(`Handoff plan ${planId} was already rolled back.`);
+  }
+
+  const currentUser = await getCurrentUser();
+  const targetTickets = plan.tickets.filter((t) => t.reassigned);
+  const revertedKeys: string[] = [];
+  const failedKeys: Array<{ issueKey: string; error: string }> = [];
+
+  await mapWithConcurrency(targetTickets, 4, async (ticket) => {
+    try {
+      await reassignJiraIssue(ticket.issueKey, plan.outgoingAccountId);
+      revertedKeys.push(ticket.issueKey);
+      try {
+        await postJiraComment(
+          ticket.issueKey,
+          `[Baton Handoff Rolled Back]\nReverted assignee back to ${plan.outgoingDisplayName} by ${currentUser.displayName} (Handoff Plan ${plan.id}).`
+        );
+      } catch {
+        // Non-fatal if rollback comment fails after assignee was successfully reverted
+      }
+    } catch (err) {
+      failedKeys.push({
+        issueKey: ticket.issueKey,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  const rolledBackAt = new Date().toISOString();
+  const partial = failedKeys.length > 0;
+
+  if (!partial) {
+    await saveHandoffPlan({
+      ...plan,
+      rolledBackAt,
+      rolledBackByAccountId: currentUser.accountId,
+      rolledBackByDisplayName: currentUser.displayName,
+    });
+  }
+
+  return {
+    planId: plan.id,
+    revertedKeys,
+    failedKeys,
+    rolledBackAt,
+    rolledBackByDisplayName: currentUser.displayName,
+    partial,
+  };
 }
 
 export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDiff> {

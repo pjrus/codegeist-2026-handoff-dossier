@@ -69,3 +69,19 @@ export async function getHandoffPlanById(id: string): Promise<ExecutedHandoffPla
   const plans = await listHandoffHistory(50);
   return plans.find((p) => p.id === id);
 }
+
+/**
+ * Finds the most recent active (neither rolled back nor reclaimed) handoff plan
+ * in which the given Jira issue key was reassigned.
+ */
+export async function findLatestActivePlanForIssue(
+  issueKey: string
+): Promise<ExecutedHandoffPlan | undefined> {
+  const plans = await listHandoffHistory(50);
+  return plans.find(
+    (p) =>
+      !p.rolledBackAt &&
+      !p.reclaimedAt &&
+      p.tickets.some((t) => t.issueKey === issueKey && t.reassigned)
+  );
+}

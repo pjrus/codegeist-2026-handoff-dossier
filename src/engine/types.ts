@@ -149,6 +149,8 @@ export interface ExecuteHandoffInput {
   projectKey?: string;
   spaceId?: string;
   handoffNotes?: string;
+  leaveStartDate?: string;
+  returnDate?: string;
   assignments: TicketAssignmentSelection[];
 }
 
@@ -162,6 +164,54 @@ export interface ExecutedTicketResult {
   reassigned: boolean;
   commentPosted: boolean;
   error?: string;
+}
+
+export interface HandoffAcknowledgment {
+  issueKey: string;
+  acknowledgedByAccountId: string;
+  acknowledgedByDisplayName: string;
+  acknowledgedAt: string;
+}
+
+export interface ActiveTicketHandoff {
+  planId: string;
+  outgoingAccountId: string;
+  outgoingDisplayName: string;
+  incomingAccountId: string;
+  incomingDisplayName: string;
+  handedOffAt: string;
+  leaveStartDate?: string;
+  returnDate?: string;
+  acknowledged: boolean;
+  acknowledgment?: HandoffAcknowledgment;
+}
+
+export interface AcknowledgeHandoffResult {
+  planId: string;
+  issueKey: string;
+  acknowledgment: HandoffAcknowledgment;
+  acknowledgedCount: number;
+  totalHandedOffCount: number;
+}
+
+export interface RollbackResult {
+  planId: string;
+  revertedKeys: string[];
+  failedKeys: Array<{ issueKey: string; error: string }>;
+  rolledBackAt: string;
+  rolledBackByDisplayName: string;
+  partial: boolean;
+}
+
+export interface ProjectedBackupWorkload {
+  accountId: string;
+  displayName: string;
+  currentWip: number;
+  assignedCount: number;
+  assignedHighRiskCount: number;
+  projectedWip: number;
+  isOverloaded: boolean;
+  overloadReasons: string[];
 }
 
 export interface ExecutedHandoffPlan {
@@ -179,7 +229,13 @@ export interface ExecutedHandoffPlan {
   confluenceDossierTitle?: string;
   twgIngested: boolean;
   twgEntityId?: string;
+  leaveStartDate?: string;
+  returnDate?: string;
   reclaimedAt?: string;
+  rolledBackAt?: string;
+  rolledBackByAccountId?: string;
+  rolledBackByDisplayName?: string;
+  acknowledgments?: Record<string, HandoffAcknowledgment>;
   notes?: string;
   tickets: ExecutedTicketResult[];
 }

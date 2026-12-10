@@ -1,5 +1,6 @@
 import Resolver from '@forge/resolver';
 import {
+  acknowledgeTicketHandoff,
   analyzeTeamBusFactor,
   analyzeUserHandoff,
   assignBackupDocReview,
@@ -17,6 +18,7 @@ import {
   listSpacePagesForLinking,
   nudgeOwnerForTicketDoc,
   reclaimHandoffTickets,
+  rollbackHandoffPlan,
 } from './engine/handoffService';
 import { CreateContinuityGapTaskInput, ExecuteHandoffInput } from './engine/types';
 import { seedSampleHandoffScenario } from './seeder/sampleScenario';
@@ -66,6 +68,25 @@ resolver.define('getWelcomeBackDiff', async (req) => {
 resolver.define('reclaimTickets', async (req) => {
   const payload = (req.payload ?? {}) as { planId: string; issueKeys?: string[] };
   return reclaimHandoffTickets(payload);
+});
+
+resolver.define('acknowledgeHandoff', async (req) => {
+  const payload = (req.payload ?? {}) as { issueKey?: string; planId?: string };
+  if (!payload.issueKey?.trim()) {
+    throw new Error('issueKey is required to acknowledge a handoff.');
+  }
+  return acknowledgeTicketHandoff({
+    issueKey: payload.issueKey.trim(),
+    planId: payload.planId?.trim() || undefined,
+  });
+});
+
+resolver.define('rollbackHandoff', async (req) => {
+  const payload = (req.payload ?? {}) as { planId?: string };
+  if (!payload.planId?.trim()) {
+    throw new Error('planId is required to roll back a handoff plan.');
+  }
+  return rollbackHandoffPlan(payload.planId.trim());
 });
 
 resolver.define('getTeamBusFactor', async (req) => {

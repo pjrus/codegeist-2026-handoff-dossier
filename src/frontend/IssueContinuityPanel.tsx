@@ -22,13 +22,40 @@ import {
   TagGroup,
   Text,
 } from '@forge/react';
-import { AnalyzedTicket } from '../engine/types';
+import {
+  AcknowledgeHandoffResult,
+  ActiveTicketHandoff,
+  AnalyzedTicket,
+} from '../engine/types';
 import { openBatonRovoAgent } from './rovoHelper';
-import { cardRowStyle, riskAppearance } from './styles';
+import { cardRowStyle, kpiInfoStyle, kpiSuccessStyle, riskAppearance } from './styles';
 
 interface TicketBriefResponse {
   analyzed: AnalyzedTicket;
   briefText: string;
+  activeHandoff?: ActiveTicketHandoff;
+}
+
+function formatDisplayDate(value?: string): string {
+  if (!value) return '';
+  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+  if (dateOnlyMatch) {
+    const year = Number(dateOnlyMatch[1]);
+    const month = Number(dateOnlyMatch[2]) - 1;
+    const day = Number(dateOnlyMatch[3]);
+    return new Date(year, month, day).toLocaleDateString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    });
+  }
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return parsed.toLocaleDateString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
 }
 
 export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey }) => {
@@ -36,12 +63,16 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [fallbackModalOpen, setFallbackModalOpen] = useState(false);
+  const [acknowledging, setAcknowledging] = useState(false);
+  const [ackError, setAckError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     const load = async () => {
       setLoading(true);
       setError(null);
+      setAckError(null);
+      setAcknowledging(false);
       try {
         const res = await invoke<TicketBriefResponse>('getTicketBrief', { issueKey });
         if (active) setData(res);
@@ -65,6 +96,36 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
     if (!opened) setFallbackModalOpen(true);
   };
 
+  const handleAcknowledgeHandoff = async () => {
+    if (!data?.activeHandoff || acknowledging) return;
+    setAcknowledging(true);
+    setAckError(null);
+    try {
+      const res = await invoke<AcknowledgeHandoffResult>('acknowledgeHandoff', {
+        issueKey,
+        planId: data.activeHandoff.planId,
+      });
+      setData((prev) =>
+        prev && prev.activeHandoff
+          ? {
+              ...prev,
+              activeHandoff: {
+                ...prev.activeHandoff,
+                acknowledged: true,
+                acknowledgment: res.acknowledgment,
+              },
+            }
+          : prev
+      );
+    } catch (err) {
+      setAckError(
+        err instanceof Error ? err.message : 'Unable to acknowledge handoff. Please try again.'
+      );
+    } finally {
+      setAcknowledging(false);
+    }
+  };
+
   if (loading) {
     return (
       <Box padding="space.200">
@@ -84,8 +145,17 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
     );
   }
 
-  const { analyzed, briefText } = data;
+  const { analyzed, briefText, activeHandoff } = data;
   const topCandidate = analyzed.recommendedReplacements[0];
+
+  const leaveWindowLabel =
+    activeHandoff?.leaveStartDate && activeHandoff?.returnDate
+      ? `Leave window: ${formatDisplayDate(activeHandoff.leaveStartDate)} – Return ${formatDisplayDate(activeHandoff.returnDate)}`
+      : activeHandoff?.leaveStartDate
+        ? `Leave starts: ${formatDisplayDate(activeHandoff.leaveStartDate)}`
+        : activeHandoff?.returnDate
+          ? `Expected return: ${formatDisplayDate(activeHandoff.returnDate)}`
+          : null;
 
   return (
     <Box xcss={cardRowStyle}>
@@ -124,6 +194,64 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
               />
             ))}
           </TagGroup>
+        ) : null}
+
+        {activeHandoff ? (
+          <Box xcss={activeHandoff.acknowledged ? kpiSuccessStyle : kpiInfoStyle}>
+            <Stack space="space.100">
+              <Inline spread="space-between" alignBlock="center">
+                <Inline space="space.100" alignBlock="center">
+                  <Text>
+                    <Strong>Active Baton Handoff</Strong>
+                  </Text>
+                  <Lozenge
+                    appearance={activeHandoff.acknowledged ? 'success' : 'moved'}
+                    isBold
+                  >
+                    {activeHandoff.acknowledged ? 'Acknowledged' : 'Pending Acknowledgment'}
+                  </Lozenge>
+                </Inline>
+                {!activeHandoff.acknowledged ? (
+                  <Button
+                    appearance="primary"
+                    onClick={handleAcknowledgeHandoff}
+                    isDisabled={acknowledging}
+                  >
+                    {acknowledging ? 'Acknowledging...' : 'Acknowledge Handoff'}
+                  </Button>
+                ) : null}
+              </Inline>
+
+              <Text>
+                Handed off by <Strong>{activeHandoff.outgoingDisplayName}</Strong> to{' '}
+                <Strong>{activeHandoff.incomingDisplayName}</Strong> on{' '}
+                {formatDisplayDate(activeHandoff.handedOffAt)}.
+              </Text>
+
+              {leaveWindowLabel ? <Text>{leaveWindowLabel}</Text> : null}
+
+              {activeHandoff.acknowledged && activeHandoff.acknowledgment ? (
+                <Text>
+                  Acknowledged by{' '}
+                  <Strong>{activeHandoff.acknowledgment.acknowledgedByDisplayName}</Strong> on{' '}
+                  {formatDisplayDate(activeHandoff.acknowledgment.acknowledgedAt)}.
+                </Text>
+              ) : activeHandoff.acknowledged ? (
+                <Text>Handoff acknowledged.</Text>
+              ) : (
+                <Text>
+                  Confirm you have reviewed the continuity context and accepted ownership of this
+                  ticket.
+                </Text>
+              )}
+
+              {ackError ? (
+                <SectionMessage appearance="error" title="Could not acknowledge handoff">
+                  <Text>{ackError}</Text>
+                </SectionMessage>
+              ) : null}
+            </Stack>
+          </Box>
         ) : null}
 
         <Inline space="space.300" spread="space-between">

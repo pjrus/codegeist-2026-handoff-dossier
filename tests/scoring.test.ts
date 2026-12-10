@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  autoBalanceAssignments,
   buildContinuityBriefText,
+  computeProjectedWorkloads,
   computeRiskScore,
   computeTeamResilienceScore,
   computeWalkAwayRiskScore,
@@ -202,5 +204,100 @@ describe('Baton deterministic scoring engine', () => {
     expect(balanced).toBeGreaterThan(spofHeavy);
     expect(balanced).toBeGreaterThanOrEqual(75);
     expect(spofHeavy).toBeLessThan(45);
+  });
+
+  it('includes leave window dates cleanly in continuity brief text when provided', () => {
+    const { riskScore, riskLevel, riskFactors } = computeRiskScore(criticalIssue, 0, now);
+    const analyzed: AnalyzedTicket = {
+      issue: criticalIssue,
+      riskScore,
+      riskLevel,
+      riskFactors,
+      linkedPages: [],
+      hasTribalKnowledgeGap: true,
+      recommendedReplacements: [],
+    };
+    const both = buildContinuityBriefText(analyzed, outgoingUser, 'Maya Chen', undefined, {
+      leaveStartDate: '2026-12-15',
+      returnDate: '2026-12-22',
+    });
+    expect(both).toContain('Leave Window: 2026-12-15 to 2026-12-22');
+
+    const returnOnly = buildContinuityBriefText(analyzed, outgoingUser, 'Maya Chen', undefined, {
+      returnDate: '2026-12-22',
+    });
+    expect(returnOnly).toContain('Expected Return: 2026-12-22');
+  });
+
+  it('computes projected WIP and flags overloaded backups without flagging unassigned teammates', () => {
+    const makeTicket = (key: string, riskLevel: 'Critical' | 'High' | 'Low', riskScore: number): AnalyzedTicket => ({
+      issue: { ...criticalIssue, key },
+      riskScore,
+      riskLevel,
+      riskFactors: [],
+      linkedPages: [],
+      hasTribalKnowledgeGap: false,
+      recommendedReplacements: [
+        { accountId: 'user-maya', displayName: 'Maya Chen', score: 15, reasons: [], currentWip: 4 },
+        { accountId: 'user-sam', displayName: 'Sam Patel', score: 10, reasons: [], currentWip: 7 },
+      ],
+    });
+
+    const tickets = [
+      makeTicket('REL-1', 'Critical', 90),
+      makeTicket('REL-2', 'High', 65),
+      makeTicket('REL-3', 'High', 55),
+    ];
+
+    const workloads = computeProjectedWorkloads(
+      tickets,
+      { 'REL-1': 'user-maya', 'REL-2': 'user-maya', 'REL-3': 'user-maya' },
+      ['REL-1', 'REL-2', 'REL-3'],
+      teammates.slice(1)
+    );
+
+    expect(workloads['user-maya'].projectedWip).toBe(7);
+    expect(workloads['user-maya'].assignedHighRiskCount).toBe(3);
+    expect(workloads['user-maya'].isOverloaded).toBe(true);
+    expect(workloads['user-maya'].overloadReasons.length).toBe(2);
+
+    // Sam has baseline WIP 7 but 0 newly assigned tickets -> should NOT be flagged overloaded
+    expect(workloads['user-sam'].assignedCount).toBe(0);
+    expect(workloads['user-sam'].isOverloaded).toBe(false);
+  });
+
+  it('greedily auto-balances selected tickets across qualified backups to reduce peak WIP', () => {
+    const makeTicket = (key: string, riskScore: number): AnalyzedTicket => ({
+      issue: { ...criticalIssue, key },
+      riskScore,
+      riskLevel: riskScore >= 75 ? 'Critical' : 'High',
+      riskFactors: [],
+      linkedPages: [],
+      hasTribalKnowledgeGap: false,
+      recommendedReplacements: [
+        { accountId: 'user-maya', displayName: 'Maya Chen', score: 12, reasons: [], currentWip: 1 },
+        { accountId: 'user-sam', displayName: 'Sam Patel', score: 10, reasons: [], currentWip: 1 },
+      ],
+    });
+
+    const tickets = [
+      makeTicket('REL-1', 90),
+      makeTicket('REL-2', 80),
+      makeTicket('REL-3', 70),
+      makeTicket('REL-4', 60),
+    ];
+
+    const balanced = autoBalanceAssignments(
+      tickets,
+      ['REL-1', 'REL-2', 'REL-3', 'REL-4'],
+      teammates.slice(1)
+    );
+
+    const mayaCount = Object.values(balanced).filter((id) => id === 'user-maya').length;
+    const samCount = Object.values(balanced).filter((id) => id === 'user-sam').length;
+    // Top ticket goes to higher-familiarity Maya, then load balances evenly 2/2
+    expect(balanced['REL-1']).toBe('user-maya');
+    expect(mayaCount).toBe(2);
+    expect(samCount).toBe(2);
   });
 });
