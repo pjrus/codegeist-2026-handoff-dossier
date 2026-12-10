@@ -35,6 +35,7 @@ When a team member goes on planned leave, takes an unexpected absence, or transi
 - [**PLAN.md**](./PLAN.md) — Full product blueprint, UX flow, directory layout, scoring formulas, and demo video outline.
 - [**ROADMAP.md**](./ROADMAP.md) — 13-day solo execution schedule, milestone checklists, and bonus-track gates.
 - [**ARCHITECTURE.md**](./ARCHITECTURE.md) — System design, cross-product data flow, Rovo/TWG/MCP boundaries, and security/scope checklist.
+- [**FORGE_MCP_SETUP.md**](./FORGE_MCP_SETUP.md) — Step-by-step guide to adding the official Atlassian Forge MCP Server to your AI coding assistant.
 - [**LICENSE**](./LICENSE) — MIT License.
 
 ## Pre-Coding Setup Prerequisites
@@ -42,9 +43,7 @@ When a team member goes on planned leave, takes an unexpected absence, or transi
 Before scaffolding the Forge app:
 1. **Node.js 22+** and **Forge CLI** (`npm install -g @forge/cli && forge login`).
 2. **Atlassian Developer Site** with Jira, Confluence, and Rovo enabled.
-3. **Official Atlassian Forge MCP Server** (recommended for AI-assisted development):
-   - Endpoint: `https://mcp.atlassian.com/v1/forge/mcp` (HTTP transport, no sign-in required for Forge docs)
-   - Gives your coding assistant live, up-to-date Forge manifest schemas, UI Kit components, scopes, and Rovo/MCP module specs.
+3. **Official Atlassian Forge MCP Server** — see [**FORGE_MCP_SETUP.md**](./FORGE_MCP_SETUP.md) for copy-paste configs (`https://mcp.atlassian.com/v1/forge/mcp`).
 
 ## Status
 
