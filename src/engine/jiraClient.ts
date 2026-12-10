@@ -386,3 +386,219 @@ export async function postJiraComment(issueKey: string, text: string): Promise<v
     throw new Error(`Failed to comment on ${issueKey} (${res.status}): ${msg.slice(0, 150)}`);
   }
 }
+
+export async function fetchOpenIssuesForProject(
+  projectKey?: string,
+  maxResults = 80
+): Promise<JiraIssueSnapshot[]> {
+  const jql = projectKey
+    ? `project = "${projectKey}" AND statusCategory != Done ORDER BY priority DESC, updated DESC`
+    : `statusCategory != Done ORDER BY priority DESC, updated DESC`;
+
+  const res = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      jql,
+      maxResults,
+      fields: [
+        'summary',
+        'status',
+        'priority',
+        'duedate',
+        'updated',
+        'assignee',
+        'reporter',
+        'project',
+        'comment',
+        'issuelinks',
+        'watches',
+      ],
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Jira project scan failed (${res.status}): ${errText.slice(0, 200)}`);
+  }
+
+  const data = (await res.json()) as { issues?: Array<Record<string, unknown>> };
+  const issues = data.issues ?? [];
+
+  // Only fetch remote links for high-priority or active issues (capped at 35) to keep Bus Factor scan fast
+  let remoteLinkBudget = 35;
+
+  const snapshots = await Promise.all(
+    issues.map(async (raw) => {
+      const key = String(raw.key ?? '');
+      const fields = (raw.fields ?? {}) as Record<string, unknown>;
+      const statusObj = (fields.status ?? {}) as Record<string, unknown>;
+      const statusCat = (statusObj.statusCategory ?? {}) as Record<string, unknown>;
+      const priorityObj = (fields.priority ?? {}) as Record<string, unknown>;
+      const projectObj = (fields.project ?? {}) as Record<string, unknown>;
+      const assigneeObj = fields.assignee as Record<string, unknown> | undefined;
+      const reporterObj = fields.reporter as Record<string, unknown> | undefined;
+      const watchesObj = (fields.watches ?? {}) as Record<string, unknown>;
+
+      const commentContainer = (fields.comment ?? {}) as {
+        comments?: Array<Record<string, unknown>>;
+      };
+      const comments: IssueCommentSummary[] = (commentContainer.comments ?? []).map((c) => {
+        const author = (c.author ?? {}) as Record<string, unknown>;
+        const excerpt = extractTextFromAdf(c.body).replace(/\s+/g, ' ').trim().slice(0, 160);
+        return {
+          authorAccountId: String(author.accountId ?? ''),
+          authorDisplayName: String(author.displayName ?? 'Unknown'),
+          created: String(c.created ?? ''),
+          excerpt,
+        };
+      });
+
+      const rawLinks = (fields.issuelinks ?? []) as Array<Record<string, unknown>>;
+      const links: IssueLinkSummary[] = [];
+      for (const link of rawLinks) {
+        const linkType = (link.type ?? {}) as Record<string, unknown>;
+        const typeName = String(linkType.name ?? 'Relates');
+        const isBlocker = /block|depend/i.test(typeName);
+        if (link.outwardIssue) {
+          const out = link.outwardIssue as Record<string, unknown>;
+          const outFields = (out.fields ?? {}) as Record<string, unknown>;
+          links.push({
+            type: String(linkType.outward ?? typeName),
+            direction: 'outward',
+            linkedIssueKey: String(out.key ?? ''),
+            linkedIssueSummary: String(outFields.summary ?? ''),
+            isBlocker,
+          });
+        }
+        if (link.inwardIssue) {
+          const inn = link.inwardIssue as Record<string, unknown>;
+          const innFields = (inn.fields ?? {}) as Record<string, unknown>;
+          links.push({
+            type: String(linkType.inward ?? typeName),
+            direction: 'inward',
+            linkedIssueKey: String(inn.key ?? ''),
+            linkedIssueSummary: String(innFields.summary ?? ''),
+            isBlocker,
+          });
+        }
+      }
+
+      const priorityName = String(priorityObj.name ?? 'Medium');
+      const statusCategoryKey = String(statusCat.key ?? 'new');
+      const shouldCheckDocs =
+        remoteLinkBudget > 0 &&
+        (statusCategoryKey.toLowerCase() === 'indeterminate' ||
+          ['highest', 'high', 'blocker', 'critical'].includes(priorityName.toLowerCase()));
+
+      let remoteConfluencePageIds: string[] = [];
+      if (shouldCheckDocs) {
+        remoteLinkBudget -= 1;
+        remoteConfluencePageIds = await fetchRemoteConfluencePageIds(key);
+      }
+
+      return {
+        id: String(raw.id ?? ''),
+        key,
+        summary: String(fields.summary ?? ''),
+        projectKey: String(projectObj.key ?? ''),
+        status: String(statusObj.name ?? 'To Do'),
+        statusCategory: statusCategoryKey,
+        priority: priorityName,
+        dueDate: typeof fields.duedate === 'string' ? fields.duedate : undefined,
+        updated: String(fields.updated ?? ''),
+        assignee: assigneeObj
+          ? {
+              accountId: String(assigneeObj.accountId ?? ''),
+              displayName: String(assigneeObj.displayName ?? ''),
+            }
+          : undefined,
+        reporter: reporterObj
+          ? {
+              accountId: String(reporterObj.accountId ?? ''),
+              displayName: String(reporterObj.displayName ?? ''),
+            }
+          : undefined,
+        comments,
+        links,
+        remoteConfluencePageIds,
+        watcherCount: Number(watchesObj.watchCount ?? 0),
+      } satisfies JiraIssueSnapshot;
+    })
+  );
+
+  return snapshots;
+}
+
+function buildOwnerLabel(targetAccountId: string): string {
+  const safe = targetAccountId.replace(/[^a-zA-Z0-9]/g, '').slice(-16) || 'unknown';
+  return `baton-owner-${safe}`;
+}
+
+export async function findOpenContinuityGapTask(
+  projectKey: string,
+  targetAccountId: string
+): Promise<{ key: string; summary: string } | null> {
+  const ownerLabel = buildOwnerLabel(targetAccountId);
+  const jql = `project = "${projectKey}" AND labels = "baton-continuity-gap" AND labels = "${ownerLabel}" AND statusCategory != Done`;
+  try {
+    const res = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jql, maxResults: 1, fields: ['summary'] }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { issues?: Array<Record<string, unknown>> };
+    const first = data.issues?.[0];
+    if (!first?.key) return null;
+    const fields = (first.fields ?? {}) as Record<string, unknown>;
+    return {
+      key: String(first.key),
+      summary: String(fields.summary ?? ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function createContinuityGapJiraTask(params: {
+  projectKey: string;
+  targetAccountId: string;
+  assigneeAccountId: string;
+  summary: string;
+  descriptionLines: string[];
+}): Promise<{ key: string }> {
+  const ownerLabel = buildOwnerLabel(params.targetAccountId);
+  const res = await api.asUser().requestJira(route`/rest/api/3/issue`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fields: {
+        project: { key: params.projectKey },
+        issuetype: { name: 'Task' },
+        summary: params.summary,
+        priority: { name: 'High' },
+        assignee: params.assigneeAccountId ? { accountId: params.assigneeAccountId } : undefined,
+        labels: ['baton-continuity-gap', ownerLabel],
+        description: {
+          type: 'doc',
+          version: 1,
+          content: params.descriptionLines
+            .filter((line) => line.trim().length > 0)
+            .map((line) => ({
+              type: 'paragraph',
+              content: [{ type: 'text', text: line }],
+            })),
+        },
+      },
+    }),
+  });
+
+  if (!res.ok) {
+    const msg = await res.text();
+    throw new Error(`Failed to create Continuity Gap Task (${res.status}): ${msg.slice(0, 180)}`);
+  }
+
+  const data = (await res.json()) as { key?: string };
+  return { key: String(data.key ?? '') };
+}

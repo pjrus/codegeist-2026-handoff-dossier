@@ -46,6 +46,7 @@ import {
   SeedScenarioResult,
   WelcomeBackDiff,
 } from '../engine/types';
+import { BusFactorTab } from './BusFactorTab';
 import { IssueContinuityPanel } from './IssueContinuityPanel';
 
 interface BootstrapData {
@@ -190,6 +191,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
   const [welcomeBackDiff, setWelcomeBackDiff] = useState<WelcomeBackDiff | null>(null);
   const [reclaiming, setReclaiming] = useState(false);
   const [reclaimBanner, setReclaimBanner] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<number>(0);
 
   const loadBootstrap = async (projectScope?: string) => {
     setLoadingBootstrap(true);
@@ -624,13 +626,14 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
           </Inline>
         </Box>
 
-        {/* Tabs: Preview, Tribal Knowledge Gaps, History */}
-        <Tabs id="baton-studio-tabs">
+        {/* Tabs: Preview, Bus Factor Radar, Tribal Knowledge Gaps, History */}
+        <Tabs id="baton-studio-tabs" selected={activeTab} onChange={(idx) => setActiveTab(idx)}>
           <TabList>
             <Tab>
               Handoff Preview{' '}
               {preview ? <Badge appearance="primary">{preview.totalOpenTickets}</Badge> : null}
             </Tab>
+            <Tab>Bus Factor Radar</Tab>
             <Tab>
               Tribal Knowledge Gaps{' '}
               {preview ? <Badge appearance="important">{preview.gaps.length}</Badge> : null}
@@ -814,7 +817,21 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
             </Box>
           </TabPanel>
 
-          {/* Tab 2: Tribal Knowledge Gaps */}
+          {/* Tab 2: Proactive Bus Factor Radar */}
+          <TabPanel>
+            <BusFactorTab
+              projectKey={selectedProjectKey}
+              defaultProjectKey={bootstrap?.projects[0]?.key ?? ''}
+              users={bootstrap?.users ?? []}
+              onPrepHandoff={(accountId) => {
+                setSelectedUserId(accountId);
+                setActiveTab(0);
+                runAnalysis(accountId, selectedProjectKey);
+              }}
+            />
+          </TabPanel>
+
+          {/* Tab 3: Tribal Knowledge Gaps */}
           <TabPanel>
             <Box paddingBlockStart="space.200">
               {!preview ? (

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   buildContinuityBriefText,
   computeRiskScore,
+  computeTeamResilienceScore,
+  computeWalkAwayRiskScore,
   detectTribalKnowledgeGaps,
   rankReplacementCandidates,
 } from '../src/engine/scoring';
@@ -160,5 +162,44 @@ describe('Baton deterministic scoring engine', () => {
     expect(text).toContain('Reassigned from Alex Rivera to Maya Chen');
     expect(text).toContain('CRITICAL (100/100)');
     expect(text).toContain('Escalate blockers to Legal immediately.');
+  });
+
+  it('flags a teammate with critical undocumented work, solo docs, and no backup as Critical SPOF', () => {
+    const result = computeWalkAwayRiskScore({
+      openTicketCount: 5,
+      criticalOrHighCount: 3,
+      blockedOrBlockingCount: 2,
+      undocumentedTicketCount: 2,
+      soloMaintainedDocCount: 1,
+      hasStrongBackup: false,
+      shareOfProjectTickets: 0.8,
+      totalProjectTickets: 6,
+    });
+    expect(result.walkAwayRiskScore).toBeGreaterThanOrEqual(70);
+    expect(result.status).toBe('Critical SPOF');
+    expect(result.riskDrivers.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('scores a well-documented teammate with a strong backup as Resilient', () => {
+    const result = computeWalkAwayRiskScore({
+      openTicketCount: 2,
+      criticalOrHighCount: 1,
+      blockedOrBlockingCount: 0,
+      undocumentedTicketCount: 0,
+      soloMaintainedDocCount: 0,
+      hasStrongBackup: true,
+      shareOfProjectTickets: 0.2,
+      totalProjectTickets: 10,
+    });
+    expect(result.walkAwayRiskScore).toBeLessThan(40);
+    expect(result.status).toBe('Resilient');
+  });
+
+  it('computes higher Team Resilience Score for balanced teams than SPOF-heavy teams', () => {
+    const balanced = computeTeamResilienceScore([15, 20, 25, 10]);
+    const spofHeavy = computeTeamResilienceScore([95, 85, 20, 10]);
+    expect(balanced).toBeGreaterThan(spofHeavy);
+    expect(balanced).toBeGreaterThanOrEqual(75);
+    expect(spofHeavy).toBeLessThan(45);
   });
 });

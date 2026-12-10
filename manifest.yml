@@ -51,21 +51,23 @@ modules:
            Tribal Knowledge Gaps (undocumented tickets and solo-maintained Confluence pages), and Smart Replacement Rankings.
         2. Use `get-ticket-continuity-brief` when someone asks about a specific Jira issue they are inheriting.
         3. Use `get-handoff-history` to check recently executed handoffs stored in Baton.
-        4. Use `execute-ticket-handoff` ONLY when the user explicitly confirms reassigning a ticket and posting a continuity brief.
-        5. Use `publish-handoff-dossier` when the user wants a living Confluence Handoff Dossier page published.
+        4. Use `get-team-bus-factor` to scan the whole team's proactive walk-away risk, single points of failure (SPOFs), and solo-maintained Confluence docs BEFORE anyone goes on leave.
+        5. Use `execute-ticket-handoff` ONLY when the user explicitly confirms reassigning a ticket and posting a continuity brief.
+        6. Use `publish-handoff-dossier` when the user wants a living Confluence Handoff Dossier page published.
 
         Be concise, highlight Critical/High risk items first, call out undocumented tribal knowledge explicitly,
         and always recommend concrete next steps.
       conversationStarters:
+        - Run a team Bus Factor scan to find our biggest single points of failure
         - Analyze handoff risks for a teammate going on leave
         - What high-risk tickets and doc gaps need attention first?
-        - Show our recent handoff history
         - Get a continuity brief for a Jira ticket
       actions:
         - analyze-user-handoff
         - get-ticket-continuity-brief
         - get-handoff-history
         - get-welcome-back-brief
+        - get-team-bus-factor
         - execute-ticket-handoff
         - publish-handoff-dossier
 
@@ -77,6 +79,7 @@ modules:
         - get-ticket-continuity-brief
         - get-handoff-history
         - get-welcome-back-brief
+        - get-team-bus-factor
 
   action:
     - key: analyze-user-handoff
@@ -144,6 +147,21 @@ modules:
           required: false
           description: Optional Handoff Plan ID (defaults to the most recent executed plan).
 
+    - key: get-team-bus-factor
+      name: Get Team Bus Factor Radar
+      function: rovo-bus-factor
+      actionVerb: GET
+      description: >-
+        Proactively scans a Jira project (or site) and Confluence to rank each teammate's
+        Walk-Away Risk Score (0-100), flag Critical single points of failure (SPOFs),
+        undocumented high-risk tickets, and solo-maintained Confluence pages.
+      inputs:
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: false
+          description: Optional Jira project key to scope the Bus Factor scan.
+
     - key: execute-ticket-handoff
       name: Execute Single Ticket Handoff
       function: rovo-exec-handoff
@@ -206,6 +224,8 @@ modules:
       handler: index.getHandoffHistoryAction
     - key: rovo-welcome-back
       handler: index.getWelcomeBackBriefAction
+    - key: rovo-bus-factor
+      handler: index.getTeamBusFactorAction
     - key: rovo-exec-handoff
       handler: index.executeTicketHandoffAction
     - key: rovo-publish-dossier
@@ -219,6 +239,14 @@ app:
   runtime:
     name: nodejs24.x
   id: ari:cloud:ecosystem::app/062fb841-1fd9-4985-8170-76e17dda2c3f
+  rovo:
+    tag: baton
+    description: Analyze work handoff risks, bus factor, and tribal knowledge across Jira & Confluence
+    keywords:
+      - handoff
+      - bus-factor
+      - continuity
+      - dossier
   compatibility:
     jira:
       required: true

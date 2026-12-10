@@ -1,4 +1,5 @@
 import {
+  analyzeTeamBusFactor,
   analyzeUserHandoff,
   executeBatchHandoff,
   executeSingleTicketHandoff,
@@ -80,6 +81,32 @@ export async function getHandoffHistoryAction(payload: { limit?: number }) {
 
 export async function getWelcomeBackBriefAction(payload: { planId?: string }) {
   return getWelcomeBackDiff(payload?.planId || undefined);
+}
+
+export async function getTeamBusFactorAction(payload: { projectKey?: string }) {
+  const report = await analyzeTeamBusFactor(payload?.projectKey || undefined);
+  return {
+    projectKey: report.projectKey ?? 'ALL',
+    teamResilienceScore: report.teamResilienceScore,
+    scannedMemberCount: report.scannedMemberCount,
+    criticalSpofCount: report.criticalSpofCount,
+    totalUndocumentedTickets: report.totalUndocumentedTickets,
+    totalSoloDocs: report.totalSoloDocs,
+    unassignedHighRiskCount: report.unassignedHighRiskCount,
+    singleUserConcentration: report.singleUserConcentration,
+    members: report.members.map((m) => ({
+      displayName: m.displayName,
+      accountId: m.accountId,
+      walkAwayRiskScore: m.walkAwayRiskScore,
+      status: m.status,
+      openTicketCount: m.openTicketCount,
+      criticalOrHighCount: m.criticalOrHighCount,
+      undocumentedTicketCount: m.undocumentedTicketCount,
+      soloMaintainedDocCount: m.soloMaintainedDocCount,
+      topBackup: m.topBackup?.displayName ?? null,
+      riskDrivers: m.riskDrivers,
+    })),
+  };
 }
 
 export async function executeTicketHandoffAction(payload: {

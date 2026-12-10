@@ -1,0 +1,512 @@
+import React, { useEffect, useState } from 'react';
+import { invoke } from '@forge/bridge';
+import {
+  Box,
+  Button,
+  ButtonGroup,
+  DynamicTable,
+  Heading,
+  Inline,
+  Label,
+  Link,
+  Lozenge,
+  Modal,
+  ModalBody,
+  ModalFooter,
+  ModalHeader,
+  ModalTitle,
+  ModalTransition,
+  ProgressBar,
+  SectionMessage,
+  Select,
+  Spinner,
+  Stack,
+  Strong,
+  Tag,
+  TagGroup,
+  Text,
+  TextArea,
+  Textfield,
+  xcss,
+} from '@forge/react';
+import {
+  BusFactorMemberRow,
+  BusFactorStatus,
+  CreateContinuityGapTaskResult,
+  JiraUser,
+  TeamBusFactorReport,
+} from '../engine/types';
+
+interface BusFactorTabProps {
+  projectKey: string;
+  defaultProjectKey: string;
+  users: JiraUser[];
+  onPrepHandoff: (accountId: string) => void;
+}
+
+const kpiNeutralStyle = xcss({
+  width: '100%',
+  padding: 'space.200',
+  backgroundColor: 'elevation.surface.raised',
+  borderRadius: 'radius.medium',
+  borderWidth: 'border.width',
+  borderStyle: 'solid',
+  borderColor: 'color.border',
+});
+
+const kpiDangerStyle = xcss({
+  width: '100%',
+  padding: 'space.200',
+  backgroundColor: 'color.background.danger',
+  borderRadius: 'radius.medium',
+  borderWidth: 'border.width',
+  borderStyle: 'solid',
+  borderColor: 'color.border.danger',
+});
+
+const kpiWarningStyle = xcss({
+  width: '100%',
+  padding: 'space.200',
+  backgroundColor: 'color.background.warning',
+  borderRadius: 'radius.medium',
+  borderWidth: 'border.width',
+  borderStyle: 'solid',
+  borderColor: 'color.border.warning',
+});
+
+const kpiSuccessStyle = xcss({
+  width: '100%',
+  padding: 'space.200',
+  backgroundColor: 'color.background.success',
+  borderRadius: 'radius.medium',
+  borderWidth: 'border.width',
+  borderStyle: 'solid',
+  borderColor: 'color.border.success',
+});
+
+const cardStyle = xcss({
+  padding: 'space.200',
+  backgroundColor: 'elevation.surface.raised',
+  borderRadius: 'radius.medium',
+  borderWidth: 'border.width',
+  borderStyle: 'solid',
+  borderColor: 'color.border',
+});
+
+function statusAppearance(status: BusFactorStatus): 'removed' | 'moved' | 'success' {
+  if (status === 'Critical SPOF') return 'removed';
+  if (status === 'Elevated') return 'moved';
+  return 'success';
+}
+
+export const BusFactorTab: React.FC<BusFactorTabProps> = ({
+  projectKey,
+  defaultProjectKey,
+  users,
+  onPrepHandoff,
+}) => {
+  const [report, setReport] = useState<TeamBusFactorReport | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Preview-then-Create Continuity Gap Task Modal state
+  const [gapTarget, setGapTarget] = useState<BusFactorMemberRow | null>(null);
+  const [taskSummary, setTaskSummary] = useState('');
+  const [taskAssigneeId, setTaskAssigneeId] = useState('');
+  const [taskNotes, setTaskNotes] = useState('');
+  const [creatingTask, setCreatingTask] = useState(false);
+  const [taskResult, setTaskResult] = useState<CreateContinuityGapTaskResult | null>(null);
+
+  const runScan = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await invoke<TeamBusFactorReport>('getTeamBusFactor', {
+        projectKey: projectKey || undefined,
+      });
+      setReport(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bus Factor scan failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    runScan();
+  }, [projectKey]);
+
+  const openGapTaskModal = (member: BusFactorMemberRow) => {
+    const gapTotal = member.undocumentedTicketCount + member.soloMaintainedDocCount;
+    setGapTarget(member);
+    setTaskSummary(
+      `[Baton Continuity] Close Bus Factor gaps for ${member.displayName} (${gapTotal} item${gapTotal === 1 ? '' : 's'})`
+    );
+    setTaskAssigneeId(
+      member.topBackup?.accountId ||
+        (!member.isUnassigned ? member.accountId : users[0]?.accountId || '')
+    );
+    setTaskNotes('');
+    setTaskResult(null);
+  };
+
+  const handleCreateGapTask = async () => {
+    if (!gapTarget) return;
+    const effectiveProject = projectKey || defaultProjectKey;
+    if (!effectiveProject) {
+      setError('Select a Jira project scope before creating a Continuity Gap Task.');
+      return;
+    }
+
+    setCreatingTask(true);
+    setError(null);
+    try {
+      const res = await invoke<CreateContinuityGapTaskResult>('createContinuityGapTask', {
+        projectKey: effectiveProject,
+        targetAccountId: gapTarget.accountId,
+        targetDisplayName: gapTarget.displayName,
+        assigneeAccountId: taskAssigneeId,
+        summary: taskSummary.trim() || `[Baton Continuity] Mitigate Bus Factor for ${gapTarget.displayName}`,
+        undocumentedTicketKeys: gapTarget.undocumentedTicketKeys,
+        soloDocTitles: gapTarget.soloDocTitles,
+        notes: taskNotes,
+      });
+      setTaskResult(res);
+      setGapTarget(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create Continuity Gap Task.');
+    } finally {
+      setCreatingTask(false);
+    }
+  };
+
+  const assigneeOptions = users.map((u) => ({
+    label: u.displayName,
+    value: u.accountId,
+  }));
+
+  const tableHead = {
+    cells: [
+      { key: 'member', content: 'Team Member & Risk Drivers', isSortable: false },
+      { key: 'risk', content: 'Walk-Away Risk', isSortable: false },
+      { key: 'load', content: 'Tickets & Tribal Gaps', isSortable: false },
+      { key: 'backup', content: 'Top Backup Owner', isSortable: false },
+      { key: 'actions', content: 'Preventive Actions', isSortable: false },
+    ],
+  };
+
+  const tableRows = (report?.members ?? []).map((member) => {
+    const hasGaps = member.undocumentedTicketCount > 0 || member.soloMaintainedDocCount > 0;
+    const effectiveProject = projectKey || defaultProjectKey;
+    return {
+      key: member.accountId,
+      cells: [
+        {
+          key: `${member.accountId}-name`,
+          content: (
+            <Stack space="space.050">
+              <Inline space="space.100" alignBlock="center">
+                <Strong>{member.displayName}</Strong>
+                {member.isUnassigned ? <Lozenge appearance="removed">Unassigned</Lozenge> : null}
+              </Inline>
+              {member.riskDrivers.length > 0 ? (
+                <TagGroup>
+                  {member.riskDrivers.slice(0, 3).map((driver) => (
+                    <Tag key={`${member.accountId}-${driver}`} text={driver} />
+                  ))}
+                </TagGroup>
+              ) : (
+                <Text>Balanced load &amp; documented work</Text>
+              )}
+            </Stack>
+          ),
+        },
+        {
+          key: `${member.accountId}-risk`,
+          content: (
+            <Stack space="space.050">
+              <Inline space="space.100" alignBlock="center">
+                <Lozenge appearance={statusAppearance(member.status)} isBold>
+                  {member.status}
+                </Lozenge>
+                <Strong>{`${member.walkAwayRiskScore}/100`}</Strong>
+              </Inline>
+              <ProgressBar
+                value={member.walkAwayRiskScore / 100}
+                appearance={member.walkAwayRiskScore >= 70 ? 'default' : 'success'}
+              />
+            </Stack>
+          ),
+        },
+        {
+          key: `${member.accountId}-load`,
+          content: (
+            <Stack space="space.050">
+              <Text>{`${member.openTicketCount} open (${member.criticalOrHighCount} Critical/High)`}</Text>
+              <Text>
+                {`${member.undocumentedTicketCount} undoc ticket${member.undocumentedTicketCount === 1 ? '' : 's'} · ${member.soloMaintainedDocCount} solo doc${member.soloMaintainedDocCount === 1 ? '' : 's'}`}
+              </Text>
+            </Stack>
+          ),
+        },
+        {
+          key: `${member.accountId}-backup`,
+          content: member.topBackup ? (
+            <Stack space="space.050">
+              <Strong>{member.topBackup.displayName}</Strong>
+              <Text>{`Match score: ${member.topBackup.score}`}</Text>
+            </Stack>
+          ) : (
+            <Lozenge appearance="default">No strong backup</Lozenge>
+          ),
+        },
+        {
+          key: `${member.accountId}-actions`,
+          content: (
+            <ButtonGroup>
+              {!member.isUnassigned ? (
+                <Button appearance="primary" onClick={() => onPrepHandoff(member.accountId)}>
+                  Prep Handoff
+                </Button>
+              ) : null}
+              <Button
+                appearance="default"
+                isDisabled={!hasGaps || !effectiveProject}
+                onClick={() => openGapTaskModal(member)}
+              >
+                Create Gap Task
+              </Button>
+            </ButtonGroup>
+          ),
+        },
+      ],
+    };
+  });
+
+  return (
+    <Box paddingBlockStart="space.200">
+      <Stack space="space.250">
+        <Inline spread="space-between" alignBlock="center">
+          <Stack space="space.050">
+            <Heading as="h2">Proactive Bus Factor Radar</Heading>
+            <Text>
+              Identifies single points of failure (SPOFs), undocumented critical commitments, and
+              solo-maintained Confluence pages BEFORE anyone goes on leave.
+            </Text>
+          </Stack>
+          <Button appearance="default" isDisabled={loading} onClick={runScan}>
+            {loading ? 'Scanning Team...' : 'Rescan Team Bus Factor'}
+          </Button>
+        </Inline>
+
+        {error ? (
+          <SectionMessage appearance="error" title="Bus Factor Scan Error">
+            <Text>{error}</Text>
+          </SectionMessage>
+        ) : null}
+
+        {taskResult ? (
+          <SectionMessage
+            appearance={taskResult.created ? 'success' : 'information'}
+            title={
+              taskResult.created
+                ? 'Continuity Gap Mitigation Task Created'
+                : 'Existing Mitigation Task Found (Duplicate Prevented)'
+            }
+          >
+            <Stack space="space.100">
+              <Text>{taskResult.message}</Text>
+              {taskResult.issueKey ? (
+                <Link href={`/browse/${taskResult.issueKey}`} openNewTab>
+                  {`Open ${taskResult.issueKey}: ${taskResult.summary}`}
+                </Link>
+              ) : null}
+            </Stack>
+          </SectionMessage>
+        ) : null}
+
+        {loading && !report ? (
+          <Inline space="space.200" alignBlock="center">
+            <Spinner size="medium" />
+            <Text>
+              Scanning project commitments, Confluence solo-owner pages, and backup readiness...
+            </Text>
+          </Inline>
+        ) : report ? (
+          <Stack space="space.250">
+            {report.singleUserConcentration ? (
+              <SectionMessage
+                appearance="warning"
+                title="100% Concentration Alert — Single Point of Failure Detected"
+              >
+                <Text>
+                  Only 1 assignable team member holds active work in this scope. Invite additional
+                  teammates or assign backup doc owners to reduce walk-away risk.
+                </Text>
+              </SectionMessage>
+            ) : null}
+
+            {/* 4-column Resilience KPI Row */}
+            <Inline space="space.200" grow="fill">
+              <Box
+                xcss={
+                  report.teamResilienceScore >= 70
+                    ? kpiSuccessStyle
+                    : report.teamResilienceScore >= 40
+                      ? kpiWarningStyle
+                      : kpiDangerStyle
+                }
+              >
+                <Stack space="space.050">
+                  <Text>Team Resilience Score</Text>
+                  <Heading as="h2">{`${report.teamResilienceScore}/100`}</Heading>
+                </Stack>
+              </Box>
+              <Box xcss={report.criticalSpofCount > 0 ? kpiDangerStyle : kpiNeutralStyle}>
+                <Stack space="space.050">
+                  <Text>Critical SPOFs</Text>
+                  <Heading as="h2">{String(report.criticalSpofCount)}</Heading>
+                </Stack>
+              </Box>
+              <Box xcss={report.totalUndocumentedTickets > 0 ? kpiWarningStyle : kpiNeutralStyle}>
+                <Stack space="space.050">
+                  <Text>Undocumented Active Tickets</Text>
+                  <Heading as="h2">{String(report.totalUndocumentedTickets)}</Heading>
+                </Stack>
+              </Box>
+              <Box xcss={report.totalSoloDocs > 0 ? kpiWarningStyle : kpiNeutralStyle}>
+                <Stack space="space.050">
+                  <Text>Solo-Maintained Docs</Text>
+                  <Heading as="h2">{String(report.totalSoloDocs)}</Heading>
+                </Stack>
+              </Box>
+            </Inline>
+
+            {/* Resilience Progress Bar */}
+            <Box xcss={cardStyle}>
+              <Stack space="space.100">
+                <Inline spread="space-between" alignBlock="center">
+                  <Strong>Overall Team Continuity Health</Strong>
+                  <Text>
+                    {`Scanned ${report.scannedMemberCount} member${report.scannedMemberCount === 1 ? '' : 's'} · Scope: ${report.projectKey ?? 'All Projects'}`}
+                  </Text>
+                </Inline>
+                <ProgressBar
+                  value={report.teamResilienceScore / 100}
+                  appearance={report.teamResilienceScore >= 70 ? 'success' : 'default'}
+                />
+              </Stack>
+            </Box>
+
+            {report.members.length === 0 ? (
+              <SectionMessage appearance="information" title="No open commitments detected">
+                <Text>
+                  No open Jira commitments were found in this scope. Click{' '}
+                  <Strong>Seed Sample Scenario</Strong> above to populate realistic team workload.
+                </Text>
+              </SectionMessage>
+            ) : (
+              <DynamicTable
+                head={tableHead}
+                rows={tableRows}
+                rowsPerPage={12}
+                emptyView={<Text>No team members found in this scope.</Text>}
+              />
+            )}
+          </Stack>
+        ) : null}
+
+        {/* Preview-then-Create Continuity Gap Task Modal */}
+        <ModalTransition>
+          {gapTarget ? (
+            <Modal onClose={() => setGapTarget(null)}>
+              <ModalHeader>
+                <ModalTitle>Preview Continuity Gap Mitigation Task</ModalTitle>
+              </ModalHeader>
+              <ModalBody>
+                <Stack space="space.200">
+                  <SectionMessage
+                    appearance="information"
+                    title={`Proactive Bus Factor Mitigation for ${gapTarget.displayName}`}
+                  >
+                    <Text>
+                      Creates one consolidated Jira Task labeled{' '}
+                      <Strong>baton-continuity-gap</Strong> (with automatic duplicate prevention).
+                    </Text>
+                  </SectionMessage>
+
+                  <Stack space="space.050">
+                    <Label labelFor="gap-task-summary">Jira Task Summary</Label>
+                    <Textfield
+                      id="gap-task-summary"
+                      value={taskSummary}
+                      onChange={(e) => setTaskSummary(e.target.value)}
+                    />
+                  </Stack>
+
+                  <Stack space="space.050">
+                    <Label labelFor="gap-task-assignee">Assign Mitigation Task To</Label>
+                    <Select
+                      inputId="gap-task-assignee"
+                      options={assigneeOptions}
+                      value={assigneeOptions.find((o) => o.value === taskAssigneeId)}
+                      onChange={(opt) => {
+                        if (opt && typeof opt.value === 'string') setTaskAssigneeId(opt.value);
+                      }}
+                    />
+                  </Stack>
+
+                  {gapTarget.undocumentedTicketKeys.length > 0 ? (
+                    <Stack space="space.050">
+                      <Strong>
+                        {`Undocumented Tickets Included (${gapTarget.undocumentedTicketKeys.length}):`}
+                      </Strong>
+                      <TagGroup>
+                        {gapTarget.undocumentedTicketKeys.map((k) => (
+                          <Tag key={k} text={k} />
+                        ))}
+                      </TagGroup>
+                    </Stack>
+                  ) : null}
+
+                  {gapTarget.soloDocTitles.length > 0 ? (
+                    <Stack space="space.050">
+                      <Strong>
+                        {`Solo-Maintained Confluence Docs Included (${gapTarget.soloDocTitles.length}):`}
+                      </Strong>
+                      {gapTarget.soloDocTitles.map((title) => (
+                        <Text key={title}>{`• ${title}`}</Text>
+                      ))}
+                    </Stack>
+                  ) : null}
+
+                  <Stack space="space.050">
+                    <Label labelFor="gap-task-notes">Optional Manager Notes</Label>
+                    <TextArea
+                      id="gap-task-notes"
+                      placeholder="e.g., Please pair on the payment runbook before Friday's sprint review."
+                      value={taskNotes}
+                      onChange={(e) => setTaskNotes(e.target.value)}
+                    />
+                  </Stack>
+                </Stack>
+              </ModalBody>
+              <ModalFooter>
+                <Button appearance="subtle" onClick={() => setGapTarget(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  appearance="primary"
+                  isDisabled={creatingTask}
+                  onClick={handleCreateGapTask}
+                >
+                  {creatingTask ? 'Creating Task...' : 'Create Jira Task'}
+                </Button>
+              </ModalFooter>
+            </Modal>
+          ) : null}
+        </ModalTransition>
+      </Stack>
+    </Box>
+  );
+};

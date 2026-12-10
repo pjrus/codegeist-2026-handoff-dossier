@@ -1,6 +1,8 @@
 import Resolver from '@forge/resolver';
 import {
+  analyzeTeamBusFactor,
   analyzeUserHandoff,
+  createContinuityGapMitigationTask,
   executeBatchHandoff,
   getStudioBootstrapData,
   getTicketContinuityBrief,
@@ -8,7 +10,7 @@ import {
   listHandoffHistory,
   reclaimHandoffTickets,
 } from './engine/handoffService';
-import { ExecuteHandoffInput } from './engine/types';
+import { CreateContinuityGapTaskInput, ExecuteHandoffInput } from './engine/types';
 import { seedSampleHandoffScenario } from './seeder/sampleScenario';
 
 const resolver = new Resolver();
@@ -48,6 +50,16 @@ resolver.define('reclaimTickets', async (req) => {
   return reclaimHandoffTickets(payload);
 });
 
+resolver.define('getTeamBusFactor', async (req) => {
+  const payload = (req.payload ?? {}) as { projectKey?: string };
+  return analyzeTeamBusFactor(payload.projectKey);
+});
+
+resolver.define('createContinuityGapTask', async (req) => {
+  const payload = req.payload as CreateContinuityGapTaskInput;
+  return createContinuityGapMitigationTask(payload);
+});
+
 resolver.define('seedSampleScenario', async (req) => {
   const payload = (req.payload ?? {}) as { projectKey: string; spaceId?: string };
   return seedSampleHandoffScenario({
@@ -62,6 +74,7 @@ export {
   analyzeUserHandoffAction,
   executeTicketHandoffAction,
   getHandoffHistoryAction,
+  getTeamBusFactorAction,
   getTicketContinuityBriefAction,
   getWelcomeBackBriefAction,
   publishHandoffDossierAction,

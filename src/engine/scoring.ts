@@ -1,5 +1,6 @@
 import {
   AnalyzedTicket,
+  BusFactorStatus,
   ConfluencePageSnapshot,
   JiraIssueSnapshot,
   JiraUser,
@@ -260,4 +261,80 @@ export function buildContinuityBriefText(
   }
 
   return lines.join('\n');
+}
+
+/**
+ * Deterministic Walk-Away Risk Score (0-100) for Proactive Bus Factor Radar.
+ */
+export function computeWalkAwayRiskScore(params: {
+  openTicketCount: number;
+  criticalOrHighCount: number;
+  blockedOrBlockingCount: number;
+  undocumentedTicketCount: number;
+  soloMaintainedDocCount: number;
+  hasStrongBackup: boolean;
+  shareOfProjectTickets: number;
+  totalProjectTickets: number;
+}): {
+  walkAwayRiskScore: number;
+  status: BusFactorStatus;
+  riskDrivers: string[];
+} {
+  let score = 0;
+  const riskDrivers: string[] = [];
+
+  if (params.criticalOrHighCount > 0) {
+    const pts = Math.min(36, params.criticalOrHighCount * 12);
+    score += pts;
+    riskDrivers.push(`${params.criticalOrHighCount} Critical/High ticket${params.criticalOrHighCount === 1 ? '' : 's'}`);
+  }
+
+  if (params.blockedOrBlockingCount > 0) {
+    const pts = Math.min(18, params.blockedOrBlockingCount * 9);
+    score += pts;
+    riskDrivers.push(`${params.blockedOrBlockingCount} blocker dependency`);
+  }
+
+  if (params.undocumentedTicketCount > 0) {
+    const pts = Math.min(24, params.undocumentedTicketCount * 8);
+    score += pts;
+    riskDrivers.push(`${params.undocumentedTicketCount} undocumented active ticket${params.undocumentedTicketCount === 1 ? '' : 's'}`);
+  }
+
+  if (params.soloMaintainedDocCount > 0) {
+    const pts = Math.min(16, params.soloMaintainedDocCount * 8);
+    score += pts;
+    riskDrivers.push(`${params.soloMaintainedDocCount} solo-maintained Confluence doc${params.soloMaintainedDocCount === 1 ? '' : 's'}`);
+  }
+
+  const hasAnyRiskLoad = params.openTicketCount > 0 || params.soloMaintainedDocCount > 0;
+  if (hasAnyRiskLoad && !params.hasStrongBackup) {
+    score += 10;
+    riskDrivers.push('No strong backup owner detected');
+  }
+
+  if (params.totalProjectTickets >= 3 && params.shareOfProjectTickets >= 0.6) {
+    score += 8;
+    riskDrivers.push(`Owns ${Math.round(params.shareOfProjectTickets * 100)}% of project workload`);
+  }
+
+  const clamped = Math.min(100, Math.max(0, score));
+  let status: BusFactorStatus = 'Resilient';
+  if (clamped >= 70) status = 'Critical SPOF';
+  else if (clamped >= 40) status = 'Elevated';
+
+  return { walkAwayRiskScore: clamped, status, riskDrivers };
+}
+
+/**
+ * Computes an aggregate 0-100 Team Resilience Score (higher = healthier continuity).
+ */
+export function computeTeamResilienceScore(memberScores: number[]): number {
+  if (memberScores.length === 0) return 100;
+  const sortedDesc = [...memberScores].sort((a, b) => b - a);
+  const topSlice = sortedDesc.slice(0, Math.min(3, sortedDesc.length));
+  const topAvg = topSlice.reduce((sum, v) => sum + v, 0) / topSlice.length;
+  const allAvg = sortedDesc.reduce((sum, v) => sum + v, 0) / sortedDesc.length;
+  const weightedRisk = topAvg * 0.7 + allAvg * 0.3;
+  return Math.max(0, Math.min(100, Math.round(100 - weightedRisk)));
 }

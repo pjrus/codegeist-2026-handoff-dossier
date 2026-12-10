@@ -201,3 +201,58 @@ export interface SeedScenarioResult {
   createdConfluencePages: Array<{ id: string; title: string; url: string }>;
   message: string;
 }
+
+export type BusFactorStatus = 'Critical SPOF' | 'Elevated' | 'Resilient';
+
+export interface BusFactorMemberRow {
+  accountId: string;
+  displayName: string;
+  isUnassigned?: boolean;
+  walkAwayRiskScore: number;
+  status: BusFactorStatus;
+  openTicketCount: number;
+  criticalOrHighCount: number;
+  blockedOrBlockingCount: number;
+  undocumentedTicketCount: number;
+  soloMaintainedDocCount: number;
+  undocumentedTicketKeys: string[];
+  soloDocTitles: string[];
+  topBackup?: {
+    accountId: string;
+    displayName: string;
+    score: number;
+  };
+  riskDrivers: string[];
+}
+
+export interface TeamBusFactorReport {
+  generatedAt: string;
+  projectKey?: string;
+  teamResilienceScore: number;
+  scannedMemberCount: number;
+  criticalSpofCount: number;
+  totalUndocumentedTickets: number;
+  totalSoloDocs: number;
+  unassignedHighRiskCount: number;
+  singleUserConcentration: boolean;
+  members: BusFactorMemberRow[];
+}
+
+export interface CreateContinuityGapTaskInput {
+  projectKey: string;
+  targetAccountId: string;
+  targetDisplayName: string;
+  assigneeAccountId: string;
+  summary: string;
+  undocumentedTicketKeys: string[];
+  soloDocTitles: string[];
+  notes?: string;
+}
+
+export interface CreateContinuityGapTaskResult {
+  created: boolean;
+  duplicateFound: boolean;
+  issueKey?: string;
+  summary: string;
+  message: string;
+}

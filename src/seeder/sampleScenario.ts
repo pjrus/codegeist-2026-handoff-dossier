@@ -1,5 +1,5 @@
 import api, { route } from '@forge/api';
-import { getCurrentUser, postJiraComment } from '../engine/jiraClient';
+import { getCurrentUser, listAssignableUsers, postJiraComment } from '../engine/jiraClient';
 import { SeedScenarioResult } from '../engine/types';
 
 function addDaysIso(days: number): string {
@@ -28,7 +28,11 @@ export async function seedSampleHandoffScenario(params: {
   spaceId?: string;
 }): Promise<SeedScenarioResult> {
   const { projectKey, spaceId } = params;
-  const currentUser = await getCurrentUser();
+  const [currentUser, assignableUsers] = await Promise.all([
+    getCurrentUser(),
+    listAssignableUsers(projectKey),
+  ]);
+  const otherTeammates = assignableUsers.filter((u) => u.accountId !== currentUser.accountId);
 
   const sampleSpecs: SampleIssueSpec[] = [
     {
@@ -111,7 +115,15 @@ export async function seedSampleHandoffScenario(params: {
 
   const createdIssueKeys: string[] = [];
 
-  for (const spec of sampleSpecs) {
+  for (let specIdx = 0; specIdx < sampleSpecs.length; specIdx++) {
+    const spec = sampleSpecs[specIdx];
+    // Keep the first 5 commitments on currentUser (so their handoff is rich);
+    // when 2+ teammates exist, distribute the remaining 3 across teammates for multi-user Bus Factor Radar!
+    const assigneeAccountId =
+      specIdx >= 5 && otherTeammates.length > 0
+        ? otherTeammates[(specIdx - 5) % otherTeammates.length].accountId
+        : currentUser.accountId;
+
     const res = await api.asUser().requestJira(route`/rest/api/3/issue`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -122,7 +134,7 @@ export async function seedSampleHandoffScenario(params: {
           summary: spec.summary,
           priority: { name: spec.priority },
           duedate: spec.dueDate,
-          assignee: { accountId: currentUser.accountId },
+          assignee: { accountId: assigneeAccountId },
           description: {
             type: 'doc',
             version: 1,
