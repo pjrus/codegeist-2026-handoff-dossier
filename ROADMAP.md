@@ -57,13 +57,13 @@ Focus: Maximize manager confidence, close the outgoing ↔ incoming teammate loo
 
 Focus: Complete the **consume + ingest** requirement for the **Best Apps with Teamwork Graph Integration** bonus track.
 
-- [ ] **Verify Supported Forge TWG Ingestion Path**
+- [x] **Verify Supported Forge TWG Ingestion Path**
   - Query the official Atlassian Forge MCP Server (`https://mcp.atlassian.com/v1/forge/mcp`) to confirm current `graph:connector` / Teamwork Graph object ingestion syntax, scopes, and tenant requirements.
-- [ ] **Ingest Executed Handoff Plans into Teamwork Graph (`twgClient.ts`)**
+- [x] **Ingest Executed Handoff Plans into Teamwork Graph (`twgClient.ts`)**
   - Push each executed Handoff Plan (outgoing owner, backup owners, reassigned ticket keys, risk summary, Confluence Dossier link) as a searchable Teamwork Graph entity.
   - Keep graceful degradation if TWG write/ingestion is unavailable on a given test tenant, and surface accurate ingestion status (`twgIngested`) in Handoff History and Rovo responses.
 - [ ] **Verify End-to-End TWG Visibility**
-  - Confirm ingested Handoff Plans appear in Rovo Search / Teamwork Graph queries alongside the existing TWG read signals.
+  - Confirm ingested Handoff Plans appear in Rovo Search / Teamwork Graph queries alongside the existing TWG read signals (after deploying, upgrading scopes, and clicking **Connect** in Atlassian Admin).
 
 **Exit Gate:** Baton both consumes cross-product Teamwork Graph relationships and ingests executed Handoff Plans back into Teamwork Graph, with clean fallback handling.
 

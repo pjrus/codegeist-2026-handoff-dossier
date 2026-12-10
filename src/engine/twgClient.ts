@@ -1,5 +1,11 @@
 import api from '@forge/api';
-import { TwgCollaborationEdge } from './types';
+import { kvs } from '@forge/kvs';
+import { graph, types as twgTypes } from '@forge/teamwork-graph';
+import { listHandoffHistory, saveHandoffPlan } from './historyStore';
+import { ExecutedHandoffPlan, TwgCollaborationEdge } from './types';
+
+const TWG_CONNECTIONS_KEY = 'baton:twg:connections:v1';
+const TWG_INGEST_BATCH_SIZE = 100;
 
 interface TeamworkGraphCapableUser {
   requestTeamworkGraph?: (
@@ -161,4 +167,321 @@ export async function fetchTeamworkGraphContext(
     console.warn('Baton: Teamwork Graph read unavailable, falling back to Jira/Confluence signals', err);
     return { edges: [], connectedWorkItemCount: 0, connected: false };
   }
+}
+
+export interface TwgIngestionResult {
+  ingested: boolean;
+  acceptedCount: number;
+  rejectedCount: number;
+  connectionCount: number;
+  entityIds: string[];
+  reason?: 'no_active_connection' | 'empty_input' | 'partial_failure' | 'error';
+  errors: string[];
+}
+
+export interface TwgConnectionChangeRequest {
+  action?: 'CREATED' | 'UPDATED' | 'DELETED' | string;
+  connectionId?: string;
+  configProperties?: Record<string, unknown>;
+}
+
+export async function listTwgConnectionIds(): Promise<string[]> {
+  try {
+    const stored = (await kvs.get(TWG_CONNECTIONS_KEY)) as string[] | undefined;
+    if (!Array.isArray(stored)) return [];
+    return stored.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+  } catch (err) {
+    console.warn('Baton: unable to read TWG connector connections from KVS', err);
+    return [];
+  }
+}
+
+export async function registerTwgConnection(connectionId: string): Promise<string[]> {
+  const trimmed = connectionId.trim();
+  if (!trimmed) return listTwgConnectionIds();
+  const existing = await listTwgConnectionIds();
+  const next = existing.includes(trimmed) ? existing : [...existing, trimmed];
+  await kvs.set(TWG_CONNECTIONS_KEY, next);
+  return next;
+}
+
+export async function unregisterTwgConnection(connectionId: string): Promise<string[]> {
+  const trimmed = connectionId.trim();
+  const existing = await listTwgConnectionIds();
+  const next = existing.filter((id) => id !== trimmed);
+  await kvs.set(TWG_CONNECTIONS_KEY, next);
+  return next;
+}
+
+function resolvePlanStatusLabel(plan: ExecutedHandoffPlan): 'rolled-back' | 'reclaimed' | 'active' {
+  if (plan.rolledBackAt) return 'rolled-back';
+  if (plan.reclaimedAt) return 'reclaimed';
+  return 'active';
+}
+
+function buildSearchablePlanContent(plan: ExecutedHandoffPlan): string {
+  const status = resolvePlanStatusLabel(plan);
+  const ackCount = Object.keys(plan.acknowledgments ?? {}).length;
+  const lines: string[] = [
+    `Baton Handoff Plan (${plan.id})`,
+    `Status: ${status}`,
+    `Outgoing Owner: ${plan.outgoingDisplayName}`,
+    `Project: ${plan.projectKey ?? 'All Projects'}`,
+    `Executed At: ${plan.executedAt}`,
+    `Reassigned Tickets: ${plan.reassignedCount}/${plan.totalTickets} (Critical/High Risk: ${plan.criticalOrHighRiskCount}, Tribal Knowledge Gaps: ${plan.tribalKnowledgeGapCount}, Acknowledged: ${ackCount}/${plan.reassignedCount})`,
+  ];
+
+  if (plan.leaveStartDate || plan.returnDate) {
+    lines.push(
+      `Leave Window: ${plan.leaveStartDate ?? 'TBD'} to ${plan.returnDate ?? 'TBD'}`
+    );
+  }
+  if (plan.confluenceDossierUrl) {
+    lines.push(
+      `Confluence Handoff Dossier: ${plan.confluenceDossierTitle ?? 'Handoff Dossier'} (${plan.confluenceDossierUrl})`
+    );
+  }
+  if (plan.notes) {
+    lines.push(`Manager Notes: ${plan.notes}`);
+  }
+  if (plan.rolledBackAt) {
+    lines.push(
+      `Rolled Back: ${plan.rolledBackAt}${plan.rolledBackByDisplayName ? ` by ${plan.rolledBackByDisplayName}` : ''}`
+    );
+  }
+  if (plan.reclaimedAt) {
+    lines.push(`Reclaimed At: ${plan.reclaimedAt}`);
+  }
+
+  if (plan.tickets.length > 0) {
+    lines.push('Tickets:');
+    for (const t of plan.tickets) {
+      const ack = plan.acknowledgments?.[t.issueKey];
+      const ackNote = ack ? ` [Acknowledged by ${ack.acknowledgedByDisplayName}]` : '';
+      lines.push(
+        `- ${t.issueKey}: ${t.summary} -> ${t.newAssigneeDisplayName} (Risk ${t.riskScore}/100 ${t.riskLevel})${ackNote}`
+      );
+    }
+  }
+
+  return lines.join('\n');
+}
+
+/**
+ * Deterministically maps an ExecutedHandoffPlan to a Teamwork Graph `atlassian:document`
+ * object so it can be indexed and surfaced in Rovo Search and Rovo Chat.
+ */
+export function buildHandoffPlanGraphObject(
+  plan: ExecutedHandoffPlan,
+  siteBaseUrl?: string
+): twgTypes.DocumentObject {
+  const status = resolvePlanStatusLabel(plan);
+  const statusTag =
+    status === 'rolled-back' ? ' [Rolled Back]' : status === 'reclaimed' ? ' [Reclaimed]' : '';
+  const projectTag = plan.projectKey ? ` (${plan.projectKey})` : '';
+  const lastUpdatedAt = plan.rolledBackAt ?? plan.reclaimedAt ?? plan.executedAt;
+  const parsedUpdateMs = new Date(lastUpdatedAt).getTime();
+  const ackCount = Object.keys(plan.acknowledgments ?? {}).length;
+  // Incorporate acknowledgment count so acknowledgment updates advance updateSequenceNumber monotonically.
+  const updateSequenceNumber = (Number.isNaN(parsedUpdateMs) ? Date.now() : parsedUpdateMs) + ackCount;
+
+  const fallbackUrl = siteBaseUrl
+    ? `${siteBaseUrl.replace(/\/$/, '')}/jira`
+    : 'https://www.atlassian.com/software/jira';
+  const url =
+    plan.confluenceDossierUrl && /^https?:\/\//i.test(plan.confluenceDossierUrl)
+      ? plan.confluenceDossierUrl
+      : fallbackUrl;
+
+  const labels = ['baton-handoff', status];
+  if (plan.projectKey) {
+    labels.push(plan.projectKey);
+  }
+
+  const descriptionParts = [
+    `${plan.reassignedCount}/${plan.totalTickets} tickets reassigned`,
+    `${plan.criticalOrHighRiskCount} Critical/High risk`,
+  ];
+  if (plan.leaveStartDate || plan.returnDate) {
+    descriptionParts.push(`Leave: ${plan.leaveStartDate ?? 'TBD'} → ${plan.returnDate ?? 'TBD'}`);
+  }
+  if (plan.reassignedCount > 0) {
+    descriptionParts.push(`${ackCount}/${plan.reassignedCount} acknowledged`);
+  }
+
+  return {
+    schemaVersion: '1.0',
+    id: plan.id,
+    updateSequenceNumber,
+    displayName: `Baton Handoff Plan: ${plan.outgoingDisplayName}${projectTag}${statusTag}`,
+    description: descriptionParts.join(' • '),
+    url,
+    createdAt: plan.executedAt,
+    lastUpdatedAt,
+    permissions: [
+      {
+        accessControls: [
+          {
+            principals: [{ type: 'EVERYONE' }],
+          },
+        ],
+      },
+    ],
+    'atlassian:document': {
+      type: {
+        category: 'DOCUMENT',
+        mimeType: 'text/plain',
+      },
+      content: {
+        mimeType: 'text/plain',
+        text: buildSearchablePlanContent(plan),
+      },
+      labels,
+    },
+  };
+}
+
+/**
+ * Ingests one or more ExecutedHandoffPlans into Atlassian Teamwork Graph via `@forge/teamwork-graph`.
+ * Always inspects both `response.success` and `response.results?.rejected`, and degrades gracefully
+ * when no `graph:connector` connection has been enabled yet on the tenant.
+ */
+export async function ingestHandoffPlansToTeamworkGraph(
+  plans: ExecutedHandoffPlan[],
+  options?: { connectionIds?: string[]; siteBaseUrl?: string }
+): Promise<TwgIngestionResult> {
+  if (plans.length === 0) {
+    return {
+      ingested: false,
+      acceptedCount: 0,
+      rejectedCount: 0,
+      connectionCount: 0,
+      entityIds: [],
+      reason: 'empty_input',
+      errors: [],
+    };
+  }
+
+  const connectionIds = options?.connectionIds ?? (await listTwgConnectionIds());
+  if (connectionIds.length === 0) {
+    return {
+      ingested: false,
+      acceptedCount: 0,
+      rejectedCount: 0,
+      connectionCount: 0,
+      entityIds: [],
+      reason: 'no_active_connection',
+      errors: [],
+    };
+  }
+
+  const objects = plans.map((plan) => buildHandoffPlanGraphObject(plan, options?.siteBaseUrl));
+  let acceptedCount = 0;
+  let rejectedCount = 0;
+  const errors: string[] = [];
+  const entityIds: string[] = [];
+
+  for (const connectionId of connectionIds) {
+    for (let i = 0; i < objects.length; i += TWG_INGEST_BATCH_SIZE) {
+      const batch = objects.slice(i, i + TWG_INGEST_BATCH_SIZE);
+      try {
+        const result = await graph.setObjects({
+          connectionId,
+          objects: batch,
+        });
+
+        const accepted = result.results?.accepted ?? [];
+        const rejected = result.results?.rejected ?? [];
+        acceptedCount += accepted.length;
+        rejectedCount += rejected.length;
+
+        if (!result.success || rejected.length > 0) {
+          const detail = result.error
+            ? String(result.error)
+            : `${rejected.length} object(s) rejected`;
+          console.error('Baton: Teamwork Graph setObjects reported failure/rejections', {
+            connectionId,
+            acceptedCount: accepted.length,
+            rejectedCount: rejected.length,
+            rejected,
+            error: result.error,
+          });
+          errors.push(`connection ${connectionId}: ${detail}`);
+        } else {
+          for (const obj of batch) {
+            entityIds.push(`twg:${connectionId}:${obj.id}`);
+          }
+        }
+      } catch (err) {
+        rejectedCount += batch.length;
+        const message = err instanceof Error ? err.message : String(err);
+        console.warn('Baton: Teamwork Graph setObjects threw an error', {
+          connectionId,
+          error: message,
+        });
+        errors.push(`connection ${connectionId}: ${message}`);
+      }
+    }
+  }
+
+  const ingested = acceptedCount > 0 && rejectedCount === 0 && errors.length === 0;
+  return {
+    ingested,
+    acceptedCount,
+    rejectedCount,
+    connectionCount: connectionIds.length,
+    entityIds,
+    reason: ingested ? undefined : acceptedCount > 0 ? 'partial_failure' : 'error',
+    errors,
+  };
+}
+
+/**
+ * Forge `graph:connector` `onConnectionChange` handler.
+ * Note: Forge passes the request object directly as the first argument (not wrapped in event.payload).
+ */
+export async function onTwgConnectionChangeHandler(
+  request: TwgConnectionChangeRequest
+): Promise<{ success: boolean; message?: string }> {
+  const action = request?.action;
+  const connectionId = request?.connectionId;
+
+  if (!connectionId) {
+    console.warn('Baton: onTwgConnectionChangeHandler invoked without connectionId');
+    return { success: false, message: 'Missing connectionId in connection change request.' };
+  }
+
+  if (action === 'DELETED') {
+    await unregisterTwgConnection(connectionId);
+    console.log(`Baton: TWG connector disconnected (${connectionId})`);
+    return { success: true };
+  }
+
+  await registerTwgConnection(connectionId);
+
+  // Backfill any previously executed Handoff Plans stored in KVS
+  const existingPlans = await listHandoffHistory(50);
+  if (existingPlans.length > 0) {
+    const ingestion = await ingestHandoffPlansToTeamworkGraph(existingPlans, {
+      connectionIds: [connectionId],
+    });
+    if (ingestion.ingested) {
+      await Promise.all(
+        existingPlans.map((plan) =>
+          saveHandoffPlan({
+            ...plan,
+            twgIngested: true,
+            twgEntityId: `twg:${connectionId}:${plan.id}`,
+          }).catch(() => undefined)
+        )
+      );
+    }
+    console.log(
+      `Baton: TWG connector ${action ?? 'CREATED'} backfill complete (${ingestion.acceptedCount} accepted, ${ingestion.rejectedCount} rejected)`
+    );
+  } else {
+    console.log(`Baton: TWG connector ${action ?? 'CREATED'} registered (${connectionId}); no historical plans to backfill.`);
+  }
+
+  return { success: true };
 }

@@ -37,6 +37,7 @@ const mockConfluence = vi.hoisted(() => ({
 
 const mockTwg = vi.hoisted(() => ({
   fetchTeamworkGraphContext: vi.fn(),
+  ingestHandoffPlansToTeamworkGraph: vi.fn(),
 }));
 
 const mockHistory = vi.hoisted(() => ({
@@ -193,6 +194,14 @@ describe('Handoff service orchestration', () => {
       ],
       connectedWorkItemCount: 2,
       connected: true,
+    });
+    mockTwg.ingestHandoffPlansToTeamworkGraph.mockResolvedValue({
+      ingested: true,
+      acceptedCount: 1,
+      rejectedCount: 0,
+      connectionCount: 1,
+      entityIds: ['twg:conn-1:plan-1'],
+      errors: [],
     });
     mockJira.reassignJiraIssue
       .mockResolvedValueOnce(undefined)

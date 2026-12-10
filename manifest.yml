@@ -108,6 +108,22 @@ modules:
         - get-welcome-back-brief
         - get-team-bus-factor
 
+  graph:connector:
+    - key: baton-handoff-connector
+      name: Baton Handoff Plans
+      capabilities:
+        replicatesPermissions: false
+        syncFidelity: mirror
+        supportsIncrementalSync: true
+      icons:
+        light: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+        dark: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      objectTypes:
+        - atlassian:document
+      datasource:
+        onConnectionChange:
+          function: twg-connection-change
+
   action:
     - key: analyze-user-handoff
       name: Analyze User Handoff Context
@@ -263,6 +279,8 @@ modules:
       handler: index.executeTicketHandoffAction
     - key: rovo-publish-dossier
       handler: index.publishHandoffDossierAction
+    - key: twg-connection-change
+      handler: index.onTwgConnectionChangeHandler
 
 resources:
   - key: main
@@ -300,3 +318,6 @@ permissions:
     - read:graph:issue:jira
     - read:graph:project:jira
     - read:graph:page:confluence
+    - read:object:jira
+    - write:object:jira
+    - delete:object:jira

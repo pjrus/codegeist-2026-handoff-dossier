@@ -39,7 +39,7 @@ import {
   rankTeamMemberBackup,
 } from './scoring';
 import { mapWithConcurrency } from './queryUtils';
-import { fetchTeamworkGraphContext } from './twgClient';
+import { fetchTeamworkGraphContext, ingestHandoffPlansToTeamworkGraph } from './twgClient';
 import {
   AcknowledgeHandoffResult,
   ActiveTicketHandoff,
@@ -532,13 +532,23 @@ export async function executeBatchHandoff(
     tribalKnowledgeGapCount: selectedTribalGaps,
     confluenceDossierUrl: dossier?.url,
     confluenceDossierTitle: dossier?.title,
-    twgIngested: preview.twgSignalCount > 0,
-    twgEntityId: preview.twgSignalCount > 0 ? `twg-signals:${preview.twgSignalCount}` : undefined,
+    twgIngested: false,
+    twgEntityId: undefined,
     leaveStartDate,
     returnDate,
     notes: input.handoffNotes,
     tickets: executedTickets,
   };
+
+  try {
+    const ingestion = await ingestHandoffPlansToTeamworkGraph([plan]);
+    if (ingestion.ingested) {
+      plan.twgIngested = true;
+      plan.twgEntityId = ingestion.entityIds[0];
+    }
+  } catch (err) {
+    console.warn('Baton: Teamwork Graph plan ingestion skipped', err);
+  }
 
   await saveHandoffPlan(plan);
   return plan;
@@ -586,10 +596,13 @@ export async function acknowledgeTicketHandoff(params: {
     [issueKey]: acknowledgment,
   };
 
-  await saveHandoffPlan({
+  const updatedPlan: ExecutedHandoffPlan = {
     ...plan,
     acknowledgments,
-  });
+  };
+
+  await saveHandoffPlan(updatedPlan);
+  await ingestHandoffPlansToTeamworkGraph([updatedPlan]).catch(() => undefined);
 
   const reassignedTickets = plan.tickets.filter((t) => t.reassigned);
   const trackedTickets = reassignedTickets.length > 0 ? reassignedTickets : plan.tickets;
@@ -647,12 +660,14 @@ export async function rollbackHandoffPlan(planId: string): Promise<RollbackResul
   const partial = failedKeys.length > 0;
 
   if (!partial) {
-    await saveHandoffPlan({
+    const updatedPlan: ExecutedHandoffPlan = {
       ...plan,
       rolledBackAt,
       rolledBackByAccountId: currentUser.accountId,
       rolledBackByDisplayName: currentUser.displayName,
-    });
+    };
+    await saveHandoffPlan(updatedPlan);
+    await ingestHandoffPlansToTeamworkGraph([updatedPlan]).catch(() => undefined);
   }
 
   return {
@@ -759,7 +774,9 @@ export async function reclaimHandoffTickets(params: {
 
   const reclaimedAt = new Date().toISOString();
   if (reclaimedKeys.length > 0 && failedKeys.length === 0) {
-    await saveHandoffPlan({ ...plan, reclaimedAt });
+    const updatedPlan: ExecutedHandoffPlan = { ...plan, reclaimedAt };
+    await saveHandoffPlan(updatedPlan);
+    await ingestHandoffPlansToTeamworkGraph([updatedPlan]).catch(() => undefined);
   }
 
   return {

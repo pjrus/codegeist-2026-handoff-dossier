@@ -169,3 +169,5 @@ export {
   getWelcomeBackBriefAction,
   publishHandoffDossierAction,
 } from './rovo/actions';
+
+export { onTwgConnectionChangeHandler } from './engine/twgClient';
