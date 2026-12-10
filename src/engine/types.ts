@@ -289,3 +289,24 @@ export interface BulkDraftRunbooksResult {
   failed: Array<{ issueKey: string; error: string }>;
   message: string;
 }
+
+export interface ConfluencePageContributor {
+  accountId: string;
+  displayName: string;
+  isCreator: boolean;
+}
+
+export interface ConfluencePageContinuity {
+  pageId: string;
+  title: string;
+  spaceKey?: string;
+  url: string;
+  lastUpdated: string;
+  daysSinceUpdated: number;
+  isStale: boolean;
+  busFactor: number;
+  isSoloMaintained: boolean;
+  contributors: ConfluencePageContributor[];
+  projects: JiraProjectSummary[];
+  users: JiraUser[];
+}

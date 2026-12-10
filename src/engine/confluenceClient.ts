@@ -1,6 +1,7 @@
 import api, { route } from '@forge/api';
 import { assertSafeKey, buildConfluenceUrl, escapeQueryLiteral } from './queryUtils';
 import {
+  ConfluencePageContributor,
   ConfluencePageSnapshot,
   ConfluenceSpaceSummary,
   ExecutedTicketResult,
@@ -297,5 +298,77 @@ export async function createConfluenceRunbookStub(params: {
     id: String(created.id ?? ''),
     title: String(created.title ?? title),
     url: buildConfluenceUrl(created._links?.base, created._links?.webui),
+  };
+}
+
+/**
+ * Fetches contributor & freshness metadata for a single Confluence page by ID
+ * using CQL (`search:confluence`, requiring zero additional manifest scopes).
+ */
+export async function fetchConfluencePageDetailsById(pageId: string): Promise<{
+  pageId: string;
+  title: string;
+  spaceKey?: string;
+  url: string;
+  lastUpdated: string;
+  contributors: ConfluencePageContributor[];
+} | null> {
+  const safeId = assertSafeKey(pageId, 'Confluence page ID');
+  const cql = `id = ${safeId}`;
+  const res = await api
+    .asUser()
+    .requestConfluence(
+      route`/wiki/rest/api/content/search?cql=${cql}&limit=1&expand=history,history.contributors.publishers.users,version,space`
+    );
+
+  if (!res.ok) return null;
+
+  const data = (await res.json()) as {
+    _links?: { base?: string };
+    results?: Array<Record<string, unknown>>;
+  };
+  const page = data.results?.[0];
+  if (!page) return null;
+
+  const base = data._links?.base ?? '';
+  const history = (page.history ?? {}) as Record<string, unknown>;
+  const createdBy = (history.createdBy ?? {}) as Record<string, unknown>;
+  const contributorsObj = (history.contributors ?? {}) as Record<string, unknown>;
+  const publishers = (contributorsObj.publishers ?? {}) as Record<string, unknown>;
+  const pubUsers = (publishers.users ?? []) as Array<Record<string, unknown>>;
+  const version = (page.version ?? {}) as Record<string, unknown>;
+  const space = (page.space ?? {}) as Record<string, unknown>;
+  const links = (page._links ?? {}) as Record<string, unknown>;
+
+  const creatorId = typeof createdBy.accountId === 'string' ? createdBy.accountId : '';
+  const contributorMap = new Map<string, ConfluencePageContributor>();
+
+  if (creatorId) {
+    contributorMap.set(creatorId, {
+      accountId: creatorId,
+      displayName: String(createdBy.displayName ?? createdBy.publicName ?? 'Page Author'),
+      isCreator: true,
+    });
+  }
+
+  for (const u of pubUsers) {
+    const id = typeof u.accountId === 'string' ? u.accountId : '';
+    if (!id) continue;
+    if (!contributorMap.has(id)) {
+      contributorMap.set(id, {
+        accountId: id,
+        displayName: String(u.displayName ?? u.publicName ?? 'Contributor'),
+        isCreator: false,
+      });
+    }
+  }
+
+  return {
+    pageId: String(page.id ?? safeId),
+    title: String(page.title ?? 'Untitled Page'),
+    spaceKey: space.key ? String(space.key) : undefined,
+    url: buildConfluenceUrl(base, String(links.webui ?? '')),
+    lastUpdated: String(version.when ?? history.createdDate ?? ''),
+    contributors: Array.from(contributorMap.values()),
   };
 }

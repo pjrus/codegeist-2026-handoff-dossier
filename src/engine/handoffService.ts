@@ -1,5 +1,6 @@
 import {
   createConfluenceRunbookStub,
+  fetchConfluencePageDetailsById,
   fetchConfluencePagesForUser,
   listConfluencePagesBySpaceKey,
   listConfluenceSpaces,
@@ -37,6 +38,7 @@ import {
   AnalyzedTicket,
   BulkDraftRunbooksResult,
   BusFactorMemberRow,
+  ConfluencePageContinuity,
   ConfluencePageSnapshot,
   CreateContinuityGapTaskInput,
   CreateContinuityGapTaskResult,
@@ -996,6 +998,46 @@ export async function assignBackupDocReview(params: {
     pageTitle: params.pageTitle,
     pageUrl: params.pageUrl,
     message: `Created backup review task ${created.key} for "${params.pageTitle}".`,
+  };
+}
+
+/**
+ * Computes live continuity metadata for the Confluence Page Byline popover:
+ * Bus Factor (unique contributor count), staleness (> 60 days), and assignable
+ * Jira projects/users for 1-click Backup Doc Reviewer task creation.
+ */
+export async function getConfluencePageContinuity(
+  pageId: string
+): Promise<ConfluencePageContinuity> {
+  const [page, projects, users] = await Promise.all([
+    fetchConfluencePageDetailsById(pageId),
+    listJiraProjects().catch(() => []),
+    listAssignableUsers().catch(() => []),
+  ]);
+
+  if (!page) {
+    throw new Error(`Unable to inspect Confluence page ${pageId}.`);
+  }
+
+  const lastMs = page.lastUpdated ? new Date(page.lastUpdated).getTime() : NaN;
+  const daysSinceUpdated = Number.isNaN(lastMs)
+    ? 0
+    : Math.max(0, Math.floor((Date.now() - lastMs) / (1000 * 60 * 60 * 24)));
+  const busFactor = Math.max(1, page.contributors.length);
+
+  return {
+    pageId: page.pageId,
+    title: page.title,
+    spaceKey: page.spaceKey,
+    url: page.url,
+    lastUpdated: page.lastUpdated,
+    daysSinceUpdated,
+    isStale: daysSinceUpdated >= 60,
+    busFactor,
+    isSoloMaintained: busFactor <= 1,
+    contributors: page.contributors,
+    projects,
+    users,
   };
 }
 

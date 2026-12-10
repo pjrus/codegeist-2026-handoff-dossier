@@ -26,6 +26,7 @@ const mockJira = vi.hoisted(() => ({
 const mockConfluence = vi.hoisted(() => ({
   listConfluenceSpaces: vi.fn(),
   fetchConfluencePagesForUser: vi.fn(),
+  fetchConfluencePageDetailsById: vi.fn(),
   publishConfluenceHandoffDossier: vi.fn(),
   listConfluencePagesBySpaceKey: vi.fn(),
   createConfluenceRunbookStub: vi.fn(),
@@ -51,6 +52,7 @@ import {
   analyzeUserHandoff,
   createContinuityGapMitigationTask,
   executeBatchHandoff,
+  getConfluencePageContinuity,
   getWelcomeBackDiff,
   reclaimHandoffTickets,
 } from '../src/engine/handoffService';
@@ -416,5 +418,23 @@ describe('Handoff service orchestration', () => {
     expect('mode' in draft && draft.mode).toBe('draft');
     expect(mockJira.reassignJiraIssue).not.toHaveBeenCalled();
     expect(mockConfluence.publishConfluenceHandoffDossier).toHaveBeenCalledTimes(1);
+  });
+
+  it('computes Confluence Page Byline Bus Factor and staleness accurately', async () => {
+    mockJira.listJiraProjects.mockResolvedValue([{ id: '1', key: 'REL', name: 'Baton' }]);
+    mockConfluence.fetchConfluencePageDetailsById.mockResolvedValue({
+      pageId: '5001',
+      title: 'Payment Failover Runbook',
+      spaceKey: 'OPS',
+      url: 'https://demo.atlassian.net/wiki/spaces/OPS/pages/5001',
+      lastUpdated: '2026-08-01T00:00:00Z',
+      contributors: [{ accountId: 'acc-alex', displayName: 'Alex Rivera', isCreator: true }],
+    });
+
+    const continuity = await getConfluencePageContinuity('5001');
+    expect(continuity.busFactor).toBe(1);
+    expect(continuity.isSoloMaintained).toBe(true);
+    expect(continuity.isStale).toBe(true);
+    expect(continuity.projects).toHaveLength(1);
   });
 });

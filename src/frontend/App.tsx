@@ -46,6 +46,7 @@ import {
   WelcomeBackDiff,
 } from '../engine/types';
 import { BusFactorTab } from './BusFactorTab';
+import { ConfluenceBylinePanel } from './ConfluenceBylinePanel';
 import { IssueContinuityPanel } from './IssueContinuityPanel';
 import {
   cardRowStyle,
@@ -91,13 +92,22 @@ function compactFactorLabel(label: string): string {
 export const App: React.FC = () => {
   const productContext = useProductContext();
   const extension = productContext?.extension as
-    | { project?: { key?: string }; issue?: { key?: string } }
+    | {
+        project?: { key?: string };
+        issue?: { key?: string };
+        content?: { id?: string | number };
+      }
     | undefined;
   const contextIssueKey = extension?.issue?.key;
+  const contextContentId = extension?.content?.id ? String(extension.content.id) : undefined;
   const contextProjectKey = extension?.project?.key;
 
   if (contextIssueKey) {
     return <IssueContinuityPanel issueKey={contextIssueKey} />;
+  }
+
+  if (contextContentId) {
+    return <ConfluenceBylinePanel pageId={contextContentId} />;
   }
 
   return <HandoffStudio contextProjectKey={contextProjectKey} />;

@@ -7,6 +7,7 @@ import {
   createContinuityGapMitigationTask,
   draftAndLinkRunbookForTicket,
   executeBatchHandoff,
+  getConfluencePageContinuity,
   getStudioBootstrapData,
   getTicketContinuityBrief,
   getWelcomeBackDiff,
@@ -107,6 +108,14 @@ resolver.define('assignBackupDocReview', async (req) => {
     notes?: string;
   };
   return assignBackupDocReview(payload);
+});
+
+resolver.define('getConfluencePageContinuity', async (req) => {
+  const payload = (req.payload ?? {}) as { pageId?: string };
+  if (!payload.pageId) {
+    throw new Error('pageId is required');
+  }
+  return getConfluencePageContinuity(payload.pageId);
 });
 
 resolver.define('seedSampleScenario', async (req) => {

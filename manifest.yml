@@ -34,6 +34,30 @@ modules:
       title: Baton — Handoff Studio
       route: baton-handoff-studio
 
+  confluence:contentBylineItem:
+    - key: baton-confluence-byline
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: Baton Continuity
+      tooltip: Inspect Confluence page Bus Factor, contributors, and assign a backup reviewer
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
+  rovo:skill:
+    - key: work-handoff-continuity
+      source:
+        dir: skills/work-handoff-continuity
+      dependencies:
+        tools:
+          - analyze-user-handoff
+          - get-ticket-continuity-brief
+          - get-handoff-history
+          - get-welcome-back-brief
+          - get-team-bus-factor
+          - execute-ticket-handoff
+          - publish-handoff-dossier
+
   rovo:agent:
     - key: baton-handoff-agent
       name: Baton Handoff Concierge
@@ -63,6 +87,8 @@ modules:
         - Analyze handoff risks for a teammate going on leave
         - What high-risk tickets and doc gaps need attention first?
         - Get a continuity brief for a Jira ticket
+      skills:
+        - work-handoff-continuity
       actions:
         - analyze-user-handoff
         - get-ticket-continuity-brief
