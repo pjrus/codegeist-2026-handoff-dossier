@@ -7,6 +7,7 @@ import {
   createContinuityGapMitigationTask,
   draftAndLinkRunbookForTicket,
   executeBatchHandoff,
+  executeSingleTicketHandoff,
   getConfluencePageContinuity,
   getStudioBootstrapData,
   getTicketContinuityBrief,
@@ -35,6 +36,15 @@ resolver.define('analyzeHandoff', async (req) => {
 resolver.define('executeHandoff', async (req) => {
   const payload = req.payload as ExecuteHandoffInput;
   return executeBatchHandoff(payload);
+});
+
+resolver.define('executeSingleHandoff', async (req) => {
+  const payload = req.payload as {
+    issueKey: string;
+    newAssigneeAccountId: string;
+    handoffNotes?: string;
+  };
+  return executeSingleTicketHandoff(payload);
 });
 
 resolver.define('getHistory', async (req) => {

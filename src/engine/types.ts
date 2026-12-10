@@ -43,6 +43,7 @@ export interface JiraIssueSnapshot {
   id: string;
   key: string;
   summary: string;
+  description?: string;
   projectKey: string;
   status: string;
   statusCategory: string;

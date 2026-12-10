@@ -50,6 +50,7 @@ interface BusFactorTabProps {
   projects: JiraProjectSummary[];
   users: JiraUser[];
   onPrepHandoff: (accountId: string) => void;
+  onSelectIssue: (issueKey: string) => void;
 }
 
 function statusAppearance(status: BusFactorStatus): 'removed' | 'moved' | 'success' {
@@ -63,6 +64,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
   projects,
   users,
   onPrepHandoff,
+  onSelectIssue,
 }) => {
   const [report, setReport] = useState<TeamBusFactorReport | null>(null);
   const [selectedMember, setSelectedMember] = useState<BusFactorMemberRow | null>(null);
@@ -296,6 +298,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
             onBack={() => setSelectedMember(null)}
             onPrepHandoff={onPrepHandoff}
             onOpenGapTask={openGapTaskModal}
+            onSelectIssue={onSelectIssue}
           />
         ) : (
           <Stack space="space.250">

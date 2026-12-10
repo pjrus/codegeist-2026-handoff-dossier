@@ -48,6 +48,7 @@ import {
 import { BusFactorTab } from './BusFactorTab';
 import { ConfluenceBylinePanel } from './ConfluenceBylinePanel';
 import { IssueContinuityPanel } from './IssueContinuityPanel';
+import { IssueDetailPage } from './IssueDetailPage';
 import {
   cardRowStyle,
   controlFieldStyle,
@@ -151,6 +152,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
     message: string;
   } | null>(null);
   const [activeTab, setActiveTab] = useState<number>(0);
+  const [selectedIssueKey, setSelectedIssueKey] = useState<string | null>(null);
   const analysisRequestIdRef = useRef(0);
 
   const loadBootstrap = async (projectScope?: string) => {
@@ -385,6 +387,21 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
     );
   }
 
+  if (selectedIssueKey) {
+    return (
+      <IssueDetailPage
+        issueKey={selectedIssueKey}
+        selectedSpaceId={selectedSpaceId}
+        users={bootstrap?.users ?? []}
+        onBack={() => setSelectedIssueKey(null)}
+        onSelectIssue={(key) => setSelectedIssueKey(key)}
+        onMutated={() => {
+          void runAnalysis(selectedUserId, selectedProjectKey, true);
+        }}
+      />
+    );
+  }
+
   const userOptions: SelectOption[] = (bootstrap?.users ?? []).map((u) => ({
     label: u.displayName,
     value: u.accountId,
@@ -451,12 +468,22 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
           content: (
             <Stack space="space.050">
               <Inline space="space.100" alignBlock="center">
-                <Link href={`/browse/${t.issue.key}`} openNewTab>
-                  <Strong>{t.issue.key}</Strong>
-                </Link>
+                <Button
+                  appearance="subtle"
+                  spacing="compact"
+                  onClick={() => setSelectedIssueKey(t.issue.key)}
+                >
+                  {t.issue.key}
+                </Button>
                 <Lozenge>{t.issue.status}</Lozenge>
               </Inline>
-              <Text>{t.issue.summary}</Text>
+              <Button
+                appearance="subtle"
+                spacing="compact"
+                onClick={() => setSelectedIssueKey(t.issue.key)}
+              >
+                {t.issue.summary}
+              </Button>
             </Stack>
           ),
         },
@@ -808,6 +835,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
                 setActiveTab(0);
                 runAnalysis(accountId, selectedProjectKey);
               }}
+              onSelectIssue={(key) => setSelectedIssueKey(key)}
             />
           </TabPanel>
 
@@ -821,6 +849,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
               projects={bootstrap?.projects ?? []}
               users={bootstrap?.users ?? []}
               onRemediated={() => runAnalysis(selectedUserId, selectedProjectKey)}
+              onSelectIssue={(key) => setSelectedIssueKey(key)}
             />
           </TabPanel>
 

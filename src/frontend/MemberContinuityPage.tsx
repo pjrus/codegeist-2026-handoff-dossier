@@ -45,6 +45,7 @@ interface MemberContinuityPageProps {
   onBack: () => void;
   onPrepHandoff: (accountId: string) => void;
   onOpenGapTask: (member: BusFactorMemberRow) => void;
+  onSelectIssue: (issueKey: string) => void;
 }
 
 function statusAppearance(status: BusFactorStatus): 'removed' | 'moved' | 'success' {
@@ -67,6 +68,7 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
   onBack,
   onPrepHandoff,
   onOpenGapTask,
+  onSelectIssue,
 }) => {
   const [detail, setDetail] = useState<HandoffPreview | null>(null);
   const [loading, setLoading] = useState(!member.isUnassigned);
@@ -191,10 +193,20 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
         key: `${t.issue.key}-title`,
         content: (
           <Stack space="space.050">
-            <Link href={`/browse/${t.issue.key}`} openNewTab>
-              <Strong>{t.issue.key}</Strong>
-            </Link>
-            <Text>{t.issue.summary}</Text>
+            <Button
+              appearance="subtle"
+              spacing="compact"
+              onClick={() => onSelectIssue(t.issue.key)}
+            >
+              {t.issue.key}
+            </Button>
+            <Button
+              appearance="subtle"
+              spacing="compact"
+              onClick={() => onSelectIssue(t.issue.key)}
+            >
+              {t.issue.summary}
+            </Button>
           </Stack>
         ),
       },

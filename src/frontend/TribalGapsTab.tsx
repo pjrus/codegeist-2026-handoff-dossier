@@ -53,6 +53,7 @@ interface TribalGapsTabProps {
   projects: JiraProjectSummary[];
   users: JiraUser[];
   onRemediated: () => void;
+  onSelectIssue: (issueKey: string) => void;
 }
 
 type GapFilter = 'all' | 'undocumented' | 'solo_docs' | 'high_severity';
@@ -72,6 +73,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
   projects,
   users,
   onRemediated,
+  onSelectIssue,
 }) => {
   const [filter, setFilter] = useState<GapFilter>('all');
   const [selectedTicketKeys, setSelectedTicketKeys] = useState<Record<string, boolean>>({});
@@ -405,10 +407,13 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
             <Stack space="space.050">
               {isTicket ? (
                 <Inline space="space.100" alignBlock="center">
-                  <Link href={`/browse/${issueKey}`} openNewTab>
-                    <Strong>{issueKey}</Strong>
-                  </Link>
-                  <Strong>{gap.title}</Strong>
+                  <Button
+                    appearance="subtle"
+                    spacing="compact"
+                    onClick={() => onSelectIssue(issueKey)}
+                  >
+                    {`${issueKey}: ${gap.title}`}
+                  </Button>
                 </Inline>
               ) : gap.url ? (
                 <Link href={gap.url} openNewTab>

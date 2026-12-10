@@ -112,10 +112,13 @@ function mapRawJiraIssue(
     }
   }
 
+  const description = extractTextFromAdf(fields.description).replace(/\s+/g, ' ').trim();
+
   return {
     id: String(raw.id ?? ''),
     key,
     summary: String(fields.summary ?? ''),
+    description: description ? description.slice(0, 1500) : undefined,
     projectKey: String(projectObj.key ?? ''),
     status: String(statusObj.name ?? 'To Do'),
     statusCategory: String(statusCat.key ?? 'new'),
@@ -288,7 +291,7 @@ export async function fetchSingleIssue(issueKey: string): Promise<JiraIssueSnaps
   const res = await api
     .asUser()
     .requestJira(
-      route`/rest/api/3/issue/${safeKey}?fields=summary,status,priority,duedate,updated,assignee,reporter,project,comment,issuelinks,watches`
+      route`/rest/api/3/issue/${safeKey}?fields=summary,description,status,priority,duedate,updated,assignee,reporter,project,comment,issuelinks,watches`
     );
   if (!res.ok) {
     throw new Error(`Failed to fetch issue ${safeKey} (${res.status})`);
