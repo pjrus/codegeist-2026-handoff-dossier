@@ -27,13 +27,17 @@ import {
   computeTeamResilienceScore,
   computeWalkAwayRiskScore,
   detectTribalKnowledgeGaps,
+  isHighOrActiveIssue,
   rankReplacementCandidates,
+  rankTeamMemberBackup,
 } from './scoring';
-import { fetchTeamworkGraphSignals, ingestHandoffPlanToTeamworkGraph } from './twgClient';
+import { mapWithConcurrency } from './queryUtils';
+import { fetchTeamworkGraphContext } from './twgClient';
 import {
   AnalyzedTicket,
   BulkDraftRunbooksResult,
   BusFactorMemberRow,
+  ConfluencePageSnapshot,
   CreateContinuityGapTaskInput,
   CreateContinuityGapTaskResult,
   ExecuteHandoffInput,
@@ -48,6 +52,55 @@ import {
   WelcomeBackDiff,
   WelcomeBackTicketDiff,
 } from './types';
+
+/**
+ * Resolves Confluence pages linked to a Jira issue, enriching from the user's Confluence page map
+ * when available and falling back to Jira remote link metadata so pages authored by teammates
+ * (or outside the user's recent 50 pages) still count as valid documentation.
+ */
+function resolveLinkedConfluencePages(
+  issue: JiraIssueSnapshot,
+  pageById: Map<string, ConfluencePageSnapshot>
+): ConfluencePageSnapshot[] {
+  const resolved: ConfluencePageSnapshot[] = [];
+  const seen = new Set<string>();
+
+  for (const remote of issue.remoteConfluenceLinks ?? []) {
+    if (seen.has(remote.pageId)) continue;
+    seen.add(remote.pageId);
+    const enriched = pageById.get(remote.pageId);
+    if (enriched) {
+      resolved.push(enriched);
+    } else {
+      resolved.push({
+        id: remote.pageId,
+        title: remote.title || 'Linked Confluence Page',
+        url: remote.url,
+        lastUpdated: '',
+        contributorAccountIds: [],
+      });
+    }
+  }
+
+  for (const pageId of issue.remoteConfluencePageIds) {
+    if (seen.has(pageId)) continue;
+    seen.add(pageId);
+    const enriched = pageById.get(pageId);
+    if (enriched) {
+      resolved.push(enriched);
+    } else {
+      resolved.push({
+        id: pageId,
+        title: `Confluence Page #${pageId}`,
+        url: `/wiki/pages/${pageId}`,
+        lastUpdated: '',
+        contributorAccountIds: [],
+      });
+    }
+  }
+
+  return resolved;
+}
 
 export async function getStudioBootstrapData(scopedProjectKey?: string) {
   const [currentUser, projects, users, confluenceSpaces, history] = await Promise.all([
@@ -84,13 +137,14 @@ export async function analyzeUserHandoff(
       ? currentUser.accountId
       : requestedAccountId;
 
-  const [issues, teammates, wipByAccountId, confluenceResult, twgEdges] = await Promise.all([
+  const [issues, teammates, wipByAccountId, confluenceResult, twgContext] = await Promise.all([
     fetchOpenIssuesForUser(outgoingAccountId, projectKey),
     listAssignableUsers(projectKey),
     countOpenWipByAssignee(projectKey),
     fetchConfluencePagesForUser(outgoingAccountId),
-    fetchTeamworkGraphSignals(outgoingAccountId),
+    fetchTeamworkGraphContext(outgoingAccountId),
   ]);
+  const twgEdges = twgContext.edges;
 
   const outgoingUser =
     teammates.find((u) => u.accountId === outgoingAccountId) ??
@@ -105,15 +159,10 @@ export async function analyzeUserHandoff(
 
   const analyzedTickets: AnalyzedTicket[] = issues
     .map((issue) => {
-      const linkedPages = issue.remoteConfluencePageIds
-        .map((id) => pageById.get(id))
-        .filter((p): p is NonNullable<typeof p> => Boolean(p));
-
+      const linkedPages = resolveLinkedConfluencePages(issue, pageById);
       const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, linkedPages.length);
-      const isActiveOrHigh =
-        issue.statusCategory.toLowerCase() === 'indeterminate' ||
-        ['highest', 'high', 'blocker', 'critical'].includes(issue.priority.toLowerCase());
-      const hasTribalKnowledgeGap = linkedPages.length === 0 && isActiveOrHigh;
+      const hasTribalKnowledgeGap =
+        issue.docsChecked !== false && linkedPages.length === 0 && isHighOrActiveIssue(issue);
 
       const recommendedReplacements = singleUserMode
         ? [
@@ -166,7 +215,7 @@ export async function analyzeUserHandoff(
     criticalOrHighRiskCount,
     tribalKnowledgeGapCount: gaps.filter((g) => g.kind === 'undocumented_ticket').length,
     soloMaintainedDocCount: soloDocs.length,
-    twgSignalCount: twgEdges.length,
+    twgSignalCount: twgEdges.length + twgContext.connectedWorkItemCount,
     confluenceAvailable: confluenceResult.available,
     singleUserMode,
     tickets: analyzedTickets,
@@ -187,23 +236,20 @@ export async function getTicketContinuityBrief(issueKey: string): Promise<{
     displayName: 'Unassigned',
   };
 
-  const [teammates, wipByAccountId, confluenceResult, twgEdges] = await Promise.all([
+  const [teammates, wipByAccountId, confluenceResult, twgContext] = await Promise.all([
     listAssignableUsers(issue.projectKey),
     countOpenWipByAssignee(issue.projectKey),
     fetchConfluencePagesForUser(outgoingAccountId),
-    fetchTeamworkGraphSignals(outgoingAccountId),
+    fetchTeamworkGraphContext(outgoingAccountId),
   ]);
+  const twgEdges = twgContext.edges;
 
   const pageById = new Map(confluenceResult.pages.map((p) => [p.id, p]));
-  const linkedPages = issue.remoteConfluencePageIds
-    .map((id) => pageById.get(id))
-    .filter((p): p is NonNullable<typeof p> => Boolean(p));
+  const linkedPages = resolveLinkedConfluencePages(issue, pageById);
 
   const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, linkedPages.length);
-  const isActiveOrHigh =
-    issue.statusCategory.toLowerCase() === 'indeterminate' ||
-    ['highest', 'high', 'blocker', 'critical'].includes(issue.priority.toLowerCase());
-  const hasTribalKnowledgeGap = linkedPages.length === 0 && isActiveOrHigh;
+  const hasTribalKnowledgeGap =
+    issue.docsChecked !== false && linkedPages.length === 0 && isHighOrActiveIssue(issue);
 
   const recommendedReplacements = rankReplacementCandidates(
     issue,
@@ -286,50 +332,54 @@ export async function executeBatchHandoff(
 
   const ticketByKey = new Map(preview.tickets.map((t) => [t.issue.key, t]));
   const teammateById = new Map(preview.availableTeammates.map((u) => [u.accountId, u]));
-  const executedTickets: ExecutedTicketResult[] = [];
+  const validSelections = input.assignments.filter(
+    (s) => Boolean(s.newAssigneeAccountId) && ticketByKey.has(s.issueKey)
+  );
 
-  for (const selection of input.assignments) {
-    if (!selection.newAssigneeAccountId) continue;
-    const analyzed = ticketByKey.get(selection.issueKey);
-    if (!analyzed) continue;
+  // Bounded concurrency (4 in-flight) keeps large 30+ ticket handoffs well inside Forge's 25s timeout
+  const executedTickets: ExecutedTicketResult[] = await mapWithConcurrency(
+    validSelections,
+    4,
+    async (selection) => {
+      const analyzed = ticketByKey.get(selection.issueKey)!;
+      const targetName =
+        selection.newAssigneeDisplayName ??
+        teammateById.get(selection.newAssigneeAccountId)?.displayName ??
+        selection.newAssigneeAccountId;
 
-    const targetName =
-      selection.newAssigneeDisplayName ??
-      teammateById.get(selection.newAssigneeAccountId)?.displayName ??
-      selection.newAssigneeAccountId;
+      const briefText = buildContinuityBriefText(
+        analyzed,
+        preview.outgoingUser,
+        targetName,
+        input.handoffNotes
+      );
 
-    const briefText = buildContinuityBriefText(
-      analyzed,
-      preview.outgoingUser,
-      targetName,
-      input.handoffNotes
-    );
+      let reassigned = false;
+      let commentPosted = false;
+      let error: string | undefined;
 
-    let reassigned = false;
-    let commentPosted = false;
-    let error: string | undefined;
+      try {
+        await reassignJiraIssue(selection.issueKey, selection.newAssigneeAccountId);
+        reassigned = true;
+        await postJiraComment(selection.issueKey, briefText);
+        commentPosted = true;
+      } catch (err) {
+        error = err instanceof Error ? err.message : String(err);
+      }
 
-    try {
-      await reassignJiraIssue(selection.issueKey, selection.newAssigneeAccountId);
-      reassigned = true;
-      await postJiraComment(selection.issueKey, briefText);
-      commentPosted = true;
-    } catch (err) {
-      error = err instanceof Error ? err.message : String(err);
+      return {
+        issueKey: analyzed.issue.key,
+        summary: analyzed.issue.summary,
+        riskLevel: analyzed.riskLevel,
+        riskScore: analyzed.riskScore,
+        newAssigneeAccountId: selection.newAssigneeAccountId,
+        newAssigneeDisplayName: targetName,
+        reassigned,
+        commentPosted,
+        error,
+      };
     }
-
-    executedTickets.push({
-      issueKey: analyzed.issue.key,
-      summary: analyzed.issue.summary,
-      riskLevel: analyzed.riskLevel,
-      riskScore: analyzed.riskScore,
-      newAssigneeAccountId: selection.newAssigneeAccountId,
-      newAssigneeDisplayName: targetName,
-      reassigned,
-      commentPosted,
-      error,
-    });
-  }
+  );
 
   let dossier: { id: string; title: string; url: string } | undefined;
   if (input.spaceId) {
@@ -355,14 +405,11 @@ export async function executeBatchHandoff(
     tribalKnowledgeGapCount: preview.tribalKnowledgeGapCount,
     confluenceDossierUrl: dossier?.url,
     confluenceDossierTitle: dossier?.title,
-    twgIngested: false,
+    twgIngested: preview.twgSignalCount > 0,
+    twgEntityId: preview.twgSignalCount > 0 ? `twg-signals:${preview.twgSignalCount}` : undefined,
     notes: input.handoffNotes,
     tickets: executedTickets,
   };
-
-  const twgResult = await ingestHandoffPlanToTeamworkGraph(plan);
-  plan.twgIngested = twgResult.ingested;
-  plan.twgEntityId = twgResult.entityId;
 
   await saveHandoffPlan(plan);
   return plan;
@@ -547,44 +594,33 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
     const undocumentedTicketKeys: string[] = [];
 
     for (const issue of ownedIssues) {
-      const { riskLevel } = computeRiskScore(issue, issue.remoteConfluencePageIds.length);
+      const linkedCount =
+        issue.docsChecked === false ? 1 : issue.remoteConfluencePageIds.length;
+      const { riskLevel } = computeRiskScore(issue, linkedCount);
       if (riskLevel === 'Critical' || riskLevel === 'High') {
         criticalOrHighCount += 1;
       }
       if (issue.links.some((l) => l.isBlocker)) {
         blockedOrBlockingCount += 1;
       }
-      const isActiveOrHigh =
-        issue.statusCategory.toLowerCase() === 'indeterminate' ||
-        ['highest', 'high', 'blocker', 'critical'].includes(issue.priority.toLowerCase());
-      if (isActiveOrHigh && issue.remoteConfluencePageIds.length === 0) {
+      if (
+        issue.docsChecked !== false &&
+        isHighOrActiveIssue(issue) &&
+        issue.remoteConfluencePageIds.length === 0
+      ) {
         undocumentedTicketKeys.push(issue.key);
       }
     }
 
     const soloDocTitles = confluenceResults.get(user.accountId)?.soloDocTitles ?? [];
 
-    // Estimate top backup from co-commenters + WIP balance on their highest-risk issue
-    let topBackup: BusFactorMemberRow['topBackup'] | undefined;
-    const otherTeammates = allTeammatesList.filter((t) => t.accountId !== user.accountId);
-    if (ownedIssues.length > 0 && otherTeammates.length > 0) {
-      const ranked = rankReplacementCandidates(
-        ownedIssues[0],
-        [],
-        ownedIssues,
-        allTeammatesList,
-        [],
-        wipByAccountId,
-        user.accountId
-      );
-      if (ranked[0]) {
-        topBackup = {
-          accountId: ranked[0].accountId,
-          displayName: ranked[0].displayName,
-          score: ranked[0].score,
-        };
-      }
-    }
+    // Estimate top backup across ALL of the teammate's owned issues + WIP balance
+    const topBackup = rankTeamMemberBackup(
+      ownedIssues,
+      allTeammatesList,
+      wipByAccountId,
+      user.accountId
+    );
 
     const hasStrongBackup = Boolean(topBackup && topBackup.score >= 8);
     const shareOfProjectTickets =
@@ -624,14 +660,17 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
     let blockedCount = 0;
     const undocKeys: string[] = [];
     for (const issue of unassignedIssues) {
-      const { riskLevel } = computeRiskScore(issue, issue.remoteConfluencePageIds.length);
+      const linkedCount =
+        issue.docsChecked === false ? 1 : issue.remoteConfluencePageIds.length;
+      const { riskLevel } = computeRiskScore(issue, linkedCount);
       if (riskLevel === 'Critical' || riskLevel === 'High') {
         unassignedHighRiskCount += 1;
       }
       if (issue.links.some((l) => l.isBlocker)) blockedCount += 1;
       if (
+        issue.docsChecked !== false &&
         issue.remoteConfluencePageIds.length === 0 &&
-        ['highest', 'high', 'blocker', 'critical'].includes(issue.priority.toLowerCase())
+        isHighOrActiveIssue(issue)
       ) {
         undocKeys.push(issue.key);
       }
@@ -822,7 +861,7 @@ export async function bulkDraftAndLinkRunbooks(params: {
   const succeeded: Array<{ issueKey: string; pageTitle: string; pageUrl: string }> = [];
   const failed: Array<{ issueKey: string; error: string }> = [];
 
-  for (const issueKey of params.issueKeys.slice(0, 10)) {
+  await mapWithConcurrency(params.issueKeys.slice(0, 10), 4, async (issueKey) => {
     try {
       const res = await draftAndLinkRunbookForTicket({ issueKey, spaceId: params.spaceId });
       succeeded.push({
@@ -836,7 +875,7 @@ export async function bulkDraftAndLinkRunbooks(params: {
         error: err instanceof Error ? err.message : 'Draft failed',
       });
     }
-  }
+  });
 
   return {
     succeeded,

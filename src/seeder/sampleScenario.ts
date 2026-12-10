@@ -1,5 +1,11 @@
 import api, { route } from '@forge/api';
-import { getCurrentUser, listAssignableUsers, postJiraComment } from '../engine/jiraClient';
+import {
+  getCurrentUser,
+  listAssignableUsers,
+  postJiraComment,
+  resolveProjectIssueTypeName,
+} from '../engine/jiraClient';
+import { buildConfluenceUrl } from '../engine/queryUtils';
 import { SeedScenarioResult } from '../engine/types';
 
 function addDaysIso(days: number): string {
@@ -28,9 +34,10 @@ export async function seedSampleHandoffScenario(params: {
   spaceId?: string;
 }): Promise<SeedScenarioResult> {
   const { projectKey, spaceId } = params;
-  const [currentUser, assignableUsers] = await Promise.all([
+  const [currentUser, assignableUsers, issueTypeName] = await Promise.all([
     getCurrentUser(),
     listAssignableUsers(projectKey),
+    resolveProjectIssueTypeName(projectKey),
   ]);
   const otherTeammates = assignableUsers.filter((u) => u.accountId !== currentUser.accountId);
 
@@ -130,7 +137,7 @@ export async function seedSampleHandoffScenario(params: {
       body: JSON.stringify({
         fields: {
           project: { key: projectKey },
-          issuetype: { name: 'Task' },
+          issuetype: { name: issueTypeName },
           summary: spec.summary,
           priority: { name: spec.priority },
           duedate: spec.dueDate,
@@ -164,6 +171,12 @@ export async function seedSampleHandoffScenario(params: {
         }
       }
     }
+  }
+
+  if (createdIssueKeys.length === 0) {
+    throw new Error(
+      `Could not create sample Jira issues in project ${projectKey} using issue type "${issueTypeName}". Check project permissions or issue type configuration.`
+    );
   }
 
   // Add realistic blocker dependency links (#0 blocks #1 and #0 blocks #2)
@@ -230,12 +243,10 @@ export async function seedSampleHandoffScenario(params: {
             title?: string;
             _links?: { base?: string; webui?: string };
           };
-          const base = created._links?.base ?? '';
-          const webui = created._links?.webui ?? '';
           createdConfluencePages.push({
             id: String(created.id ?? ''),
             title: String(created.title ?? p.title),
-            url: webui.startsWith('http') ? webui : `${base}${webui}`,
+            url: buildConfluenceUrl(created._links?.base, created._links?.webui),
           });
         }
       } catch {

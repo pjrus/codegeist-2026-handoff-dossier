@@ -1,0 +1,58 @@
+/**
+ * Escapes backslashes and double quotes for safe interpolation inside quoted JQL/CQL literals.
+ */
+export function escapeQueryLiteral(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\r\n]/g, ' ');
+}
+
+/**
+ * Validates Jira project keys and Confluence space keys (alphanumeric, hyphen, underscore).
+ * Throws if the key contains characters that could break or inject JQL/CQL.
+ */
+export function assertSafeKey(key: string, label: string): string {
+  const trimmed = key.trim();
+  if (!/^[A-Za-z0-9_-]{1,32}$/.test(trimmed)) {
+    throw new Error(`Invalid ${label}: "${key}"`);
+  }
+  return trimmed;
+}
+
+/**
+ * Safely constructs a Confluence page URL, ensuring `/wiki` is preserved when `_links.base` is omitted.
+ */
+export function buildConfluenceUrl(base?: string, webui?: string): string {
+  const cleanWebui = (webui ?? '').trim();
+  const cleanBase = (base ?? '').trim().replace(/\/+$/, '');
+  if (!cleanWebui) return cleanBase;
+  if (/^https?:\/\//i.test(cleanWebui)) return cleanWebui;
+  if (cleanBase) {
+    return `${cleanBase}${cleanWebui.startsWith('/') ? '' : '/'}${cleanWebui}`;
+  }
+  if (cleanWebui.startsWith('/wiki/')) return cleanWebui;
+  return `/wiki${cleanWebui.startsWith('/') ? '' : '/'}${cleanWebui}`;
+}
+
+/**
+ * Runs async work over items with a strict concurrency cap to avoid API rate limits
+ * while staying well inside Forge's 25-second invocation timeout.
+ */
+export async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  const limit = Math.max(1, Math.min(concurrency, items.length || 1));
+  let nextIndex = 0;
+
+  async function runWorker(): Promise<void> {
+    while (nextIndex < items.length) {
+      const idx = nextIndex;
+      nextIndex += 1;
+      results[idx] = await worker(items[idx], idx);
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  return results;
+}

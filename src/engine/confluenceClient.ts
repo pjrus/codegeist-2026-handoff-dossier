@@ -1,4 +1,5 @@
 import api, { route } from '@forge/api';
+import { assertSafeKey, buildConfluenceUrl, escapeQueryLiteral } from './queryUtils';
 import {
   ConfluencePageSnapshot,
   ConfluenceSpaceSummary,
@@ -40,11 +41,12 @@ export async function fetchConfluencePagesForUser(accountId: string): Promise<{
   pages: ConfluencePageSnapshot[];
 }> {
   try {
-    const cql = `type = page AND (creator = "${accountId}" OR contributor = "${accountId}") ORDER BY lastmodified DESC`;
+    const safeId = escapeQueryLiteral(accountId);
+    const cql = `type = page AND (creator = "${safeId}" OR contributor = "${safeId}") ORDER BY lastmodified DESC`;
     const res = await api
       .asUser()
       .requestConfluence(
-        route`/wiki/rest/api/content/search?cql=${cql}&limit=25&expand=history,history.contributors.publishers.users,version,space`
+        route`/wiki/rest/api/content/search?cql=${cql}&limit=50&expand=history,history.contributors.publishers.users,version,space`
       );
     if (!res.ok) return { available: false, pages: [] };
 
@@ -79,7 +81,7 @@ export async function fetchConfluencePagesForUser(accountId: string): Promise<{
         title: String(p.title ?? 'Untitled Page'),
         spaceId: space.id ? String(space.id) : undefined,
         spaceKey: space.key ? String(space.key) : undefined,
-        url: webui.startsWith('http') ? webui : `${base}${webui}`,
+        url: buildConfluenceUrl(base, webui),
         lastUpdated: String(version.when ?? history.createdDate ?? ''),
         authorAccountId:
           typeof createdBy.accountId === 'string' ? createdBy.accountId : undefined,
@@ -100,8 +102,10 @@ export async function publishConfluenceHandoffDossier(params: {
   handoffNotes?: string;
 }): Promise<{ id: string; title: string; url: string } | undefined> {
   const { spaceId, preview, executedTickets, handoffNotes } = params;
-  const dateTag = new Date().toISOString().slice(0, 10);
-  const title = `Baton Handoff Dossier — ${preview.outgoingUser.displayName} (${dateTag})`;
+  const nowIso = new Date().toISOString();
+  const dateTag = nowIso.slice(0, 10);
+  const timeTag = `${nowIso.slice(11, 16).replace(':', '')}-${String(Date.now()).slice(-3)}`;
+  const title = `Baton Handoff Dossier — ${preview.outgoingUser.displayName} (${dateTag} ${timeTag})`;
 
   const rowsHtml = executedTickets
     .map(
@@ -111,7 +115,7 @@ export async function publishConfluenceHandoffDossier(params: {
         `<td>${escapeHtml(t.summary)}</td>` +
         `<td>${escapeHtml(t.riskLevel)} (${t.riskScore}/100)</td>` +
         `<td>${escapeHtml(t.newAssigneeDisplayName)}</td>` +
-        `<td>${t.reassigned ? 'Reassigned & Brief Posted' : escapeHtml(t.error ?? 'Skipped')}</td>` +
+        `<td>${t.reassigned ? 'Reassigned &amp; Brief Posted' : escapeHtml(t.error ?? 'Skipped')}</td>` +
         `</tr>`
     )
     .join('');
@@ -172,12 +176,10 @@ export async function publishConfluenceHandoffDossier(params: {
       title?: string;
       _links?: { base?: string; webui?: string };
     };
-    const base = created._links?.base ?? '';
-    const webui = created._links?.webui ?? '';
     return {
       id: String(created.id ?? ''),
       title: String(created.title ?? title),
-      url: webui.startsWith('http') ? webui : `${base}${webui}`,
+      url: buildConfluenceUrl(created._links?.base, created._links?.webui),
     };
   } catch (err) {
     console.warn('Baton: failed to publish Confluence dossier', err);
@@ -189,8 +191,9 @@ export async function listConfluencePagesBySpaceKey(
   spaceKey?: string
 ): Promise<Array<{ id: string; title: string; url: string; spaceKey?: string }>> {
   try {
-    const cql = spaceKey
-      ? `type = page AND space = "${spaceKey}" ORDER BY lastmodified DESC`
+    const safeSpace = spaceKey ? assertSafeKey(spaceKey, 'Confluence space key') : undefined;
+    const cql = safeSpace
+      ? `type = page AND space = "${escapeQueryLiteral(safeSpace)}" ORDER BY lastmodified DESC`
       : `type = page ORDER BY lastmodified DESC`;
     const res = await api
       .asUser()
@@ -208,7 +211,7 @@ export async function listConfluencePagesBySpaceKey(
       return {
         id: String(p.id ?? ''),
         title: String(p.title ?? 'Untitled Page'),
-        url: webui.startsWith('http') ? webui : `${base}${webui}`,
+        url: buildConfluenceUrl(base, webui),
         spaceKey: space.key ? String(space.key) : undefined,
       };
     });
@@ -290,11 +293,9 @@ export async function createConfluenceRunbookStub(params: {
     title?: string;
     _links?: { base?: string; webui?: string };
   };
-  const base = created._links?.base ?? '';
-  const webui = created._links?.webui ?? '';
   return {
     id: String(created.id ?? ''),
     title: String(created.title ?? title),
-    url: webui.startsWith('http') ? webui : `${base}${webui}`,
+    url: buildConfluenceUrl(created._links?.base, created._links?.webui),
   };
 }

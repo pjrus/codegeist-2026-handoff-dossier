@@ -4,7 +4,6 @@ export interface JiraUser {
   accountId: string;
   displayName: string;
   emailAddress?: string;
-  avatarUrl?: string;
 }
 
 export interface JiraProjectSummary {
@@ -34,6 +33,12 @@ export interface IssueLinkSummary {
   isBlocker: boolean;
 }
 
+export interface RemoteConfluenceLink {
+  pageId: string;
+  title: string;
+  url: string;
+}
+
 export interface JiraIssueSnapshot {
   id: string;
   key: string;
@@ -49,6 +54,8 @@ export interface JiraIssueSnapshot {
   comments: IssueCommentSummary[];
   links: IssueLinkSummary[];
   remoteConfluencePageIds: string[];
+  remoteConfluenceLinks?: RemoteConfluenceLink[];
+  docsChecked?: boolean;
   watcherCount: number;
 }
 
@@ -69,7 +76,6 @@ export interface TwgCollaborationEdge {
   targetDisplayName?: string;
   weight: number;
   relationType: string;
-  objectId?: string;
 }
 
 export interface RiskFactor {

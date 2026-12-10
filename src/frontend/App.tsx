@@ -33,7 +33,6 @@ import {
   Text,
   TextArea,
   useProductContext,
-  xcss,
 } from '@forge/react';
 import {
   ConfluenceSpaceSummary,
@@ -48,6 +47,15 @@ import {
 } from '../engine/types';
 import { BusFactorTab } from './BusFactorTab';
 import { IssueContinuityPanel } from './IssueContinuityPanel';
+import {
+  cardRowStyle,
+  controlFieldStyle,
+  kpiDangerStyle,
+  kpiInfoStyle,
+  kpiNeutralStyle,
+  kpiWarningStyle,
+  sectionBoxStyle,
+} from './styles';
 import { TribalGapsTab } from './TribalGapsTab';
 
 interface BootstrapData {
@@ -66,68 +74,6 @@ interface SelectOption {
 
 type FilterMode = 'all' | 'high_risk' | 'tribal_gaps';
 
-const kpiNeutralStyle = xcss({
-  width: '100%',
-  padding: 'space.200',
-  backgroundColor: 'elevation.surface.raised',
-  borderRadius: 'radius.medium',
-  borderWidth: 'border.width',
-  borderStyle: 'solid',
-  borderColor: 'color.border',
-});
-
-const kpiDangerStyle = xcss({
-  width: '100%',
-  padding: 'space.200',
-  backgroundColor: 'color.background.danger',
-  borderRadius: 'radius.medium',
-  borderWidth: 'border.width',
-  borderStyle: 'solid',
-  borderColor: 'color.border.danger',
-});
-
-const kpiWarningStyle = xcss({
-  width: '100%',
-  padding: 'space.200',
-  backgroundColor: 'color.background.warning',
-  borderRadius: 'radius.medium',
-  borderWidth: 'border.width',
-  borderStyle: 'solid',
-  borderColor: 'color.border.warning',
-});
-
-const kpiInfoStyle = xcss({
-  width: '100%',
-  padding: 'space.200',
-  backgroundColor: 'color.background.information',
-  borderRadius: 'radius.medium',
-  borderWidth: 'border.width',
-  borderStyle: 'solid',
-  borderColor: 'color.border.information',
-});
-
-const sectionBoxStyle = xcss({
-  padding: 'space.200',
-  backgroundColor: 'elevation.surface',
-  borderRadius: 'radius.medium',
-  borderWidth: 'border.width',
-  borderStyle: 'solid',
-  borderColor: 'color.border',
-});
-
-const controlFieldStyle = xcss({
-  width: '100%',
-});
-
-const cardRowStyle = xcss({
-  padding: 'space.200',
-  backgroundColor: 'elevation.surface.raised',
-  borderRadius: 'radius.medium',
-  borderWidth: 'border.width',
-  borderStyle: 'solid',
-  borderColor: 'color.border',
-});
-
 function riskAppearance(level: RiskLevel): 'removed' | 'moved' | 'inprogress' | 'success' {
   if (level === 'Critical') return 'removed';
   if (level === 'High') return 'moved';
@@ -139,8 +85,7 @@ function compactFactorLabel(label: string): string {
   return label
     .replace('No linked Confluence spec (tribal knowledge risk)', 'No Confluence Doc')
     .replace('Cross-team stakeholder visibility', 'Cross-Team')
-    .replace('blocker dependency link', 'Blocker')
-    .replace('blocker dependency links', 'Blockers');
+    .replace(/blocker dependency links?/i, (m) => (m.endsWith('s') ? 'Blockers' : 'Blocker'));
 }
 
 export const App: React.FC = () => {
@@ -756,9 +701,9 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
                     >
                       <Stack space="space.100">
                         <Text>
-                          Continuity briefs were posted to each Jira issue, and the Handoff Plan was
-                          recorded in Baton History &amp; Teamwork Graph metadata (
-                          {executionResult.twgEntityId}).
+                          {executionResult.twgIngested
+                            ? `Continuity briefs were posted to each Jira issue, backed by Teamwork Graph signals (${executionResult.twgEntityId}), and the Handoff Plan was saved to Baton History.`
+                            : 'Continuity briefs were posted to each Jira issue and the Handoff Plan was saved to Baton History.'}
                         </Text>
                         {executionResult.confluenceDossierUrl ? (
                           <Link href={executionResult.confluenceDossierUrl} openNewTab>
@@ -874,7 +819,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
                                 {`${plan.reassignedCount}/${plan.totalTickets} reassigned`}
                               </Lozenge>
                               {plan.twgIngested ? (
-                                <Lozenge appearance="inprogress">TWG Logged</Lozenge>
+                                <Lozenge appearance="inprogress">TWG Enriched</Lozenge>
                               ) : null}
                               {plan.reclaimedAt ? (
                                 <Lozenge appearance="moved">Reclaimed</Lozenge>

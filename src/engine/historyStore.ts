@@ -1,27 +1,71 @@
-import { kvs } from '@forge/kvs';
+import { kvs, WhereConditions } from '@forge/kvs';
 import { ExecutedHandoffPlan } from './types';
 
-const HISTORY_KEY = 'baton:handoff-history:v1';
-const MAX_STORED_PLANS = 50;
+const PLAN_KEY_PREFIX = 'baton:plan:';
+const LEGACY_HISTORY_KEY = 'baton:handoff-history:v1';
 
-export async function listHandoffHistory(limit = 10): Promise<ExecutedHandoffPlan[]> {
-  try {
-    const stored = (await kvs.get(HISTORY_KEY)) as ExecutedHandoffPlan[] | undefined;
-    if (!Array.isArray(stored)) return [];
-    return stored.slice(0, Math.max(1, limit));
-  } catch (err) {
-    console.warn('Baton: unable to read handoff history from KVS', err);
-    return [];
-  }
+/**
+ * Generates a lexicographically descending key prefix so newer plans sort first in KVS queries.
+ */
+function buildPlanKey(plan: ExecutedHandoffPlan): string {
+  const ts = new Date(plan.executedAt).getTime();
+  const safeTs = Number.isNaN(ts) ? Date.now() : ts;
+  const reverseTs = String(9999999999999 - safeTs).padStart(13, '0');
+  const safeId = plan.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+  return `${PLAN_KEY_PREFIX}${reverseTs}:${safeId}`;
 }
 
+export async function listHandoffHistory(limit = 10): Promise<ExecutedHandoffPlan[]> {
+  const capped = Math.max(1, Math.min(50, limit));
+  const plansById = new Map<string, ExecutedHandoffPlan>();
+
+  try {
+    const queryResult = await kvs
+      .query()
+      .where('key', WhereConditions.beginsWith(PLAN_KEY_PREFIX))
+      .limit(capped)
+      .getMany();
+
+    for (const entry of queryResult.results ?? []) {
+      const plan = entry.value as ExecutedHandoffPlan | undefined;
+      if (plan?.id) {
+        plansById.set(plan.id, plan);
+      }
+    }
+  } catch (err) {
+    console.warn('Baton: unable to query per-plan handoff history from KVS', err);
+  }
+
+  // Backwards-compatible read of any plans written before per-plan keys were introduced
+  if (plansById.size < capped) {
+    try {
+      const legacy = (await kvs.get(LEGACY_HISTORY_KEY)) as ExecutedHandoffPlan[] | undefined;
+      if (Array.isArray(legacy)) {
+        for (const plan of legacy) {
+          if (plan?.id && !plansById.has(plan.id)) {
+            plansById.set(plan.id, plan);
+          }
+        }
+      }
+    } catch {
+      // Ignore legacy fallback errors
+    }
+  }
+
+  return Array.from(plansById.values())
+    .sort((a, b) => new Date(b.executedAt).getTime() - new Date(a.executedAt).getTime())
+    .slice(0, capped);
+}
+
+/**
+ * Stores each Handoff Plan under its own KVS key to avoid concurrent overwrite races
+ * and stay far below Forge KVS's 240 KiB per-value limit.
+ */
 export async function saveHandoffPlan(plan: ExecutedHandoffPlan): Promise<void> {
-  const existing = await listHandoffHistory(MAX_STORED_PLANS);
-  const updated = [plan, ...existing.filter((p) => p.id !== plan.id)].slice(0, MAX_STORED_PLANS);
-  await kvs.set(HISTORY_KEY, updated);
+  await kvs.set(buildPlanKey(plan), plan);
 }
 
 export async function getHandoffPlanById(id: string): Promise<ExecutedHandoffPlan | undefined> {
-  const existing = await listHandoffHistory(MAX_STORED_PLANS);
-  return existing.find((p) => p.id === id);
+  const plans = await listHandoffHistory(50);
+  return plans.find((p) => p.id === id);
 }

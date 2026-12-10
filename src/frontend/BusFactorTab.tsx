@@ -27,7 +27,6 @@ import {
   Text,
   TextArea,
   Textfield,
-  xcss,
 } from '@forge/react';
 import {
   BusFactorMemberRow,
@@ -36,6 +35,13 @@ import {
   JiraUser,
   TeamBusFactorReport,
 } from '../engine/types';
+import {
+  cardRowStyle as cardStyle,
+  kpiDangerStyle,
+  kpiNeutralStyle,
+  kpiSuccessStyle,
+  kpiWarningStyle,
+} from './styles';
 
 interface BusFactorTabProps {
   projectKey: string;
@@ -43,55 +49,6 @@ interface BusFactorTabProps {
   users: JiraUser[];
   onPrepHandoff: (accountId: string) => void;
 }
-
-const kpiNeutralStyle = xcss({
-  width: '100%',
-  padding: 'space.200',
-  backgroundColor: 'elevation.surface.raised',
-  borderRadius: 'radius.medium',
-  borderWidth: 'border.width',
-  borderStyle: 'solid',
-  borderColor: 'color.border',
-});
-
-const kpiDangerStyle = xcss({
-  width: '100%',
-  padding: 'space.200',
-  backgroundColor: 'color.background.danger',
-  borderRadius: 'radius.medium',
-  borderWidth: 'border.width',
-  borderStyle: 'solid',
-  borderColor: 'color.border.danger',
-});
-
-const kpiWarningStyle = xcss({
-  width: '100%',
-  padding: 'space.200',
-  backgroundColor: 'color.background.warning',
-  borderRadius: 'radius.medium',
-  borderWidth: 'border.width',
-  borderStyle: 'solid',
-  borderColor: 'color.border.warning',
-});
-
-const kpiSuccessStyle = xcss({
-  width: '100%',
-  padding: 'space.200',
-  backgroundColor: 'color.background.success',
-  borderRadius: 'radius.medium',
-  borderWidth: 'border.width',
-  borderStyle: 'solid',
-  borderColor: 'color.border.success',
-});
-
-const cardStyle = xcss({
-  padding: 'space.200',
-  backgroundColor: 'elevation.surface.raised',
-  borderRadius: 'radius.medium',
-  borderWidth: 'border.width',
-  borderStyle: 'solid',
-  borderColor: 'color.border',
-});
 
 function statusAppearance(status: BusFactorStatus): 'removed' | 'moved' | 'success' {
   if (status === 'Critical SPOF') return 'removed';

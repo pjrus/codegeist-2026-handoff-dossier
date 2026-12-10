@@ -27,7 +27,6 @@ import {
   TagGroup,
   Text,
   TextArea,
-  xcss,
 } from '@forge/react';
 import {
   BulkDraftRunbooksResult,
@@ -37,6 +36,13 @@ import {
   JiraUser,
   TribalKnowledgeGap,
 } from '../engine/types';
+import {
+  cardRowStyle as cardStyle,
+  kpiDangerStyle,
+  kpiNeutralStyle,
+  kpiSuccessStyle,
+  kpiWarningStyle,
+} from './styles';
 
 interface TribalGapsTabProps {
   preview: HandoffPreview | null;
@@ -56,55 +62,6 @@ interface SpacePageOption {
   url: string;
   spaceKey?: string;
 }
-
-const kpiNeutralStyle = xcss({
-  width: '100%',
-  padding: 'space.200',
-  backgroundColor: 'elevation.surface.raised',
-  borderRadius: 'radius.medium',
-  borderWidth: 'border.width',
-  borderStyle: 'solid',
-  borderColor: 'color.border',
-});
-
-const kpiDangerStyle = xcss({
-  width: '100%',
-  padding: 'space.200',
-  backgroundColor: 'color.background.danger',
-  borderRadius: 'radius.medium',
-  borderWidth: 'border.width',
-  borderStyle: 'solid',
-  borderColor: 'color.border.danger',
-});
-
-const kpiWarningStyle = xcss({
-  width: '100%',
-  padding: 'space.200',
-  backgroundColor: 'color.background.warning',
-  borderRadius: 'radius.medium',
-  borderWidth: 'border.width',
-  borderStyle: 'solid',
-  borderColor: 'color.border.warning',
-});
-
-const kpiSuccessStyle = xcss({
-  width: '100%',
-  padding: 'space.200',
-  backgroundColor: 'color.background.success',
-  borderRadius: 'radius.medium',
-  borderWidth: 'border.width',
-  borderStyle: 'solid',
-  borderColor: 'color.border.success',
-});
-
-const cardStyle = xcss({
-  padding: 'space.200',
-  backgroundColor: 'elevation.surface.raised',
-  borderRadius: 'radius.medium',
-  borderWidth: 'border.width',
-  borderStyle: 'solid',
-  borderColor: 'color.border',
-});
 
 export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
   preview,

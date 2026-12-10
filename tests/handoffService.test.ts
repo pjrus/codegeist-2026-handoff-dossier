@@ -1,0 +1,327 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  assertSafeKey,
+  buildConfluenceUrl,
+  escapeQueryLiteral,
+} from '../src/engine/queryUtils';
+import { computeRiskScore, isHighOrActiveIssue } from '../src/engine/scoring';
+import { ExecutedHandoffPlan, JiraIssueSnapshot, JiraUser } from '../src/engine/types';
+
+const mockJira = vi.hoisted(() => ({
+  getCurrentUser: vi.fn(),
+  listJiraProjects: vi.fn(),
+  listAssignableUsers: vi.fn(),
+  fetchOpenIssuesForUser: vi.fn(),
+  fetchOpenIssuesForProject: vi.fn(),
+  fetchSingleIssue: vi.fn(),
+  countOpenWipByAssignee: vi.fn(),
+  reassignJiraIssue: vi.fn(),
+  postJiraComment: vi.fn(),
+  findOpenContinuityGapTask: vi.fn(),
+  createContinuityGapJiraTask: vi.fn(),
+  linkConfluencePageToJiraIssue: vi.fn(),
+  createBackupDocReviewJiraTask: vi.fn(),
+}));
+
+const mockConfluence = vi.hoisted(() => ({
+  listConfluenceSpaces: vi.fn(),
+  fetchConfluencePagesForUser: vi.fn(),
+  publishConfluenceHandoffDossier: vi.fn(),
+  listConfluencePagesBySpaceKey: vi.fn(),
+  createConfluenceRunbookStub: vi.fn(),
+}));
+
+const mockTwg = vi.hoisted(() => ({
+  fetchTeamworkGraphContext: vi.fn(),
+}));
+
+const mockHistory = vi.hoisted(() => ({
+  listHandoffHistory: vi.fn(),
+  saveHandoffPlan: vi.fn(),
+  getHandoffPlanById: vi.fn(),
+}));
+
+vi.mock('../src/engine/jiraClient', () => mockJira);
+vi.mock('../src/engine/confluenceClient', () => mockConfluence);
+vi.mock('../src/engine/twgClient', () => mockTwg);
+vi.mock('../src/engine/historyStore', () => mockHistory);
+
+import {
+  analyzeTeamBusFactor,
+  analyzeUserHandoff,
+  createContinuityGapMitigationTask,
+  executeBatchHandoff,
+  getWelcomeBackDiff,
+  reclaimHandoffTickets,
+} from '../src/engine/handoffService';
+
+const alex: JiraUser = { accountId: 'acc-alex', displayName: 'Alex Rivera' };
+const maya: JiraUser = { accountId: 'acc-maya', displayName: 'Maya Chen' };
+const sam: JiraUser = { accountId: 'acc-sam', displayName: 'Sam Patel' };
+
+function makeIssue(overrides: Partial<JiraIssueSnapshot> = {}): JiraIssueSnapshot {
+  return {
+    id: '101',
+    key: 'REL-1',
+    summary: 'Enterprise Renewal',
+    projectKey: 'REL',
+    status: 'In Progress',
+    statusCategory: 'indeterminate',
+    priority: 'High',
+    updated: '2026-12-09T10:00:00Z',
+    assignee: alex,
+    comments: [],
+    links: [],
+    remoteConfluencePageIds: [],
+    remoteConfluenceLinks: [],
+    docsChecked: true,
+    watcherCount: 1,
+    ...overrides,
+  };
+}
+
+describe('Query safety & URL helpers', () => {
+  it('escapes quotes and backslashes for JQL/CQL literals', () => {
+    expect(escapeQueryLiteral('DEMO" OR project is not EMPTY')).toBe(
+      'DEMO\\" OR project is not EMPTY'
+    );
+    expect(escapeQueryLiteral('a\\b\nc')).toBe('a\\\\b c');
+  });
+
+  it('rejects unsafe Jira project / Confluence space keys', () => {
+    expect(assertSafeKey('REL_2026', 'project key')).toBe('REL_2026');
+    expect(() => assertSafeKey('REL" OR 1=1', 'project key')).toThrow(/Invalid project key/);
+  });
+
+  it('preserves /wiki prefix when Confluence v2 omits _links.base', () => {
+    expect(buildConfluenceUrl('', '/spaces/ENG/pages/123')).toBe('/wiki/spaces/ENG/pages/123');
+    expect(buildConfluenceUrl('https://demo.atlassian.net/wiki', '/spaces/ENG/pages/123')).toBe(
+      'https://demo.atlassian.net/wiki/spaces/ENG/pages/123'
+    );
+  });
+});
+
+describe('Priority consistency between Risk Score and Tribal Gap detection', () => {
+  it('treats Blocker and Critical To-Do issues consistently in both computeRiskScore and isHighOrActiveIssue', () => {
+    const blockerTodo = makeIssue({
+      status: 'To Do',
+      statusCategory: 'new',
+      priority: 'Blocker',
+    });
+    expect(isHighOrActiveIssue(blockerTodo)).toBe(true);
+    const { riskFactors } = computeRiskScore(blockerTodo, 0);
+    expect(riskFactors.some((f) => f.label.includes('No linked Confluence spec'))).toBe(true);
+  });
+});
+
+describe('Handoff service orchestration', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockJira.getCurrentUser.mockResolvedValue(alex);
+    mockJira.listAssignableUsers.mockResolvedValue([alex, maya, sam]);
+    mockJira.countOpenWipByAssignee.mockResolvedValue({ 'acc-maya': 1, 'acc-sam': 4 });
+    mockConfluence.fetchConfluencePagesForUser.mockResolvedValue({ available: true, pages: [] });
+    mockTwg.fetchTeamworkGraphContext.mockResolvedValue({
+      edges: [],
+      connectedWorkItemCount: 0,
+      connected: false,
+    });
+    mockHistory.saveHandoffPlan.mockResolvedValue(undefined);
+  });
+
+  it('counts a teammate-authored linked Confluence page as documented (even when absent from user top-50 pages)', async () => {
+    const documentedByTeammate = makeIssue({
+      key: 'REL-10',
+      remoteConfluencePageIds: ['9999'],
+      remoteConfluenceLinks: [
+        {
+          pageId: '9999',
+          title: 'Maya Architecture Runbook',
+          url: 'https://demo.atlassian.net/wiki/spaces/ENG/pages/9999',
+        },
+      ],
+    });
+    mockJira.fetchOpenIssuesForUser.mockResolvedValue([documentedByTeammate]);
+
+    const preview = await analyzeUserHandoff('acc-alex', 'REL');
+    expect(preview.tickets[0].linkedPages).toHaveLength(1);
+    expect(preview.tickets[0].linkedPages[0].title).toBe('Maya Architecture Runbook');
+    expect(preview.tickets[0].hasTribalKnowledgeGap).toBe(false);
+    expect(preview.tribalKnowledgeGapCount).toBe(0);
+  });
+
+  it('executes batch handoff, tolerates per-ticket Jira failures, publishes dossier, and saves plan', async () => {
+    mockJira.fetchOpenIssuesForUser.mockResolvedValue([
+      makeIssue({ key: 'REL-1', summary: 'Ticket One' }),
+      makeIssue({ key: 'REL-2', summary: 'Ticket Two' }),
+    ]);
+    mockTwg.fetchTeamworkGraphContext.mockResolvedValue({
+      edges: [
+        {
+          sourceAccountId: 'acc-alex',
+          targetAccountId: 'acc-maya',
+          weight: 2,
+          relationType: 'TEAM_COLLABORATOR',
+        },
+      ],
+      connectedWorkItemCount: 2,
+      connected: true,
+    });
+    mockJira.reassignJiraIssue
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('Permission denied'));
+    mockJira.postJiraComment.mockResolvedValue(undefined);
+    mockConfluence.publishConfluenceHandoffDossier.mockResolvedValue({
+      id: 'page-55',
+      title: 'Baton Handoff Dossier — Alex Rivera (2026-12-10 1600)',
+      url: 'https://demo.atlassian.net/wiki/spaces/ENG/pages/55',
+    });
+
+    const plan = await executeBatchHandoff({
+      outgoingAccountId: 'acc-alex',
+      projectKey: 'REL',
+      spaceId: 'space-1',
+      assignments: [
+        { issueKey: 'REL-1', newAssigneeAccountId: 'acc-maya' },
+        { issueKey: 'REL-2', newAssigneeAccountId: 'acc-sam' },
+      ],
+    });
+
+    expect(plan.reassignedCount).toBe(1);
+    expect(plan.tickets).toHaveLength(2);
+    expect(plan.tickets[1].error).toContain('Permission denied');
+    expect(plan.confluenceDossierUrl).toContain('/pages/55');
+    expect(plan.twgIngested).toBe(true);
+    expect(mockHistory.saveHandoffPlan).toHaveBeenCalledTimes(1);
+  });
+
+  it('prevents duplicate Continuity Gap Mitigation tasks when an open task already exists', async () => {
+    mockJira.findOpenContinuityGapTask.mockResolvedValue({
+      key: 'REL-88',
+      summary: '[Baton Continuity] Existing Gap Task',
+    });
+
+    const res = await createContinuityGapMitigationTask({
+      projectKey: 'REL',
+      targetAccountId: 'acc-alex',
+      targetDisplayName: 'Alex Rivera',
+      assigneeAccountId: 'acc-maya',
+      summary: '[Baton Continuity] New Task',
+      undocumentedTicketKeys: ['REL-1'],
+      soloDocTitles: [],
+    });
+
+    expect(res.created).toBe(false);
+    expect(res.duplicateFound).toBe(true);
+    expect(res.issueKey).toBe('REL-88');
+    expect(mockJira.createContinuityGapJiraTask).not.toHaveBeenCalled();
+  });
+
+  it('computes Welcome Back diff and reclaims only still-open tickets', async () => {
+    const savedPlan: ExecutedHandoffPlan = {
+      id: 'plan-1',
+      executedAt: '2026-12-01T00:00:00Z',
+      executedByAccountId: 'acc-maya',
+      outgoingAccountId: 'acc-alex',
+      outgoingDisplayName: 'Alex Rivera',
+      totalTickets: 2,
+      reassignedCount: 2,
+      criticalOrHighRiskCount: 1,
+      tribalKnowledgeGapCount: 0,
+      twgIngested: false,
+      tickets: [
+        {
+          issueKey: 'REL-1',
+          summary: 'Done while away',
+          riskLevel: 'High',
+          riskScore: 60,
+          newAssigneeAccountId: 'acc-maya',
+          newAssigneeDisplayName: 'Maya Chen',
+          reassigned: true,
+          commentPosted: true,
+        },
+        {
+          issueKey: 'REL-2',
+          summary: 'Still in progress',
+          riskLevel: 'Medium',
+          riskScore: 30,
+          newAssigneeAccountId: 'acc-maya',
+          newAssigneeDisplayName: 'Maya Chen',
+          reassigned: true,
+          commentPosted: true,
+        },
+      ],
+    };
+    mockHistory.getHandoffPlanById.mockResolvedValue(savedPlan);
+    mockJira.fetchSingleIssue
+      .mockResolvedValueOnce(
+        makeIssue({ key: 'REL-1', status: 'Done', statusCategory: 'done', assignee: maya })
+      )
+      .mockResolvedValueOnce(
+        makeIssue({
+          key: 'REL-2',
+          status: 'In Progress',
+          statusCategory: 'indeterminate',
+          assignee: maya,
+          comments: [
+            {
+              authorAccountId: 'acc-maya',
+              authorDisplayName: 'Maya Chen',
+              created: '2026-12-05T12:00:00Z',
+              excerpt: 'Waiting on legal review',
+            },
+          ],
+        })
+      );
+    mockJira.reassignJiraIssue.mockResolvedValue(undefined);
+    mockJira.postJiraComment.mockResolvedValue(undefined);
+
+    const diff = await getWelcomeBackDiff('plan-1');
+    expect(diff.resolvedCount).toBe(1);
+    expect(diff.stillOpenCount).toBe(1);
+    expect(diff.totalNewComments).toBe(1);
+
+    mockJira.fetchSingleIssue
+      .mockResolvedValueOnce(
+        makeIssue({ key: 'REL-1', status: 'Done', statusCategory: 'done', assignee: maya })
+      )
+      .mockResolvedValueOnce(
+        makeIssue({ key: 'REL-2', status: 'In Progress', statusCategory: 'indeterminate', assignee: maya })
+      );
+    const reclaim = await reclaimHandoffTickets({ planId: 'plan-1' });
+    expect(reclaim.reclaimedKeys).toEqual(['REL-2']);
+    expect(mockJira.reassignJiraIssue).toHaveBeenCalledWith('REL-2', 'acc-alex');
+  });
+
+  it('scans full teammate workload for Bus Factor backup ranking and skips unchecked docs', async () => {
+    mockJira.fetchOpenIssuesForProject.mockResolvedValue([
+      makeIssue({ key: 'REL-1', assignee: alex, comments: [], docsChecked: true }),
+      makeIssue({
+        key: 'REL-2',
+        assignee: alex,
+        docsChecked: false, // Past scan budget -> should NOT be falsely marked undocumented
+        comments: [
+          {
+            authorAccountId: 'acc-maya',
+            authorDisplayName: 'Maya Chen',
+            created: '2026-12-08T10:00:00Z',
+            excerpt: 'Covered the runbook step',
+          },
+          {
+            authorAccountId: 'acc-maya',
+            authorDisplayName: 'Maya Chen',
+            created: '2026-12-09T10:00:00Z',
+            excerpt: 'Ready to back up',
+          },
+        ],
+      }),
+    ]);
+
+    const report = await analyzeTeamBusFactor('REL');
+    const alexRow = report.members.find((m) => m.accountId === 'acc-alex');
+    expect(alexRow).toBeDefined();
+    expect(alexRow?.undocumentedTicketKeys).toEqual(['REL-1']);
+    expect(alexRow?.topBackup?.accountId).toBe('acc-maya');
+    expect(alexRow?.topBackup?.score).toBeGreaterThanOrEqual(8);
+  });
+});

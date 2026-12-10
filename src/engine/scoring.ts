@@ -21,6 +21,20 @@ export function mapScoreToRiskLevel(score: number): RiskLevel {
 }
 
 /**
+ * Shared rule for whether an issue is active or high-priority enough to require linked Confluence docs.
+ */
+export function isHighOrActiveIssue(issue: JiraIssueSnapshot): boolean {
+  const priorityNorm = (issue.priority || 'Medium').toLowerCase();
+  return (
+    issue.statusCategory.toLowerCase() === 'indeterminate' ||
+    priorityNorm === 'highest' ||
+    priorityNorm === 'high' ||
+    priorityNorm === 'blocker' ||
+    priorityNorm === 'critical'
+  );
+}
+
+/**
  * Deterministic Handoff Risk Score (0-100) computed from Jira + Confluence signals.
  */
 export function computeRiskScore(
@@ -63,11 +77,7 @@ export function computeRiskScore(
     });
   }
 
-  const isActiveOrHigh =
-    issue.statusCategory.toLowerCase() === 'indeterminate' ||
-    priorityNorm === 'highest' ||
-    priorityNorm === 'high';
-  if (linkedPagesCount === 0 && isActiveOrHigh) {
+  if (linkedPagesCount === 0 && isHighOrActiveIssue(issue)) {
     factors.push({ label: 'No linked Confluence spec (tribal knowledge risk)', points: 15 });
   }
 
@@ -341,6 +351,46 @@ export function computeWalkAwayRiskScore(params: {
   else if (clamped >= 40) status = 'Elevated';
 
   return { walkAwayRiskScore: clamped, status, riskDrivers };
+}
+
+/**
+ * Ranks backup candidates across ALL of a teammate's open issues (for Bus Factor Radar),
+ * aggregating comment collaboration across their entire workload plus WIP balance.
+ */
+export function rankTeamMemberBackup(
+  ownedIssues: JiraIssueSnapshot[],
+  teamMembers: JiraUser[],
+  wipByAccountId: Record<string, number>,
+  ownerAccountId: string
+): { accountId: string; displayName: string; score: number } | undefined {
+  const candidates = teamMembers.filter((m) => m.accountId !== ownerAccountId);
+  if (candidates.length === 0 || ownedIssues.length === 0) return undefined;
+
+  const scored = candidates.map((member) => {
+    let totalComments = 0;
+    let issuesCollaboratedOn = 0;
+    for (const issue of ownedIssues) {
+      const count = issue.comments.filter((c) => c.authorAccountId === member.accountId).length;
+      if (count > 0 || issue.reporter?.accountId === member.accountId) {
+        issuesCollaboratedOn += 1;
+        totalComments += count;
+      }
+    }
+    const currentWip = wipByAccountId[member.accountId] ?? 0;
+    const wipPenalty = Math.min(10, Math.floor(currentWip / 2));
+    const rawScore = totalComments * 4 + issuesCollaboratedOn * 3;
+    const score = Math.max(0, rawScore - wipPenalty);
+    return {
+      accountId: member.accountId,
+      displayName: member.displayName,
+      score,
+      currentWip,
+    };
+  });
+
+  scored.sort((a, b) => b.score - a.score || a.currentWip - b.currentWip);
+  const top = scored[0];
+  return top ? { accountId: top.accountId, displayName: top.displayName, score: top.score } : undefined;
 }
 
 /**
