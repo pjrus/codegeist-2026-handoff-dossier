@@ -238,6 +238,7 @@ export interface ExecutedHandoffPlan {
   reclaimedAt?: string;
   reclaimedIssueKeys?: string[];
   rolledBackAt?: string;
+  rolledBackIssueKeys?: string[];
   rolledBackByAccountId?: string;
   rolledBackByDisplayName?: string;
   acknowledgments?: Record<string, HandoffAcknowledgment>;
@@ -250,6 +251,7 @@ export interface WelcomeBackTicketDiff {
   summary: string;
   currentStatus: string;
   isDone: boolean;
+  alreadyReclaimed?: boolean;
   currentAssigneeName: string;
   newCommentsCount: number;
   latestCommentExcerpt?: string;
@@ -261,6 +263,8 @@ export interface WelcomeBackDiff {
   executedAt: string;
   resolvedCount: number;
   stillOpenCount: number;
+  reclaimableCount: number;
+  isFullyReclaimed?: boolean;
   totalNewComments: number;
   tickets: WelcomeBackTicketDiff[];
 }
@@ -372,5 +376,4 @@ export interface ConfluencePageContinuity {
   isSoloMaintained: boolean;
   contributors: ConfluencePageContributor[];
   projects: JiraProjectSummary[];
-  users: JiraUser[];
 }

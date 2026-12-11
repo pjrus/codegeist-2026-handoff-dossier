@@ -68,16 +68,21 @@ vi.mock('@forge/api', () => ({
 
 import {
   buildPlanKey,
+  clearActiveIssuePointer,
   findLatestActivePlanForIssue,
+  findLatestActivePlanForUser,
   getHandoffPlanById,
+  hydratePlans,
   listHandoffHistory,
   markPlanTwgIngested,
+  queryHandoffPlans,
   saveHandoffPlan,
   saveTicketAcknowledgment,
 } from '../src/engine/historyStore';
 import {
   buildAdfDoc,
   countOpenWipByAssignee,
+  createBackupDocReviewJiraTask,
   fetchIssuesByKeys,
   fetchOpenIssuesForUser,
   linkConfluencePageToJiraIssue,
@@ -243,6 +248,125 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
     expect(await findLatestActivePlanForIssue('REL-1')).toBeUndefined();
     expect((await findLatestActivePlanForIssue('REL-2'))?.id).toBe(plan.id);
   });
+
+  it('clears active-issue pointers for partially rolled-back tickets and supports clearActiveIssuePointer', async () => {
+    const plan: ExecutedHandoffPlan = {
+      ...makePlan('plan-partial-rb', '2026-12-10T10:00:00.000Z'),
+      totalTickets: 2,
+      reassignedCount: 2,
+      tickets: [
+        {
+          issueKey: 'REL-1',
+          summary: 'Ticket 1',
+          riskLevel: 'High',
+          riskScore: 60,
+          newAssigneeAccountId: 'acc-maya',
+          newAssigneeDisplayName: 'Maya Chen',
+          reassigned: true,
+          commentPosted: true,
+        },
+        {
+          issueKey: 'REL-2',
+          summary: 'Ticket 2',
+          riskLevel: 'High',
+          riskScore: 55,
+          newAssigneeAccountId: 'acc-sam',
+          newAssigneeDisplayName: 'Sam Patel',
+          reassigned: true,
+          commentPosted: true,
+        },
+      ],
+    };
+
+    await saveHandoffPlan(plan);
+    await saveHandoffPlan({ ...plan, rolledBackIssueKeys: ['REL-1'] });
+    expect(await findLatestActivePlanForIssue('REL-1')).toBeUndefined();
+    expect((await findLatestActivePlanForIssue('REL-2'))?.id).toBe(plan.id);
+
+    await clearActiveIssuePointer('rel-2');
+    expect(await findLatestActivePlanForIssue('REL-2')).toBeUndefined();
+  });
+
+  it('normalizes lowercase issue keys for active-issue lookup and per-ticket acknowledgments', async () => {
+    const plan = makePlan('plan-case', '2026-12-10T10:00:00.000Z', 'REL-42');
+    await saveHandoffPlan(plan);
+
+    const found = await findLatestActivePlanForIssue('  rel-42 ');
+    expect(found?.id).toBe('plan-case');
+
+    await saveTicketAcknowledgment(plan.id, {
+      issueKey: 'rel-42',
+      acknowledgedByAccountId: 'acc-maya',
+      acknowledgedByDisplayName: 'Maya Chen',
+      acknowledgedAt: '2026-12-10T11:00:00.000Z',
+    });
+
+    const loaded = await getHandoffPlanById(plan.id);
+    expect(loaded?.acknowledgments?.['REL-42']?.issueKey).toBe('REL-42');
+    expect(loaded?.acknowledgments?.['REL-42']?.acknowledgedByAccountId).toBe('acc-maya');
+  });
+
+  it('maintains per-user active plan pointer across >50 other plans and clears on rollback or reclaim', async () => {
+    const alexPlan: ExecutedHandoffPlan = {
+      ...makePlan('plan-alex-active', '2026-01-01T00:00:00.000Z', 'REL-100'),
+      outgoingAccountId: '712020:alex-uuid-1234',
+    };
+    await saveHandoffPlan(alexPlan);
+
+    // 55 plans in other departments
+    for (let i = 0; i < 55; i++) {
+      const ts = new Date(Date.UTC(2026, 5, 1, 0, i)).toISOString();
+      await saveHandoffPlan({
+        ...makePlan(`plan-other-${i}`, ts, `OPS-${i}`),
+        outgoingAccountId: `acc-other-${i}`,
+        projectKey: 'OPS',
+      });
+    }
+
+    mockKvs.query.mockClear();
+    const found = await findLatestActivePlanForUser('712020:alex-uuid-1234');
+    expect(found?.id).toBe('plan-alex-active');
+
+    // Reclaiming clears the user-active pointer
+    await saveHandoffPlan({ ...alexPlan, reclaimedAt: '2026-06-05T00:00:00.000Z' });
+    expect(await findLatestActivePlanForUser('712020:alex-uuid-1234')).toBeUndefined();
+  });
+
+  it('queryHandoffPlans paginates raw pages without ack queries and hydratePlans skips rolled-back plans', async () => {
+    const activePlan = makePlan('plan-active', '2026-12-10T12:00:00.000Z', 'REL-1');
+    const rolledBackPlan: ExecutedHandoffPlan = {
+      ...makePlan('plan-rb', '2026-12-10T11:00:00.000Z', 'REL-2'),
+      rolledBackAt: '2026-12-10T11:30:00.000Z',
+    };
+    await saveHandoffPlan(activePlan);
+    await saveHandoffPlan(rolledBackPlan);
+    await saveTicketAcknowledgment(activePlan.id, {
+      issueKey: 'REL-1',
+      acknowledgedByAccountId: 'acc-maya',
+      acknowledgedByDisplayName: 'Maya Chen',
+      acknowledgedAt: '2026-12-10T12:05:00.000Z',
+    });
+
+    mockKvs.query.mockClear();
+    const page1 = await queryHandoffPlans({ limit: 1 });
+    expect(page1.plans).toHaveLength(1);
+    expect(page1.plans[0].id).toBe('plan-active');
+    expect(page1.plans[0].acknowledgments).toBeUndefined();
+    expect(page1.nextCursor).toBeDefined();
+    // Only 1 query call (plans page), zero ack hydration queries
+    expect(mockKvs.query).toHaveBeenCalledTimes(1);
+
+    const page2 = await queryHandoffPlans({ limit: 1, cursor: page1.nextCursor });
+    expect(page2.plans).toHaveLength(1);
+    expect(page2.plans[0].id).toBe('plan-rb');
+
+    mockKvs.query.mockClear();
+    const hydrated = await hydratePlans([...page1.plans, ...page2.plans]);
+    expect(hydrated[0].acknowledgments?.['REL-1']?.acknowledgedByAccountId).toBe('acc-maya');
+    expect(hydrated[1].acknowledgments).toBeUndefined();
+    // Only 1 ack query (for activePlan); rolledBackPlan was skipped
+    expect(mockKvs.query).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {
@@ -376,6 +500,91 @@ describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {
     const issues = await fetchIssuesByKeys(['REL-1', 'REL-2'], { includeRemoteLinks: false });
     expect(issues.map((i) => i.key)).toEqual(['REL-1', 'REL-2']);
     expect(mockRequestJira).toHaveBeenCalledTimes(1);
+  });
+
+  it('listAssignableUsers uses multiProjectSearch org-wide (chunking projectKeys) and falls back to users/search on failure', async () => {
+    // 1. Explicit projectKeys > 20 -> chunks into 2 multiProjectSearch calls, never calls /users/search
+    const keys = Array.from({ length: 22 }, (_, i) => `P${i + 1}`);
+    mockRequestJira
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [
+          { accountId: 'u-1', displayName: 'Alice', accountType: 'atlassian', active: true },
+        ],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [
+          { accountId: 'u-1', displayName: 'Alice', accountType: 'atlassian', active: true },
+          { accountId: 'u-2', displayName: 'Bob', accountType: 'atlassian', active: true },
+        ],
+      });
+
+    const chunkedUsers = await listAssignableUsers(undefined, keys);
+    expect(chunkedUsers.map((u) => u.accountId)).toEqual(['u-1', 'u-2']);
+    expect(mockRequestJira).toHaveBeenCalledTimes(2);
+    expect(String(mockRequestJira.mock.calls[0][0])).toContain('/user/assignable/multiProjectSearch?projectKeys=');
+    expect(String(mockRequestJira.mock.calls[1][0])).toContain('projectKeys=P21,P22');
+
+    // 2. No projectKey & no projectKeys -> queries visible projects, falls back to /users/search when multiProjectSearch fails
+    vi.clearAllMocks();
+    mockRequestJira
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          values: [{ id: '1', key: 'REL', name: 'Baton' }],
+          isLast: true,
+        }),
+      })
+      .mockResolvedValueOnce({ ok: false, status: 403 })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [
+          { accountId: 'u-fallback', displayName: 'Fallback User', accountType: 'atlassian', active: true },
+        ],
+      });
+
+    const fallbackUsers = await listAssignableUsers();
+    expect(fallbackUsers.map((u) => u.accountId)).toEqual(['u-fallback']);
+    expect(String(mockRequestJira.mock.calls[0][0])).toContain('/rest/api/3/project/search');
+    expect(String(mockRequestJira.mock.calls[1][0])).toContain('/user/assignable/multiProjectSearch?projectKeys=REL');
+    expect(String(mockRequestJira.mock.calls[2][0])).toContain('/rest/api/3/users/search');
+  });
+
+  it('createBackupDocReviewJiraTask links the Confluence page even when pageUrl is empty', async () => {
+    mockRequestJira
+      // 1. resolveProjectIssueTypeName
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ issueTypes: [{ name: 'Task', subtask: false }] }),
+      })
+      // 2. POST /rest/api/3/issue
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ key: 'REL-500' }),
+      })
+      // 3. getSiteBaseUrl inside linkConfluencePageToJiraIssue
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ baseUrl: 'https://demo.atlassian.net' }),
+      })
+      // 4. POST /rest/api/3/issue/REL-500/remotelink
+      .mockResolvedValueOnce({ ok: true, text: async () => '' });
+
+    const created = await createBackupDocReviewJiraTask({
+      projectKey: 'REL',
+      pageId: '12345',
+      pageTitle: 'Solo Runbook',
+      pageUrl: '',
+      assigneeAccountId: 'acc-maya',
+      outgoingDisplayName: 'Alex Rivera',
+    });
+
+    expect(created.key).toBe('REL-500');
+    expect(mockRequestJira).toHaveBeenCalledTimes(4);
+    expect(String(mockRequestJira.mock.calls[3][0])).toContain('/rest/api/3/issue/REL-500/remotelink');
+    const linkBody = JSON.parse(String((mockRequestJira.mock.calls[3][1] as { body: string }).body));
+    expect(linkBody.object.url).toBe('https://demo.atlassian.net/wiki/pages/12345');
   });
 });
 

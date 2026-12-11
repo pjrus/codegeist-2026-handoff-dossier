@@ -24,7 +24,7 @@ export function getPlanParticipantAccountIds(plan: ExecutedHandoffPlan): string[
   for (const id of [
     plan.outgoingAccountId,
     plan.executedByAccountId,
-    ...plan.tickets.map((t) => t.newAssigneeAccountId),
+    ...plan.tickets.filter((t) => t.reassigned).map((t) => t.newAssigneeAccountId),
   ]) {
     const trimmed = id?.trim();
     if (trimmed) ids.add(trimmed);

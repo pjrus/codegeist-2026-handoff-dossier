@@ -201,50 +201,128 @@ export async function listJiraProjects(): Promise<JiraProjectSummary[]> {
 const SYSTEM_SERVICE_NAME_RE =
   /^(oneatlassian|automation for jira|jira service|bitbucket\d*|confluence\d*|atlassian\s+(bot|assist|service))/i;
 const MAX_USER_PAGES = 5;
+const MULTI_PROJECT_CHUNK_SIZE = 20;
+const MAX_MULTI_PROJECT_CHUNKS = 3;
 
-export async function listAssignableUsers(projectKey?: string): Promise<JiraUser[]> {
+function addValidUsers(
+  raw: Array<Record<string, unknown>>,
+  usersById: Map<string, JiraUser>
+): void {
+  for (const u of raw) {
+    const name = String(u.displayName ?? '');
+    const accountId = String(u.accountId ?? '');
+    if (
+      accountId &&
+      u.accountType === 'atlassian' &&
+      u.active !== false &&
+      !SYSTEM_SERVICE_NAME_RE.test(name.trim()) &&
+      !usersById.has(accountId)
+    ) {
+      usersById.set(accountId, {
+        accountId,
+        displayName: name || 'Unknown User',
+        emailAddress: typeof u.emailAddress === 'string' ? u.emailAddress : undefined,
+      });
+    }
+  }
+}
+
+export async function listAssignableUsers(
+  projectKey?: string,
+  projectKeys?: string[]
+): Promise<JiraUser[]> {
   const safeProject = projectKey ? assertSafeKey(projectKey, 'Jira project key') : undefined;
-  const pageSize = safeProject ? 50 : 100;
   const usersById = new Map<string, JiraUser>();
-  let startAt = 0;
 
-  for (let page = 0; page < MAX_USER_PAGES; page++) {
-    const res = safeProject
-      ? await api
-          .asUser()
-          .requestJira(
-            route`/rest/api/3/user/assignable/search?project=${safeProject}&maxResults=${pageSize}&startAt=${startAt}`
-          )
-      : await api
-          .asUser()
-          .requestJira(
-            route`/rest/api/3/users/search?maxResults=${pageSize}&startAt=${startAt}`
-          );
+  if (safeProject) {
+    const pageSize = 50;
+    let startAt = 0;
+    for (let page = 0; page < MAX_USER_PAGES; page++) {
+      const res = await api
+        .asUser()
+        .requestJira(
+          route`/rest/api/3/user/assignable/search?project=${safeProject}&maxResults=${pageSize}&startAt=${startAt}`
+        );
+      if (!res.ok) break;
+      const raw = (await res.json()) as Array<Record<string, unknown>>;
+      if (!Array.isArray(raw) || raw.length === 0) break;
+      addValidUsers(raw, usersById);
+      if (raw.length < pageSize) break;
+      startAt += raw.length;
+    }
+    return Array.from(usersById.values());
+  }
 
-    if (!res.ok) break;
-    const raw = (await res.json()) as Array<Record<string, unknown>>;
-    if (!Array.isArray(raw) || raw.length === 0) break;
+  // Org-wide mode: prefer Jira's multiProjectSearch across visible projects so non-assignable
+  // org accounts (e.g. Confluence-only / inactive-in-Jira users) are excluded.
+  let targetProjectKeys: string[] = [];
+  if (projectKeys && projectKeys.length > 0) {
+    targetProjectKeys = Array.from(
+      new Set(
+        projectKeys
+          .map((k) => k?.trim())
+          .filter((k): k is string => Boolean(k))
+          .map((k) => assertSafeKey(k, 'Jira project key'))
+      )
+    );
+  } else {
+    const visibleProjects = await listJiraProjects().catch(() => []);
+    targetProjectKeys = Array.from(
+      new Set(
+        visibleProjects
+          .map((p) => p.key?.trim())
+          .filter((k): k is string => Boolean(k))
+          .filter((k) => /^[A-Za-z0-9_-]{1,32}$/.test(k))
+      )
+    );
+  }
 
-    for (const u of raw) {
-      const name = String(u.displayName ?? '');
-      const accountId = String(u.accountId ?? '');
-      if (
-        accountId &&
-        u.accountType === 'atlassian' &&
-        u.active !== false &&
-        !SYSTEM_SERVICE_NAME_RE.test(name.trim()) &&
-        !usersById.has(accountId)
-      ) {
-        usersById.set(accountId, {
-          accountId,
-          displayName: name || 'Unknown User',
-          emailAddress: typeof u.emailAddress === 'string' ? u.emailAddress : undefined,
-        });
+  let anyMultiSearchSucceeded = false;
+  if (targetProjectKeys.length > 0) {
+    const maxProjects = MULTI_PROJECT_CHUNK_SIZE * MAX_MULTI_PROJECT_CHUNKS;
+    const cappedKeys = targetProjectKeys.slice(0, maxProjects);
+    const pageSize = 50;
+
+    for (let i = 0; i < cappedKeys.length; i += MULTI_PROJECT_CHUNK_SIZE) {
+      const chunkKeys = cappedKeys.slice(i, i + MULTI_PROJECT_CHUNK_SIZE).join(',');
+      let startAt = 0;
+
+      for (let page = 0; page < MAX_USER_PAGES; page++) {
+        try {
+          const res = await api
+            .asUser()
+            .requestJira(
+              route`/rest/api/3/user/assignable/multiProjectSearch?projectKeys=${chunkKeys}&maxResults=${pageSize}&startAt=${startAt}`
+            );
+          if (!res.ok) break;
+          anyMultiSearchSucceeded = true;
+          const raw = (await res.json()) as Array<Record<string, unknown>>;
+          if (!Array.isArray(raw) || raw.length === 0) break;
+          addValidUsers(raw, usersById);
+          if (raw.length < pageSize) break;
+          startAt += raw.length;
+        } catch {
+          break;
+        }
       }
     }
+  }
 
-    if (raw.length < pageSize) break;
-    startAt += raw.length;
+  // Fall back to /rest/api/3/users/search only when no projects exist or multiProjectSearch fails/yields nothing
+  if (!anyMultiSearchSucceeded || usersById.size === 0) {
+    const pageSize = 100;
+    let startAt = 0;
+    for (let page = 0; page < MAX_USER_PAGES; page++) {
+      const res = await api
+        .asUser()
+        .requestJira(route`/rest/api/3/users/search?maxResults=${pageSize}&startAt=${startAt}`);
+      if (!res.ok) break;
+      const raw = (await res.json()) as Array<Record<string, unknown>>;
+      if (!Array.isArray(raw) || raw.length === 0) break;
+      addValidUsers(raw, usersById);
+      if (raw.length < pageSize) break;
+      startAt += raw.length;
+    }
   }
 
   return Array.from(usersById.values());
@@ -702,7 +780,7 @@ export async function createBackupDocReviewJiraTask(params: {
     `Backup documentation review requested via Baton — Knowledge Gap Remediation Workbench.`,
     `Solo-maintained Confluence page: "${params.pageTitle}"`,
     `Current sole editor: ${params.outgoingDisplayName}`,
-    `Page URL: ${params.pageUrl}`,
+    params.pageUrl?.trim() ? `Page URL: ${params.pageUrl.trim()}` : '',
     '',
     `Action Items:`,
     `- Review the runbook/spec and verify steps are up to date.`,
@@ -732,7 +810,7 @@ export async function createBackupDocReviewJiraTask(params: {
 
   const created = (await res.json()) as { key?: string };
   const key = String(created.key ?? '');
-  if (key && params.pageId && params.pageUrl) {
+  if (key && params.pageId) {
     try {
       await linkConfluencePageToJiraIssue({
         issueKey: key,

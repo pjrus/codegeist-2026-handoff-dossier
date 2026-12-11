@@ -184,8 +184,8 @@ export async function assignBackupDocReview(params: {
 
 /**
  * Computes live continuity metadata for the Confluence Page Byline popover:
- * Bus Factor (unique contributor count), staleness (> 60 days), and assignable
- * Jira projects/users for 1-click Backup Doc Reviewer task creation.
+ * Bus Factor (unique contributor count), staleness (> 60 days), and visible
+ * Jira projects for 1-click Backup Doc Reviewer task creation.
  */
 export async function getConfluencePageContinuity(
   pageId: string
@@ -217,6 +217,5 @@ export async function getConfluencePageContinuity(
     isSoloMaintained: busFactor <= 1,
     contributors: page.contributors,
     projects,
-    users: [],
   };
 }

@@ -5,15 +5,15 @@ import {
   publishConfluenceHandoffDossier,
 } from './confluenceClient';
 import {
+  clearActiveIssuePointer,
   findLatestActivePlanForIssue,
-  listHandoffHistory as listStoredHandoffHistory,
   markPlanTwgIngested,
+  queryHandoffPlans,
   saveHandoffPlan,
 } from './historyStore';
 import {
-  canUserViewPlan,
   isPlanParticipant,
-  redactPlanForViewer,
+  listVisibleHandoffHistory,
 } from './handoffLifecycleService';
 import {
   countOpenWipByAssignee,
@@ -119,20 +119,30 @@ function resolveLinkedConfluencePages(
   return resolved;
 }
 
+function normalizeIssueKey(issueKey: string): string {
+  return issueKey.trim().toUpperCase();
+}
+
 export async function getStudioBootstrapData(scopedProjectKey?: string) {
-  const [currentUser, projects, users, confluenceSpaces, storedHistory] = await Promise.all([
-    getCurrentUser(),
-    listJiraProjects(),
-    listAssignableUsers(scopedProjectKey),
-    listConfluenceSpaces(),
-    listStoredHandoffHistory(20),
-  ]);
+  const [currentUser, projects, scopedUsers, confluenceSpaces, firstHistoryPage] =
+    await Promise.all([
+      getCurrentUser(),
+      listJiraProjects(),
+      scopedProjectKey ? listAssignableUsers(scopedProjectKey) : Promise.resolve(null),
+      listConfluenceSpaces(),
+      queryHandoffPlans({ limit: 50 }),
+    ]);
 
   const visibleProjectKeys = new Set(projects.map((p) => p.key));
-  const history = storedHistory
-    .filter((plan) => canUserViewPlan(plan, currentUser.accountId, visibleProjectKeys))
-    .slice(0, 10)
-    .map((plan) => redactPlanForViewer(plan, currentUser.accountId));
+  const [users, history] = await Promise.all([
+    scopedUsers !== null
+      ? Promise.resolve(scopedUsers)
+      : listAssignableUsers(
+          undefined,
+          projects.map((p) => p.key)
+        ),
+    listVisibleHandoffHistory(10, currentUser.accountId, visibleProjectKeys, firstHistoryPage),
+  ]);
 
   const uniqueUsers = new Map<string, JiraUser>();
   uniqueUsers.set(currentUser.accountId, currentUser);
@@ -257,9 +267,10 @@ export async function getTicketContinuityBrief(
   briefText: string;
   activeHandoff?: ActiveTicketHandoff;
 }> {
+  const normalizedKey = normalizeIssueKey(issueKey);
   const includeRecommendations = options?.includeRecommendations ?? true;
   const [issue, currentUser] = await Promise.all([
-    fetchSingleIssue(issueKey),
+    fetchSingleIssue(normalizedKey),
     getCurrentUser(),
   ]);
   const outgoingAccountId = issue.assignee?.accountId ?? currentUser.accountId;
@@ -284,7 +295,7 @@ export async function getTicketContinuityBrief(
         countOpenWipByAssignee(issue.projectKey),
         fetchConfluencePagesForUser(outgoingAccountId),
         fetchTeamworkGraphContext(outgoingAccountId),
-        findLatestActivePlanForIssue(issueKey).catch(() => undefined),
+        findLatestActivePlanForIssue(normalizedKey).catch(() => undefined),
       ]);
     teammates = fetchedTeammates;
     wipByAccountId = fetchedWip;
@@ -296,7 +307,7 @@ export async function getTicketContinuityBrief(
       issue.remoteConfluencePageIds.length > 0
         ? fetchConfluencePagesForUser(outgoingAccountId)
         : Promise.resolve({ available: true, pages: [] as ConfluencePageSnapshot[] }),
-      findLatestActivePlanForIssue(issueKey).catch(() => undefined),
+      findLatestActivePlanForIssue(normalizedKey).catch(() => undefined),
     ]);
     confluenceResult = fetchedConfluence;
     activePlan = foundPlan;
@@ -336,9 +347,13 @@ export async function getTicketContinuityBrief(
 
   let activeHandoff: ActiveTicketHandoff | undefined;
   if (activePlan) {
-    const ticketEntry = activePlan.tickets.find((t) => t.issueKey === issueKey && t.reassigned);
+    const ticketEntry = activePlan.tickets.find(
+      (t) => normalizeIssueKey(t.issueKey) === normalizedKey && t.reassigned
+    );
     if (ticketEntry) {
-      const ack = activePlan.acknowledgments?.[issueKey];
+      const ack =
+        activePlan.acknowledgments?.[normalizedKey] ??
+        activePlan.acknowledgments?.[ticketEntry.issueKey];
       const viewerIsParticipant = isPlanParticipant(activePlan, currentUser.accountId);
       const canAcknowledge =
         currentUser.accountId === ticketEntry.newAssigneeAccountId ||
@@ -371,18 +386,38 @@ export async function executeSingleTicketHandoff(params: {
   leaveStartDate?: string;
   returnDate?: string;
 }): Promise<ExecutedTicketResult> {
-  const [{ analyzed }, currentUser] = await Promise.all([
-    getTicketContinuityBrief(params.issueKey, { includeRecommendations: false }),
+  const normalizedKey = normalizeIssueKey(params.issueKey);
+  const [issue, currentUser] = await Promise.all([
+    fetchSingleIssue(normalizedKey),
     getCurrentUser(),
   ]);
-  const outgoingUser = analyzed.issue.assignee ?? currentUser;
+  const outgoingUser = issue.assignee ?? currentUser;
+  const canonicalKey = normalizeIssueKey(issue.key || normalizedKey);
+
+  const confluenceResult =
+    issue.remoteConfluencePageIds.length > 0
+      ? await fetchConfluencePagesForUser(outgoingUser.accountId)
+      : { available: true, pages: [] as ConfluencePageSnapshot[] };
+
+  const pageById = new Map(confluenceResult.pages.map((p) => [p.id, p]));
+  const linkedPages = resolveLinkedConfluencePages(issue, pageById);
+  const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, linkedPages.length);
+  const analyzed: AnalyzedTicket = {
+    issue,
+    riskScore,
+    riskLevel,
+    riskFactors,
+    linkedPages,
+    hasTribalKnowledgeGap: hasTribalKnowledgeGap(issue, linkedPages.length),
+    recommendedReplacements: [],
+  };
 
   let newAssigneeDisplayName = params.newAssigneeDisplayName?.trim();
   if (!newAssigneeDisplayName) {
     if (params.newAssigneeAccountId === currentUser.accountId) {
       newAssigneeDisplayName = currentUser.displayName;
     } else {
-      const teammates = await listAssignableUsers(analyzed.issue.projectKey).catch(() => []);
+      const teammates = await listAssignableUsers(issue.projectKey).catch(() => []);
       newAssigneeDisplayName =
         teammates.find((u) => u.accountId === params.newAssigneeAccountId)?.displayName ??
         params.newAssigneeAccountId;
@@ -405,9 +440,10 @@ export async function executeSingleTicketHandoff(params: {
   let error: string | undefined;
 
   try {
-    await reassignJiraIssue(params.issueKey, params.newAssigneeAccountId);
+    await reassignJiraIssue(canonicalKey, params.newAssigneeAccountId);
     reassigned = true;
-    await postJiraComment(params.issueKey, briefText);
+    await clearActiveIssuePointer(canonicalKey).catch(() => undefined);
+    await postJiraComment(canonicalKey, briefText);
     commentPosted = true;
   } catch (err) {
     error = err instanceof Error ? err.message : String(err);
@@ -482,7 +518,7 @@ export async function publishDraftHandoffDossier(params: {
 }
 
 /**
- * Lightweight context builder for `executeBatchHandoff` when no `existingPreview` was passed:
+ * Lightweight context builder for `executeBatchHandoff`:
  * fetches ONLY the selected issue keys (skipping team WIP counts, Teamwork Graph queries,
  * and replacement ranking) so large batch executions stay safely under Forge's 25s timeout.
  */
@@ -496,7 +532,7 @@ async function buildLightweightExecutionPreview(
       : input.outgoingAccountId;
   const requestedKeys = input.assignments
     .filter((s) => Boolean(s.newAssigneeAccountId) && Boolean(s.issueKey?.trim()))
-    .map((s) => s.issueKey.trim());
+    .map((s) => normalizeIssueKey(s.issueKey));
 
   const [fetchedIssues, teammates, confluenceResult] = await Promise.all([
     fetchIssuesByKeys(requestedKeys, { includeRemoteLinks: true }),
@@ -565,17 +601,18 @@ async function buildLightweightExecutionPreview(
 }
 
 export async function executeBatchHandoff(
-  input: ExecuteHandoffInput,
-  existingPreview?: HandoffPreview
+  input: ExecuteHandoffInput
 ): Promise<ExecutedHandoffPlan> {
   const [executor, siteBaseUrl] = await Promise.all([getCurrentUser(), getSiteBaseUrl()]);
-  const preview = existingPreview ?? (await buildLightweightExecutionPreview(input, executor));
+  const preview = await buildLightweightExecutionPreview(input, executor);
 
-  const ticketByKey = new Map(preview.tickets.map((t) => [t.issue.key, t]));
-  const teammateById = new Map(preview.availableTeammates.map((u) => [u.accountId, u]));
-  const validSelections = input.assignments.filter(
-    (s) => Boolean(s.newAssigneeAccountId) && ticketByKey.has(s.issueKey)
+  const ticketByKey = new Map(
+    preview.tickets.map((t) => [normalizeIssueKey(t.issue.key), t])
   );
+  const teammateById = new Map(preview.availableTeammates.map((u) => [u.accountId, u]));
+  const validSelections = input.assignments
+    .map((s) => ({ ...s, issueKey: normalizeIssueKey(s.issueKey ?? '') }))
+    .filter((s) => Boolean(s.newAssigneeAccountId) && ticketByKey.has(s.issueKey));
   if (validSelections.length === 0) {
     throw new Error(
       'No selected open tickets remain to hand off. Refresh the preview and try again.'
@@ -591,6 +628,7 @@ export async function executeBatchHandoff(
     4,
     async (selection) => {
       const analyzed = ticketByKey.get(selection.issueKey)!;
+      const canonicalKey = analyzed.issue.key;
       const targetName =
         selection.newAssigneeDisplayName ??
         teammateById.get(selection.newAssigneeAccountId)?.displayName ??
@@ -609,16 +647,16 @@ export async function executeBatchHandoff(
       let error: string | undefined;
 
       try {
-        await reassignJiraIssue(selection.issueKey, selection.newAssigneeAccountId);
+        await reassignJiraIssue(canonicalKey, selection.newAssigneeAccountId);
         reassigned = true;
-        await postJiraComment(selection.issueKey, briefText);
+        await postJiraComment(canonicalKey, briefText);
         commentPosted = true;
       } catch (err) {
         error = err instanceof Error ? err.message : String(err);
       }
 
       return {
-        issueKey: analyzed.issue.key,
+        issueKey: canonicalKey,
         summary: analyzed.issue.summary,
         riskLevel: analyzed.riskLevel,
         riskScore: analyzed.riskScore,

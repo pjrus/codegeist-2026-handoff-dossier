@@ -5,8 +5,13 @@ import { ExecutedHandoffPlan, HandoffAcknowledgment } from './types';
 const PLAN_KEY_PREFIX = 'baton:plan:';
 const PLAN_ID_INDEX_PREFIX = 'baton:plan-id:';
 const ACTIVE_ISSUE_PREFIX = 'baton:active-issue:';
+const USER_ACTIVE_PREFIX = 'baton:user-active:';
 const ACK_KEY_PREFIX = 'baton:ack:';
 const LEGACY_HISTORY_KEY = 'baton:handoff-history:v1';
+
+function normalizeIssueKey(issueKey: string): string {
+  return issueKey.trim().toUpperCase();
+}
 
 function sanitizeKeySegment(value: string, maxLen = 32): string {
   return value.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, maxLen);
@@ -28,7 +33,11 @@ function buildPlanIdIndexKey(planId: string): string {
 }
 
 function buildActiveIssueKey(issueKey: string): string {
-  return `${ACTIVE_ISSUE_PREFIX}${sanitizeKeySegment(issueKey, 32)}`;
+  return `${ACTIVE_ISSUE_PREFIX}${sanitizeKeySegment(normalizeIssueKey(issueKey), 32)}`;
+}
+
+function buildUserActiveKey(accountId: string): string {
+  return `${USER_ACTIVE_PREFIX}${sanitizeKeySegment(accountId, 128)}`;
 }
 
 function buildAckPrefix(planId: string): string {
@@ -36,7 +45,12 @@ function buildAckPrefix(planId: string): string {
 }
 
 function buildAckKey(planId: string, issueKey: string): string {
-  return `${buildAckPrefix(planId)}${sanitizeKeySegment(issueKey, 32)}`;
+  return `${buildAckPrefix(planId)}${sanitizeKeySegment(normalizeIssueKey(issueKey), 32)}`;
+}
+
+export interface HandoffPlanPage {
+  plans: ExecutedHandoffPlan[];
+  nextCursor?: string;
 }
 
 /**
@@ -47,7 +61,13 @@ export async function listAcknowledgmentsForPlan(
   planId: string,
   inlineAcks?: Record<string, HandoffAcknowledgment>
 ): Promise<Record<string, HandoffAcknowledgment>> {
-  const merged: Record<string, HandoffAcknowledgment> = { ...(inlineAcks ?? {}) };
+  const merged: Record<string, HandoffAcknowledgment> = {};
+  for (const [key, ack] of Object.entries(inlineAcks ?? {})) {
+    const normalized = normalizeIssueKey(ack?.issueKey || key);
+    if (normalized && ack) {
+      merged[normalized] = { ...ack, issueKey: normalized };
+    }
+  }
   try {
     const prefix = buildAckPrefix(planId);
     let cursor: string | undefined;
@@ -63,7 +83,8 @@ export async function listAcknowledgmentsForPlan(
       for (const entry of res.results ?? []) {
         const ack = entry.value as HandoffAcknowledgment | undefined;
         if (ack?.issueKey) {
-          merged[ack.issueKey] = ack;
+          const normalized = normalizeIssueKey(ack.issueKey);
+          merged[normalized] = { ...ack, issueKey: normalized };
         }
       }
       if (!res.nextCursor) break;
@@ -84,6 +105,18 @@ async function hydratePlan(plan: ExecutedHandoffPlan): Promise<ExecutedHandoffPl
 }
 
 /**
+ * Hydrates per-ticket acknowledgments only for non-rolled-back plans so rolled-back
+ * or filtered-out history entries do not trigger unnecessary KVS queries.
+ */
+export async function hydratePlans(
+  plans: ExecutedHandoffPlan[]
+): Promise<ExecutedHandoffPlan[]> {
+  return mapWithConcurrency(plans, 6, (plan) =>
+    plan.rolledBackAt ? Promise.resolve(plan) : hydratePlan(plan)
+  );
+}
+
+/**
  * Writes a single ticket's acknowledgment to its own KVS key so concurrent sign-offs
  * by different backup owners never overwrite one another.
  */
@@ -91,19 +124,35 @@ export async function saveTicketAcknowledgment(
   planId: string,
   acknowledgment: HandoffAcknowledgment
 ): Promise<void> {
-  await kvs.set(buildAckKey(planId, acknowledgment.issueKey), acknowledgment);
+  const normalizedKey = normalizeIssueKey(acknowledgment.issueKey);
+  await kvs.set(buildAckKey(planId, normalizedKey), {
+    ...acknowledgment,
+    issueKey: normalizedKey,
+  });
 }
 
-export async function listHandoffHistory(limit = 10): Promise<ExecutedHandoffPlan[]> {
-  const capped = Math.max(1, Math.min(50, limit));
+/**
+ * Reads a single raw page of handoff plans from KVS (newest first) without eagerly
+ * hydrating per-ticket acknowledgments. Callers can paginate via `nextCursor` to scan
+ * across hidden-project plans in multi-team tenants.
+ */
+export async function queryHandoffPlans(options?: {
+  limit?: number;
+  cursor?: string;
+}): Promise<HandoffPlanPage> {
+  const pageSize = Math.max(1, Math.min(50, options?.limit ?? 50));
   const plansById = new Map<string, ExecutedHandoffPlan>();
+  let nextCursor: string | undefined;
 
   try {
-    const queryResult = await kvs
+    let query = kvs
       .query()
       .where('key', WhereConditions.beginsWith(PLAN_KEY_PREFIX))
-      .limit(capped)
-      .getMany();
+      .limit(pageSize);
+    if (options?.cursor) {
+      query = query.cursor(options.cursor);
+    }
+    const queryResult = await query.getMany();
 
     for (const entry of queryResult.results ?? []) {
       const plan = entry.value as ExecutedHandoffPlan | undefined;
@@ -111,12 +160,13 @@ export async function listHandoffHistory(limit = 10): Promise<ExecutedHandoffPla
         plansById.set(plan.id, plan);
       }
     }
+    nextCursor = queryResult.nextCursor || undefined;
   } catch (err) {
     console.warn('Baton: unable to query per-plan handoff history from KVS', err);
   }
 
-  // Backwards-compatible read of any plans written before per-plan keys were introduced
-  if (plansById.size < capped) {
+  // Backwards-compatible read of legacy single-key plans when reaching the end of per-plan keys
+  if (!nextCursor) {
     try {
       const legacy = (await kvs.get(LEGACY_HISTORY_KEY)) as ExecutedHandoffPlan[] | undefined;
       if (Array.isArray(legacy)) {
@@ -131,16 +181,29 @@ export async function listHandoffHistory(limit = 10): Promise<ExecutedHandoffPla
     }
   }
 
-  const sorted = Array.from(plansById.values())
-    .sort((a, b) => new Date(b.executedAt).getTime() - new Date(a.executedAt).getTime())
-    .slice(0, capped);
+  const sorted = Array.from(plansById.values()).sort(
+    (a, b) => new Date(b.executedAt).getTime() - new Date(a.executedAt).getTime()
+  );
 
-  return mapWithConcurrency(sorted, 6, (plan) => hydratePlan(plan));
+  return { plans: sorted, nextCursor };
+}
+
+export async function listHandoffHistory(
+  limit = 10,
+  options?: { hydrateAcks?: boolean }
+): Promise<ExecutedHandoffPlan[]> {
+  const capped = Math.max(1, Math.min(50, limit));
+  const { plans } = await queryHandoffPlans({ limit: capped });
+  const sliced = plans.slice(0, capped);
+  if (options?.hydrateAcks === false) {
+    return sliced;
+  }
+  return hydratePlans(sliced);
 }
 
 /**
- * Stores each Handoff Plan under its own KVS key, plus O(1) lookup pointers by plan ID
- * and active issue key so lookups scale past 50 plans without scanning history.
+ * Stores each Handoff Plan under its own KVS key, plus O(1) lookup pointers by plan ID,
+ * outgoing user, and active issue key so lookups scale past 50 plans without scanning history.
  */
 export async function saveHandoffPlan(plan: ExecutedHandoffPlan): Promise<void> {
   const planKey = buildPlanKey(plan);
@@ -153,15 +216,19 @@ export async function saveHandoffPlan(plan: ExecutedHandoffPlan): Promise<void> 
     console.warn('Baton: failed to update plan-id index in KVS', err);
   }
 
-  // Maintain O(1) active-handoff pointers per reassigned issue (clearing any already-reclaimed keys)
+  // Maintain O(1) active-handoff pointers per reassigned issue (clearing reclaimed or rolled-back keys)
   const isActive = !plan.rolledBackAt && !plan.reclaimedAt;
-  const reclaimedSet = new Set(plan.reclaimedIssueKeys ?? []);
+  const inactiveKeySet = new Set([
+    ...(plan.reclaimedIssueKeys ?? []).map(normalizeIssueKey),
+    ...(plan.rolledBackIssueKeys ?? []).map(normalizeIssueKey),
+  ]);
   const reassignedKeys = plan.tickets.filter((t) => t.reassigned).map((t) => t.issueKey);
   if (reassignedKeys.length > 0) {
     await mapWithConcurrency(reassignedKeys, 6, async (issueKey) => {
       try {
-        const ptrKey = buildActiveIssueKey(issueKey);
-        if (isActive && !reclaimedSet.has(issueKey)) {
+        const normalizedKey = normalizeIssueKey(issueKey);
+        const ptrKey = buildActiveIssueKey(normalizedKey);
+        if (isActive && !inactiveKeySet.has(normalizedKey)) {
           await kvs.set(ptrKey, plan.id);
         } else {
           const currentPtr = (await kvs.get(ptrKey)) as string | undefined;
@@ -174,6 +241,33 @@ export async function saveHandoffPlan(plan: ExecutedHandoffPlan): Promise<void> 
       }
     });
   }
+
+  // Maintain O(1) active-handoff pointer for the outgoing user
+  if (plan.outgoingAccountId?.trim()) {
+    try {
+      const userPtrKey = buildUserActiveKey(plan.outgoingAccountId.trim());
+      if (isActive) {
+        await kvs.set(userPtrKey, plan.id);
+      } else {
+        const currentPtr = (await kvs.get(userPtrKey)) as string | undefined;
+        if (currentPtr === plan.id) {
+          await kvs.delete(userPtrKey);
+        }
+      }
+    } catch {
+      // Non-fatal index maintenance error
+    }
+  }
+}
+
+/**
+ * Clears the O(1) active-handoff pointer for a Jira issue (e.g. when a standalone
+ * single-ticket handoff supersedes a prior batch plan).
+ */
+export async function clearActiveIssuePointer(issueKey: string): Promise<void> {
+  const normalizedKey = normalizeIssueKey(issueKey ?? '');
+  if (!normalizedKey) return;
+  await kvs.delete(buildActiveIssueKey(normalizedKey));
 }
 
 /**
@@ -252,10 +346,11 @@ export async function getHandoffPlanById(id: string): Promise<ExecutedHandoffPla
 export async function findLatestActivePlanForIssue(
   issueKey: string
 ): Promise<ExecutedHandoffPlan | undefined> {
-  if (!issueKey?.trim()) return undefined;
+  const normalizedKey = normalizeIssueKey(issueKey ?? '');
+  if (!normalizedKey) return undefined;
 
   try {
-    const planId = (await kvs.get(buildActiveIssueKey(issueKey))) as string | undefined;
+    const planId = (await kvs.get(buildActiveIssueKey(normalizedKey))) as string | undefined;
     if (!planId) return undefined;
 
     const plan = await getHandoffPlanById(planId);
@@ -263,13 +358,44 @@ export async function findLatestActivePlanForIssue(
       plan &&
       !plan.rolledBackAt &&
       !plan.reclaimedAt &&
-      !(plan.reclaimedIssueKeys ?? []).includes(issueKey) &&
-      plan.tickets.some((t) => t.issueKey === issueKey && t.reassigned)
+      !(plan.reclaimedIssueKeys ?? []).some((k) => normalizeIssueKey(k) === normalizedKey) &&
+      !(plan.rolledBackIssueKeys ?? []).some((k) => normalizeIssueKey(k) === normalizedKey) &&
+      plan.tickets.some((t) => normalizeIssueKey(t.issueKey) === normalizedKey && t.reassigned)
     ) {
       return plan;
     }
   } catch (err) {
-    console.warn(`Baton: unable to look up active handoff pointer for ${issueKey}`, err);
+    console.warn(`Baton: unable to look up active handoff pointer for ${normalizedKey}`, err);
+  }
+
+  return undefined;
+}
+
+/**
+ * Finds the most recent active (neither rolled back nor reclaimed) handoff plan
+ * where the given user is the outgoing owner, in O(1) via `baton:user-active:<accountId>`.
+ */
+export async function findLatestActivePlanForUser(
+  accountId: string
+): Promise<ExecutedHandoffPlan | undefined> {
+  const trimmed = accountId?.trim();
+  if (!trimmed) return undefined;
+
+  try {
+    const planId = (await kvs.get(buildUserActiveKey(trimmed))) as string | undefined;
+    if (!planId) return undefined;
+
+    const plan = await getHandoffPlanById(planId);
+    if (
+      plan &&
+      plan.outgoingAccountId === trimmed &&
+      !plan.rolledBackAt &&
+      !plan.reclaimedAt
+    ) {
+      return plan;
+    }
+  } catch (err) {
+    console.warn(`Baton: unable to look up active handoff pointer for user ${trimmed}`, err);
   }
 
   return undefined;

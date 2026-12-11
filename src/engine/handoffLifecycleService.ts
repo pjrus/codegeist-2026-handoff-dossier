@@ -1,8 +1,11 @@
 import {
   findLatestActivePlanForIssue,
+  findLatestActivePlanForUser,
   getHandoffPlanById,
+  HandoffPlanPage,
+  hydratePlans,
   listAcknowledgmentsForPlan,
-  listHandoffHistory as listStoredHandoffHistory,
+  queryHandoffPlans,
   saveHandoffPlan,
   saveTicketAcknowledgment,
 } from './historyStore';
@@ -30,6 +33,13 @@ import {
   WelcomeBackDiff,
   WelcomeBackTicketDiff,
 } from './types';
+
+const MAX_HISTORY_SCAN_PAGES = 8;
+const HISTORY_SCAN_PAGE_SIZE = 50;
+
+function normalizeIssueKey(issueKey: string): string {
+  return issueKey.trim().toUpperCase();
+}
 
 export function isPlanParticipant(plan: ExecutedHandoffPlan, userAccountId: string): boolean {
   return getPlanParticipantAccountIds(plan).includes(userAccountId);
@@ -81,21 +91,57 @@ export function redactPlanForViewer(
 }
 
 /**
+ * Pages through stored handoff plans until `limit` plans visible to the caller are found
+ * (bounded to 8 pages of 50), then hydrates acknowledgments ONLY on the final visible
+ * non-rolled-back slice.
+ */
+export async function listVisibleHandoffHistory(
+  limit: number,
+  userAccountId: string,
+  visibleProjectKeys: Set<string>,
+  firstPage?: HandoffPlanPage
+): Promise<ExecutedHandoffPlan[]> {
+  const capped = Math.max(1, Math.min(50, limit));
+  const visible: ExecutedHandoffPlan[] = [];
+  const seenIds = new Set<string>();
+  let cursor: string | undefined;
+
+  for (let page = 0; page < MAX_HISTORY_SCAN_PAGES; page++) {
+    const res =
+      page === 0 && firstPage
+        ? firstPage
+        : await queryHandoffPlans({
+            limit: HISTORY_SCAN_PAGE_SIZE,
+            cursor,
+          });
+    for (const plan of res.plans) {
+      if (!plan?.id || seenIds.has(plan.id)) continue;
+      seenIds.add(plan.id);
+      if (canUserViewPlan(plan, userAccountId, visibleProjectKeys)) {
+        visible.push(plan);
+        if (visible.length >= capped) break;
+      }
+    }
+    if (visible.length >= capped || !res.nextCursor) break;
+    cursor = res.nextCursor;
+  }
+
+  const hydrated = await hydratePlans(visible);
+  return hydrated.map((plan) => redactPlanForViewer(plan, userAccountId));
+}
+
+/**
  * Lists recent Handoff Plans visible to the current Jira user (filtering out private
  * project handoffs that the caller does not have permission to view).
  */
 export async function listHandoffHistory(limit = 10): Promise<ExecutedHandoffPlan[]> {
-  const capped = Math.max(1, Math.min(50, limit));
-  const [currentUser, visibleProjects, storedPlans] = await Promise.all([
+  const [currentUser, visibleProjects, firstPage] = await Promise.all([
     getCurrentUser(),
     listJiraProjects().catch(() => []),
-    listStoredHandoffHistory(Math.min(50, Math.max(capped * 2, 20))),
+    queryHandoffPlans({ limit: HISTORY_SCAN_PAGE_SIZE }),
   ]);
   const visibleProjectKeys = new Set(visibleProjects.map((p) => p.key));
-  return storedPlans
-    .filter((plan) => canUserViewPlan(plan, currentUser.accountId, visibleProjectKeys))
-    .slice(0, capped)
-    .map((plan) => redactPlanForViewer(plan, currentUser.accountId));
+  return listVisibleHandoffHistory(limit, currentUser.accountId, visibleProjectKeys, firstPage);
 }
 
 /**
@@ -107,7 +153,7 @@ export async function acknowledgeTicketHandoff(params: {
   issueKey: string;
   planId?: string;
 }): Promise<AcknowledgeHandoffResult> {
-  const issueKey = params.issueKey.trim();
+  const issueKey = normalizeIssueKey(params.issueKey);
   if (!issueKey) {
     throw new Error('issueKey is required to acknowledge a handoff.');
   }
@@ -123,10 +169,13 @@ export async function acknowledgeTicketHandoff(params: {
   if (!plan) {
     throw new Error(`No active handoff plan found for issue ${issueKey}.`);
   }
-  if (plan.rolledBackAt) {
+  if (
+    plan.rolledBackAt ||
+    (plan.rolledBackIssueKeys ?? []).some((k) => normalizeIssueKey(k) === issueKey)
+  ) {
     throw new Error(`Handoff plan ${plan.id} was rolled back and cannot be acknowledged.`);
   }
-  const ticketEntry = plan.tickets.find((t) => t.issueKey === issueKey);
+  const ticketEntry = plan.tickets.find((t) => normalizeIssueKey(t.issueKey) === issueKey);
   if (!ticketEntry || !ticketEntry.reassigned) {
     throw new Error(`Issue ${issueKey} was not reassigned in handoff plan ${plan.id}.`);
   }
@@ -164,8 +213,10 @@ export async function acknowledgeTicketHandoff(params: {
 
   const reassignedTickets = plan.tickets.filter((t) => t.reassigned);
   const trackedTickets = reassignedTickets.length > 0 ? reassignedTickets : plan.tickets;
-  const trackedKeys = new Set(trackedTickets.map((t) => t.issueKey));
-  const acknowledgedCount = Object.keys(acknowledgments).filter((k) => trackedKeys.has(k)).length;
+  const trackedKeys = new Set(trackedTickets.map((t) => normalizeIssueKey(t.issueKey)));
+  const acknowledgedCount = Object.keys(acknowledgments).filter((k) =>
+    trackedKeys.has(normalizeIssueKey(k))
+  ).length;
 
   return {
     planId: plan.id,
@@ -204,7 +255,17 @@ export async function rollbackHandoffPlan(planId: string): Promise<RollbackResul
     throw new Error(`Handoff plan ${planId} was already reclaimed and cannot be rolled back.`);
   }
 
-  const targetTickets = plan.tickets.filter((t) => t.reassigned);
+  const alreadyRolledBack = new Set(
+    (plan.rolledBackIssueKeys ?? []).map((k) => normalizeIssueKey(k))
+  );
+  const alreadyReclaimed = new Set(
+    (plan.reclaimedIssueKeys ?? []).map((k) => normalizeIssueKey(k))
+  );
+  const targetTickets = plan.tickets.filter((t) => {
+    if (!t.reassigned) return false;
+    const norm = normalizeIssueKey(t.issueKey);
+    return !alreadyRolledBack.has(norm) && !alreadyReclaimed.has(norm);
+  });
   if (targetTickets.length === 0) {
     throw new Error(`Handoff plan ${planId} has no reassigned tickets to roll back.`);
   }
@@ -234,12 +295,20 @@ export async function rollbackHandoffPlan(planId: string): Promise<RollbackResul
   const rolledBackAt = new Date().toISOString();
   const partial = failedKeys.length > 0;
 
-  if (!partial) {
+  if (revertedKeys.length > 0) {
+    const mergedRolledBackKeys = Array.from(
+      new Set([...(plan.rolledBackIssueKeys ?? []), ...revertedKeys])
+    );
     const updatedPlan: ExecutedHandoffPlan = {
       ...plan,
-      rolledBackAt,
-      rolledBackByAccountId: currentUser.accountId,
-      rolledBackByDisplayName: currentUser.displayName,
+      rolledBackIssueKeys: mergedRolledBackKeys,
+      ...(partial
+        ? {}
+        : {
+            rolledBackAt,
+            rolledBackByAccountId: currentUser.accountId,
+            rolledBackByDisplayName: currentUser.displayName,
+          }),
     };
     await saveHandoffPlan(updatedPlan);
     await ingestHandoffPlansToTeamworkGraph([updatedPlan], { siteBaseUrl }).catch(() => undefined);
@@ -260,20 +329,22 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
   if (planId) {
     plan = await getHandoffPlanById(planId);
   } else {
-    const [currentUser, visiblePlans] = await Promise.all([
-      getCurrentUser(),
-      listHandoffHistory(20),
-    ]);
-    plan =
-      visiblePlans.find(
-        (p) => p.outgoingAccountId === currentUser.accountId && !p.rolledBackAt && !p.reclaimedAt
-      ) ??
-      visiblePlans.find(
-        (p) => p.outgoingAccountId === currentUser.accountId && !p.rolledBackAt
-      ) ??
-      visiblePlans.find((p) => !p.rolledBackAt && !p.reclaimedAt) ??
-      visiblePlans.find((p) => !p.rolledBackAt) ??
-      visiblePlans[0];
+    const currentUser = await getCurrentUser();
+    // O(1) lookup for the caller's own active handoff even if >50 plans occurred in other teams
+    plan = await findLatestActivePlanForUser(currentUser.accountId);
+    if (!plan) {
+      const visiblePlans = await listHandoffHistory(20);
+      plan =
+        visiblePlans.find(
+          (p) => p.outgoingAccountId === currentUser.accountId && !p.rolledBackAt && !p.reclaimedAt
+        ) ??
+        visiblePlans.find(
+          (p) => p.outgoingAccountId === currentUser.accountId && !p.rolledBackAt
+        ) ??
+        visiblePlans.find((p) => !p.rolledBackAt && !p.reclaimedAt) ??
+        visiblePlans.find((p) => !p.rolledBackAt) ??
+        visiblePlans[0];
+    }
   }
 
   if (!plan) {
@@ -293,6 +364,8 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
 
   const executedMs = new Date(plan.executedAt).getTime();
   const handedOffTickets = plan.tickets.filter((t) => t.reassigned);
+  const planFullyReclaimed = Boolean(plan.reclaimedAt);
+  const reclaimedSet = new Set((plan.reclaimedIssueKeys ?? []).map(normalizeIssueKey));
 
   // Batch-fetch all handed-off tickets in 1 JQL request (skipping unused `/remotelink` calls)
   const liveByKey = new Map<string, JiraIssueSnapshot>();
@@ -306,7 +379,7 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
         }
       );
       for (const issue of liveIssues) {
-        liveByKey.set(issue.key, issue);
+        liveByKey.set(normalizeIssueKey(issue.key), issue);
       }
     } catch {
       // Fall through to graceful per-ticket fallback below
@@ -314,13 +387,16 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
   }
 
   const tickets: WelcomeBackTicketDiff[] = handedOffTickets.map((t) => {
-    const live = liveByKey.get(t.issueKey);
+    const normKey = normalizeIssueKey(t.issueKey);
+    const alreadyReclaimed = planFullyReclaimed || reclaimedSet.has(normKey);
+    const live = liveByKey.get(normKey);
     if (!live) {
       return {
         issueKey: t.issueKey,
         summary: '(Restricted or unavailable issue)',
         currentStatus: 'Unknown',
         isDone: false,
+        alreadyReclaimed,
         currentAssigneeName: 'Restricted',
         newCommentsCount: 0,
       };
@@ -336,6 +412,7 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
       summary: live.summary,
       currentStatus: live.status,
       isDone,
+      alreadyReclaimed,
       currentAssigneeName: live.assignee?.displayName ?? 'Unassigned',
       newCommentsCount: newComments.length,
       latestCommentExcerpt:
@@ -345,6 +422,9 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
 
   const resolvedCount = tickets.filter((t) => t.isDone).length;
   const stillOpenCount = tickets.length - resolvedCount;
+  const reclaimableCount = tickets.filter(
+    (t) => !t.isDone && !t.alreadyReclaimed && liveByKey.has(normalizeIssueKey(t.issueKey))
+  ).length;
   const totalNewComments = tickets.reduce((sum, t) => sum + t.newCommentsCount, 0);
 
   return {
@@ -353,6 +433,8 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
     executedAt: plan.executedAt,
     resolvedCount,
     stillOpenCount,
+    reclaimableCount,
+    isFullyReclaimed: planFullyReclaimed,
     totalNewComments,
     tickets,
   };
@@ -382,8 +464,13 @@ export async function reclaimHandoffTickets(params: {
     throw new Error(`Handoff plan ${plan.id} was rolled back and cannot be reclaimed.`);
   }
 
-  const handedOffKeys = plan.tickets.filter((t) => t.reassigned).map((t) => t.issueKey);
-  const alreadyReclaimed = new Set(plan.reclaimedIssueKeys ?? []);
+  const handedOffKeys = plan.tickets
+    .filter((t) => t.reassigned)
+    .map((t) => normalizeIssueKey(t.issueKey));
+  const alreadyReclaimedOrRolledBack = new Set([
+    ...(plan.reclaimedIssueKeys ?? []).map(normalizeIssueKey),
+    ...(plan.rolledBackIssueKeys ?? []).map(normalizeIssueKey),
+  ]);
   const liveByKey = new Map<string, JiraIssueSnapshot>();
 
   if (handedOffKeys.length > 0) {
@@ -392,23 +479,26 @@ export async function reclaimHandoffTickets(params: {
       fields: ['status'],
     });
     for (const issue of liveIssues) {
-      liveByKey.set(issue.key, issue);
+      liveByKey.set(normalizeIssueKey(issue.key), issue);
     }
   }
 
-  // Only reclaim live, non-Done tickets that have not already been reclaimed;
+  // Only reclaim live, non-Done tickets that have not already been reclaimed or rolled back;
   // deleted or unavailable tickets are skipped so they cannot trap the plan forever.
   const openKeys = handedOffKeys.filter((key) => {
-    if (alreadyReclaimed.has(key)) return false;
+    if (alreadyReclaimedOrRolledBack.has(key)) return false;
     const live = liveByKey.get(key);
     if (!live) return false;
     return live.statusCategory.toLowerCase() !== 'done';
   });
 
-  const targetKeys =
+  const requestedKeySet =
     params.issueKeys && params.issueKeys.length > 0
-      ? params.issueKeys.filter((k) => openKeys.includes(k))
-      : openKeys;
+      ? new Set(params.issueKeys.map(normalizeIssueKey).filter(Boolean))
+      : undefined;
+  const targetKeys = requestedKeySet
+    ? openKeys.filter((k) => requestedKeySet.has(k))
+    : openKeys;
 
   const reclaimedKeys: string[] = [];
   const failedKeys: string[] = [];
@@ -431,7 +521,10 @@ export async function reclaimHandoffTickets(params: {
   });
 
   const reclaimedAt = new Date().toISOString();
-  const mergedReclaimedSet = new Set([...(plan.reclaimedIssueKeys ?? []), ...reclaimedKeys]);
+  const mergedReclaimedSet = new Set([
+    ...(plan.reclaimedIssueKeys ?? []).map(normalizeIssueKey),
+    ...reclaimedKeys,
+  ]);
   const allOpenReclaimed =
     failedKeys.length === 0 && openKeys.every((k) => mergedReclaimedSet.has(k));
 

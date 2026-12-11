@@ -29,6 +29,7 @@ vi.mock('@forge/api', () => ({ default: mockApi }));
 import {
   buildHandoffPlanGraphObject,
   fetchTeamworkGraphContext,
+  getPlanParticipantAccountIds,
   ingestHandoffPlansToTeamworkGraph,
   onTwgConnectionChangeHandler,
 } from '../src/engine/twgClient';
@@ -119,6 +120,43 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     // Must NOT leak restricted ticket summaries or manager notes
     expect(doc['atlassian:document'].content.text).not.toContain('Confidential Enterprise Renewal Terms');
     expect(doc['atlassian:document'].content.text).not.toContain('Confidential HR layoff details');
+  });
+
+  it('excludes assignees from failed reassignments (reassigned: false) from participant ACLs', () => {
+    const plan = makePlan({
+      tickets: [
+        {
+          issueKey: 'REL-1',
+          summary: 'Succeeded',
+          riskScore: 78,
+          riskLevel: 'Critical',
+          newAssigneeAccountId: 'acc-maya',
+          newAssigneeDisplayName: 'Maya Chen',
+          reassigned: true,
+          commentPosted: true,
+        },
+        {
+          issueKey: 'REL-2',
+          summary: 'Failed reassignment',
+          riskScore: 40,
+          riskLevel: 'Medium',
+          newAssigneeAccountId: 'acc-failed-target',
+          newAssigneeDisplayName: 'Blocked Target',
+          reassigned: false,
+          commentPosted: false,
+          error: '403 Forbidden',
+        },
+      ],
+    });
+
+    const participants = getPlanParticipantAccountIds(plan);
+    expect(participants).toEqual(['acc-alex', 'acc-mgr', 'acc-maya']);
+    expect(participants).not.toContain('acc-failed-target');
+
+    const doc = buildHandoffPlanGraphObject(plan);
+    const firstPerm = Array.isArray(doc.permissions) ? doc.permissions[0] : doc.permissions;
+    const principals = firstPerm?.accessControls?.[0]?.principals ?? [];
+    expect(principals.map((p) => p.id)).not.toContain('baton-user-acc-failed-target');
   });
 
   it('resolves relative Confluence dossier URLs against siteBaseUrl or stored plan.siteBaseUrl', () => {
