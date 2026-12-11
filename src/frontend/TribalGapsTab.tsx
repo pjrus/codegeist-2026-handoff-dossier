@@ -123,6 +123,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
     }
     let active = true;
     setLoadingReviewUsers(true);
+    setReviewModalError(null);
     void (async () => {
       try {
         const fetched = await invoke<JiraUser[]>('listUsers', {
@@ -135,10 +136,15 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
         setReviewAssigneeId((prev) =>
           fetched.some((u) => u.accountId === prev) ? prev : (backup?.accountId ?? '')
         );
-      } catch {
+      } catch (err) {
         if (active) {
           setReviewProjectUsers([]);
           setReviewAssigneeId('');
+          setReviewModalError(
+            err instanceof Error
+              ? err.message
+              : `Could not load assignable users for project ${reviewProjectKey}.`
+          );
         }
       } finally {
         if (active) setLoadingReviewUsers(false);
@@ -807,7 +813,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
               <ModalBody>
                 <Stack space="space.200">
                   {reviewModalError ? (
-                    <SectionMessage appearance="error" title="Could Not Create Review Task">
+                    <SectionMessage appearance="error" title="Backup Review Task Error">
                       <Text>{reviewModalError}</Text>
                     </SectionMessage>
                   ) : null}
@@ -835,6 +841,17 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
                         <Spinner size="small" />
                         <Text>Loading project teammates...</Text>
                       </Inline>
+                    ) : userSelectOptions.length === 0 ? (
+                      !reviewModalError ? (
+                        <SectionMessage
+                          appearance="warning"
+                          title="No assignable teammates found"
+                        >
+                          <Text>
+                            {`No assignable users were returned for project ${reviewProjectKey}. Select a different Jira project to assign a backup reviewer.`}
+                          </Text>
+                        </SectionMessage>
+                      ) : null
                     ) : (
                       <Select
                         inputId="doc-reviewer-select"

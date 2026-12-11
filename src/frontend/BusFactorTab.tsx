@@ -120,6 +120,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
     }
     let active = true;
     setLoadingTaskUsers(true);
+    setModalError(null);
     void (async () => {
       try {
         const fetched = await invoke<JiraUser[]>('listUsers', { projectKey: taskProjectKey });
@@ -131,10 +132,15 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
         setTaskAssigneeId((prev) =>
           fetched.some((u) => u.accountId === prev) ? prev : (fallbackUser?.accountId ?? '')
         );
-      } catch {
+      } catch (err) {
         if (active) {
           setTaskProjectUsers([]);
           setTaskAssigneeId('');
+          setModalError(
+            err instanceof Error
+              ? err.message
+              : `Could not load assignable users for project ${taskProjectKey}.`
+          );
         }
       } finally {
         if (active) setLoadingTaskUsers(false);
@@ -483,10 +489,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
               <ModalBody>
                 <Stack space="space.200">
                   {modalError ? (
-                    <SectionMessage
-                      appearance="error"
-                      title="Could Not Create Continuity Gap Task"
-                    >
+                    <SectionMessage appearance="error" title="Continuity Gap Task Error">
                       <Text>{modalError}</Text>
                     </SectionMessage>
                   ) : null}
@@ -529,6 +532,17 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
                         <Spinner size="small" />
                         <Text>Loading project teammates...</Text>
                       </Inline>
+                    ) : assigneeOptions.length === 0 ? (
+                      !modalError ? (
+                        <SectionMessage
+                          appearance="warning"
+                          title="No assignable teammates found"
+                        >
+                          <Text>
+                            {`No assignable users were returned for project ${taskProjectKey}. Choose another project or create the task unassigned.`}
+                          </Text>
+                        </SectionMessage>
+                      ) : null
                     ) : (
                       <Select
                         inputId="gap-task-assignee"

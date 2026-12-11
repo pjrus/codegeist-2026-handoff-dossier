@@ -44,6 +44,39 @@ function isPlanCoordinator(plan: ExecutedHandoffPlan, currentUserAccountId?: str
   );
 }
 
+function normalizeKey(issueKey: string): string {
+  return issueKey.trim().toUpperCase();
+}
+
+function getRolledBackIssueKeySet(plan: ExecutedHandoffPlan | null): Set<string> {
+  if (plan && 'rolledBackIssueKeys' in plan && Array.isArray(plan.rolledBackIssueKeys)) {
+    return new Set(
+      plan.rolledBackIssueKeys
+        .filter((k): k is string => typeof k === 'string')
+        .map(normalizeKey)
+    );
+  }
+  return new Set<string>();
+}
+
+function getReclaimedIssueKeySet(plan: ExecutedHandoffPlan | null): Set<string> {
+  return new Set((plan?.reclaimedIssueKeys ?? []).map(normalizeKey));
+}
+
+function getRemainingRollbackIssueKeys(plan: ExecutedHandoffPlan): string[] {
+  const excludedKeys = new Set<string>([
+    ...getRolledBackIssueKeySet(plan),
+    ...getReclaimedIssueKeySet(plan),
+  ]);
+  return plan.tickets
+    .filter((t) => t.reassigned && !excludedKeys.has(normalizeKey(t.issueKey)))
+    .map((t) => t.issueKey);
+}
+
+function isDiffFullyReclaimed(diff: WelcomeBackDiff): boolean {
+  return 'isFullyReclaimed' in diff && diff.isFullyReclaimed === true;
+}
+
 function resolveReclaimableCount(
   diff: WelcomeBackDiff,
   plan: ExecutedHandoffPlan | null,
@@ -55,9 +88,13 @@ function resolveReclaimableCount(
   if ('reclaimableCount' in diff && typeof diff.reclaimableCount === 'number') {
     return diff.reclaimableCount;
   }
-  if (plan?.reclaimedAt) {
-    const reclaimedKeys = new Set(plan.reclaimedIssueKeys ?? []);
-    return diff.tickets.filter((t) => !t.isDone && !reclaimedKeys.has(t.issueKey)).length;
+  if (plan?.reclaimedAt || getRolledBackIssueKeySet(plan).size > 0) {
+    const excludedKeys = new Set<string>([
+      ...getReclaimedIssueKeySet(plan),
+      ...getRolledBackIssueKeySet(plan),
+    ]);
+    return diff.tickets.filter((t) => !t.isDone && !excludedKeys.has(normalizeKey(t.issueKey)))
+      .length;
   }
   return diff.stillOpenCount;
 }
@@ -69,7 +106,7 @@ function isTicketAlreadyReclaimed(
   if ('alreadyReclaimed' in ticket && ticket.alreadyReclaimed === true) {
     return true;
   }
-  return Boolean(plan?.reclaimedIssueKeys?.includes(ticket.issueKey));
+  return getReclaimedIssueKeySet(plan).has(normalizeKey(ticket.issueKey));
 }
 
 export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
@@ -256,6 +293,15 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
   const effectiveReclaimableCount = welcomeBackDiff
     ? resolveReclaimableCount(welcomeBackDiff, welcomeBackPlan, reclaimableCount)
     : 0;
+  const hasReclaimedOpenTickets = welcomeBackDiff
+    ? isDiffFullyReclaimed(welcomeBackDiff) ||
+      welcomeBackDiff.tickets.some(
+        (t) => !t.isDone && isTicketAlreadyReclaimed(t, welcomeBackPlan)
+      )
+    : false;
+  const remainingRollbackKeys = rollbackTargetPlan
+    ? getRemainingRollbackIssueKeys(rollbackTargetPlan)
+    : [];
 
   return (
     <>
@@ -318,7 +364,9 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
                   {reclaiming
                     ? 'Reclaiming Open Tickets...'
                     : effectiveReclaimableCount === 0 && welcomeBackDiff.stillOpenCount > 0
-                      ? 'Already Reclaimed'
+                      ? hasReclaimedOpenTickets
+                        ? 'Already Reclaimed'
+                        : 'No Reclaimable Open Tickets'
                       : `Reclaim ${effectiveReclaimableCount} Still-Open Ticket(s)`}
                 </Button>
               ) : null}
@@ -341,17 +389,14 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
                 <SectionMessage appearance="warning" title="Revert Jira Reassignments?">
                   <Text>
                     This will reassign{' '}
-                    <Strong>{rollbackTargetPlan.reassignedCount} ticket(s)</Strong> back to{' '}
+                    <Strong>{remainingRollbackKeys.length} ticket(s)</Strong> back to{' '}
                     <Strong>{rollbackTargetPlan.outgoingDisplayName}</Strong> and post a rollback
                     audit comment on each reverted issue.
                   </Text>
                 </SectionMessage>
                 <Text>
                   <Strong>Affected issues:</Strong>{' '}
-                  {rollbackTargetPlan.tickets
-                    .filter((t) => t.reassigned)
-                    .map((t) => t.issueKey)
-                    .join(', ') || 'None'}
+                  {remainingRollbackKeys.join(', ') || 'None'}
                 </Text>
               </Stack>
             </ModalBody>
@@ -359,7 +404,11 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
               <Button appearance="subtle" isDisabled={rollingBack} onClick={onCloseRollback}>
                 Cancel
               </Button>
-              <Button appearance="danger" isDisabled={rollingBack} onClick={onConfirmRollback}>
+              <Button
+                appearance="danger"
+                isDisabled={rollingBack || remainingRollbackKeys.length === 0}
+                onClick={onConfirmRollback}
+              >
                 {rollingBack ? 'Rolling Back...' : 'Rollback Reassignments'}
               </Button>
             </ModalFooter>
