@@ -23,6 +23,8 @@ function extractPageContributors(page: Record<string, unknown>): {
   const contributorsObj = (history.contributors ?? {}) as Record<string, unknown>;
   const publishers = (contributorsObj.publishers ?? {}) as Record<string, unknown>;
   const pubUsers = (publishers.users ?? []) as Array<Record<string, unknown>>;
+  const version = (page.version ?? {}) as Record<string, unknown>;
+  const lastEditor = (version.by ?? {}) as Record<string, unknown>;
 
   const creatorId = typeof createdBy.accountId === 'string' ? createdBy.accountId : '';
   const contributorMap = new Map<string, ConfluencePageContributor>();
@@ -35,7 +37,7 @@ function extractPageContributors(page: Record<string, unknown>): {
     });
   }
 
-  for (const u of pubUsers) {
+  for (const u of [...pubUsers, lastEditor]) {
     const id = typeof u.accountId === 'string' ? u.accountId : '';
     if (!id || contributorMap.has(id)) continue;
     contributorMap.set(id, {

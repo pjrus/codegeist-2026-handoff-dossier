@@ -24,6 +24,14 @@ interface SampleIssueSpec {
   linkToPageIndex?: number;
 }
 
+function requestSampleIssue(fields: Record<string, unknown>) {
+  return api.asUser().requestJira(route`/rest/api/3/issue`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields }),
+  }).catch(() => undefined);
+}
+
 /**
  * 1-click Judge Sample Scenario Seeder (Diverse Edition).
  * Creates 8 cross-functional Jira commitments spanning Critical, High, Medium,
@@ -143,30 +151,20 @@ export async function seedSampleHandoffScenario(params: {
         description: buildAdfDoc([spec.description]),
       };
 
-      let res = await api.asUser().requestJira(route`/rest/api/3/issue`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fields: {
-            ...coreFields,
-            priority: { name: spec.priority },
-            duedate: spec.dueDate,
-          },
-        }),
+      let res = await requestSampleIssue({
+        ...coreFields,
+        priority: { name: spec.priority },
+        duedate: spec.dueDate,
       });
 
       // Fallback for team-managed or custom-priority projects where duedate/priority aren't on the Create screen
-      if (res.status === 400) {
-        res = await api.asUser().requestJira(route`/rest/api/3/issue`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fields: coreFields }),
-        });
+      if (res?.status === 400) {
+        res = await requestSampleIssue(coreFields);
       }
 
-      if (!res.ok) return undefined;
-      const created = (await res.json()) as { id?: string; key?: string };
-      if (!created.key) return undefined;
+      if (!res?.ok) return undefined;
+      const created = await res.json().catch(() => undefined) as { id?: string; key?: string } | undefined;
+      if (!created?.key) return undefined;
       const issueId = Number(created.id);
       if (Number.isSafeInteger(issueId) && issueId > 0) createdIssueIds.push(issueId);
 

@@ -28,9 +28,11 @@ export function isHighOrActiveStatusPriority(
   statusCategory: string,
   priority?: string
 ): boolean {
+  const category = statusCategory.toLowerCase();
+  if (category === 'done') return false;
   const priorityNorm = (priority || 'Medium').toLowerCase();
   return (
-    statusCategory.toLowerCase() === 'indeterminate' ||
+    category === 'indeterminate' ||
     priorityNorm === 'highest' ||
     priorityNorm === 'high' ||
     priorityNorm === 'blocker' ||
@@ -76,6 +78,9 @@ export function computeRiskScore(
   linkedPagesCount: number,
   now: Date = new Date()
 ): { riskScore: number; riskLevel: RiskLevel; riskFactors: RiskFactor[] } {
+  if (issue.statusCategory.toLowerCase() === 'done') {
+    return { riskScore: 0, riskLevel: 'Low', riskFactors: [] };
+  }
   const factors: RiskFactor[] = [];
   const priorityNorm = (issue.priority || 'Medium').toLowerCase();
 

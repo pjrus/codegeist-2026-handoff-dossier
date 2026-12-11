@@ -273,12 +273,17 @@ export interface ExecutedHandoffPlan {
   tickets: ExecutedTicketResult[];
 }
 
+export type ResumeHandoffResult = Pick<
+  ExecutedHandoffPlan, 'executionPending' | 'reassignedCount' | 'confluenceDossierError'
+>;
+
 export interface WelcomeBackTicketDiff {
   issueKey: string;
   summary: string;
   currentStatus: string;
   isDone: boolean;
   alreadyReclaimed?: boolean;
+  canReclaim: boolean;
   currentAssigneeName: string;
   newCommentsCount: number;
   latestCommentExcerpt?: string;
@@ -291,6 +296,7 @@ export interface WelcomeBackDiff {
   resolvedCount: number;
   stillOpenCount: number;
   reclaimableCount: number;
+  canComplete: boolean;
   isFullyReclaimed?: boolean;
   totalNewComments: number;
   tickets: WelcomeBackTicketDiff[];

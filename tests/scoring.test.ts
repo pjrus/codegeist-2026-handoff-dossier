@@ -7,6 +7,7 @@ import {
   computeTeamResilienceScore,
   computeWalkAwayRiskScore,
   detectTribalKnowledgeGaps,
+  hasTribalKnowledgeGap,
   rankReplacementCandidates,
 } from '../src/engine/scoring';
 import {
@@ -80,6 +81,12 @@ describe('Baton deterministic scoring engine', () => {
     const undocumented = computeRiskScore(criticalIssue, 0, now);
     const documented = computeRiskScore(criticalIssue, 1, now);
     expect(documented.riskScore).toBeLessThan(undocumented.riskScore);
+  });
+
+  it('excludes a closed, overdue highest-priority issue from handoff risk and documentation gaps', () => {
+    const issue = { ...criticalIssue, statusCategory: 'done', dueDate: '2026-12-01' };
+    expect(computeRiskScore(issue, 0, now)).toEqual({ riskScore: 0, riskLevel: 'Low', riskFactors: [] });
+    expect(hasTribalKnowledgeGap(issue, 0)).toBe(false);
   });
 
   it('ranks replacement candidates using comments, Confluence co-edits, TWG signals, and WIP', () => {

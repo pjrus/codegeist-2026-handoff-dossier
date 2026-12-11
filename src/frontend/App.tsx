@@ -34,6 +34,7 @@ import {
   ExecutedHandoffPlan,
   JiraProjectSummary,
   JiraUser,
+  ResumeHandoffResult,
   RovoHandoffDraft,
   SeedScenarioResult,
 } from '../engine/types';
@@ -285,7 +286,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
     setResumingPlanId(planId);
     setErrorMessage(null);
     try {
-      const plan = await invoke<ExecutedHandoffPlan>('resumeHandoff', { planId });
+      const plan = await invoke<ResumeHandoffResult>('resumeHandoff', { planId });
       if (plan.executionPending) {
         setErrorMessage(`Handoff paused after ${plan.reassignedCount} reassignment(s). Select Resume handoff to continue.`);
       }

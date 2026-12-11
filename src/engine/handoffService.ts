@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { getAppContext } from '@forge/api';
 import {
   fetchConfluencePagesForUser,
   listConfluenceSpaces,
@@ -26,6 +25,7 @@ import {
 import {
   isPlanParticipant,
   canUserViewPlan,
+  canStartHandoffWork,
   redactPlanForViewer,
   listVisibleHandoffHistory,
 } from './handoffLifecycleService';
@@ -53,7 +53,7 @@ import {
   hasTribalKnowledgeGap,
   rankReplacementCandidates,
 } from './scoring';
-import { mapWithConcurrency, normalizeIssueKey, normalizeProjectKey } from './queryUtils';
+import { jiraRejectedWrite, mapWithConcurrency, normalizeIssueKey, normalizeProjectKey } from './queryUtils';
 import { fetchTeamworkGraphContext, ingestHandoffPlansToTeamworkGraph } from './twgClient';
 import {
   ActiveTicketHandoff,
@@ -437,6 +437,9 @@ export async function prepareTicketHandoffInStudio(draft: RovoHandoffDraft) {
     getCurrentUser(),
     getSiteBaseUrl(),
   ]);
+  if (issue.statusCategory.toLowerCase() === 'done') {
+    throw new Error('This ticket is closed. Reopen it in Jira before preparing a handoff.');
+  }
   const studioUrl = getStudioUrl(siteBaseUrl);
   if (!studioUrl) {
     throw new Error('Open Baton Handoff Studio from Jira Apps and review the ticket there.');
@@ -718,11 +721,6 @@ function createPendingPlan(params: {
   };
 }
 
-function jiraRejectedWrite(error: unknown): boolean {
-  const status = (error as { status?: number } | undefined)?.status;
-  return status !== undefined && [400, 401, 403, 404, 422].includes(status);
-}
-
 async function executePendingTicket(plan: ExecutedHandoffPlan, initial: PendingHandoffTicket) {
   if (initial.finished) return initial;
   return withHandoffLock(`issue:${initial.issueKey}`, async () => {
@@ -760,7 +758,10 @@ async function executePendingTicket(plan: ExecutedHandoffPlan, initial: PendingH
         ticket.previousPlanId = activePlanId;
         await saveExecutionTicket(plan.id, ticket);
         try {
-          await reassignJiraIssue(ticket.issueKey, ticket.newAssigneeAccountId);
+          await reassignJiraIssue(ticket.issueKey, ticket.newAssigneeAccountId, {
+            expectedAssigneeAccountId: live.accountId,
+            requireOpen: true,
+          });
           ticket.reassigned = true;
           assignedNow = true;
         } catch (err) {
@@ -796,12 +797,6 @@ async function executePendingTicket(plan: ExecutedHandoffPlan, initial: PendingH
     await saveExecutionTicket(plan.id, ticket);
     return ticket;
   });
-}
-
-const MIN_TICKET_TIME_MS = 6_000;
-
-function canStartHandoffWork(): boolean {
-  return getAppContext().invocationRemainingTimeInMillis() > MIN_TICKET_TIME_MS;
 }
 
 export async function resumeBatchHandoff(planId: string, authenticatedExecutor?: JiraUser): Promise<ExecutedHandoffPlan> {
@@ -888,8 +883,8 @@ async function publishPendingDossier(result: ExecutedHandoffPlan, recovering = f
       result.twgIngested = true;
       result.twgEntityId = ingestion.entityIds[0];
     }
-  } catch (err) {
-    console.warn('Baton: Teamwork Graph plan ingestion skipped', err);
+  } catch {
+    console.warn('Baton: Teamwork Graph plan ingestion skipped');
   }
   return result;
 }

@@ -354,7 +354,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
           </Inline>
         ) : report ? (
           <Stack space="space.250">
-            {report.truncated || report.docsTruncated || report.membersTruncated ? (
+            {report.truncated || report.membersTruncated ? (
               <SectionMessage
                 appearance="warning"
                 title="Partial Bus Factor Scan — Scope Cap Reached"
@@ -362,9 +362,6 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
                 <Text>
                   {[
                     report.truncated ? 'top 80 highest-priority open issues' : null,
-                    report.docsTruncated
-                      ? 'Confluence doc checks on the first 35 active/high-priority issues'
-                      : null,
                     report.membersTruncated ? 'top 12 most active teammates' : null,
                   ]
                     .filter(Boolean)
@@ -372,6 +369,12 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
                     .replace(/^/, 'This scan capped at: ')
                     .concat('. Scope by a single Jira project for complete coverage.')}
                 </Text>
+              </SectionMessage>
+            ) : null}
+
+            {report.docsTruncated ? (
+              <SectionMessage appearance="warning" title="Jira documentation checks are incomplete">
+                <Text>Baton checks up to 35 active or high-priority issues for Confluence links. Issues whose links could not be checked are excluded from documentation gap counts.</Text>
               </SectionMessage>
             ) : null}
 

@@ -27,7 +27,7 @@
   - 1-click **Seed Sample Handoff Scenario** utility for blank judge sites
 - [x] **Rovo & Atlassian MCP Bonus Tracks:**
   - `rovo:agent` (**Baton Handoff Concierge**) + `rovo:skill` (`work-handoff-continuity`) + 7 `action` modules
-  - `rovo:mcp` (**Baton Continuity MCP**) exposing 5 read tools
+  - `rovo:mcp` (**Baton Continuity MCP**) exposing five read tools and two compatibility aliases
 
 ---
 
@@ -44,7 +44,7 @@ Focus: Maximize manager confidence, close the outgoing ↔ incoming teammate loo
   - Persist per-ticket acknowledgment state (`Pending` → `Accepted` + timestamp + user) in `historyStore.ts`.
   - Show an acknowledgment progress indicator (e.g., `3/5 acknowledged`) in the Handoff History tab so managers can spot unacknowledged blockers.
 - [x] **Leave Dates + "Returning Soon" Banner**
-  - Add optional **Leave Start** and **Return Date** inputs in Handoff Studio (included in Continuity Brief comments and the published Confluence Handoff Dossier).
+  - Add optional **Leave Start** and **Return Date** inputs in Handoff Studio. The dates appear in Jira continuity comments and participant views in Baton. The Confluence dossier links back to Baton.
   - Surface an **Active Handoffs / Returning Soon** banner at the top of Handoff Studio with a 1-click jump to **Welcome Back Catch-Up** & **Reclaim Tickets**.
 - [x] **1-Click Rollback / Undo Handoff**
   - Add a **Rollback Reassignments** action on executed plans in Handoff History to restore the recorded Jira assignees after checking for newer assignments (with confirmation modal) if leave is cancelled or run accidentally.

@@ -55,7 +55,7 @@ export async function analyzeUserHandoffAction(payload?: {
 }
 
 export async function getTicketContinuityBriefAction(payload?: { issueKey?: string }, context?: LicenseContext) {
-  if (!payload?.issueKey?.trim()) {
+  if (typeof payload?.issueKey !== 'string' || !payload.issueKey.trim()) {
     return { error: 'issueKey is required (for example, BATON-12).' };
   }
   try {
@@ -172,7 +172,7 @@ export async function publishHandoffDossierAction(payload?: {
   spaceId?: string;
   projectKey?: string;
 }, context?: LicenseContext) {
-  if (!payload?.spaceId?.trim()) {
+  if (typeof payload?.spaceId !== 'string' || !payload.spaceId.trim()) {
     return { error: 'spaceId is required to publish a Confluence Handoff Dossier.' };
   }
   try {

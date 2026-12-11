@@ -265,6 +265,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
 
   const { analyzed } = data;
   const { issue } = analyzed;
+  const issueClosed = issue.statusCategory.toLowerCase() === 'done';
   const blockerLinks = issue.links.filter((l) => l.isBlocker);
   const otherLinks = issue.links.filter((l) => !l.isBlocker);
 
@@ -590,11 +591,13 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
             </Stack>
             <Inline spread="space-between" alignBlock="center">
               <Text>
-                Reassigns {issue.key} in Jira and posts the structured Baton Continuity Brief below.
+                {issueClosed
+                  ? `${issue.key} is closed. Reopen it in Jira before handing it off.`
+                  : `Reassigns ${issue.key} in Jira and posts the structured Baton Continuity Brief below.`}
               </Text>
               <Button
                 appearance="primary"
-                isDisabled={handingOff || !backupOptions.some((option) => option.value === selectedBackupId)}
+                isDisabled={issueClosed || handingOff || !backupOptions.some((option) => option.value === selectedBackupId)}
                 onClick={handleSingleHandoff}
               >
                 {handingOff ? 'Handing Off...' : `Hand Off ${issue.key} Now`}

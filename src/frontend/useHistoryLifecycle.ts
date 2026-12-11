@@ -110,16 +110,19 @@ export function useHistoryLifecycle({
     try {
       const res = await invoke<ReclaimResult>('reclaimTickets', {
         planId: welcomeBackDiff.planId,
+        issueKeys: welcomeBackDiff.tickets.filter((ticket) => ticket.canReclaim).map((ticket) => ticket.issueKey),
       });
       if (res.failedKeys.length > 0) {
         setReclaimBanner({
           appearance: 'warning',
-          message: `Reclaimed ${res.reclaimedKeys.length} ticket(s) (${res.reclaimedKeys.join(', ') || 'none'}), but ${res.failedKeys.length} ticket(s) failed (${res.failedKeys.join(', ')}). Check Jira permissions and retry.`,
+          message: `Reclaimed ${res.reclaimedKeys.length} ticket(s) (${res.reclaimedKeys.join(', ') || 'none'}), but ${res.failedKeys.length} ticket(s) failed (${res.failedKeys.join(', ')}). Review the remaining tickets and retry.`,
         });
       } else {
         setReclaimBanner({
           appearance: 'success',
-          message: `Reclaimed ${res.reclaimedKeys.length} open ticket(s) (${res.reclaimedKeys.join(', ') || 'none'}).`,
+          message: welcomeBackDiff.canComplete
+            ? 'Marked the handoff complete.'
+            : `Reclaimed ${res.reclaimedKeys.length} open ticket(s) (${res.reclaimedKeys.join(', ') || 'none'}).`,
         });
       }
       setWelcomeBackDiff(null);

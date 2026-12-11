@@ -23,7 +23,7 @@ import {
   rollbackHandoffPlan,
   resumeBatchHandoff,
 } from './engine/handoffService';
-import { CreateContinuityGapTaskInput, ExecuteHandoffInput } from './engine/types';
+import { CreateContinuityGapTaskInput, ExecuteHandoffInput, ResumeHandoffResult } from './engine/types';
 import { seedSampleHandoffScenario } from './seeder/sampleScenario';
 
 const resolver = new Resolver();
@@ -93,8 +93,13 @@ defineLicensed('executeHandoff', async (req) => {
   });
 });
 
-defineLicensed('resumeHandoff', async (req) => {
-  return resumeBatchHandoff(requireString(req.payload?.planId, 'planId'));
+defineLicensed('resumeHandoff', async (req): Promise<ResumeHandoffResult> => {
+  const plan = await resumeBatchHandoff(requireString(req.payload?.planId, 'planId'));
+  return {
+    executionPending: plan.executionPending,
+    reassignedCount: plan.reassignedCount,
+    confluenceDossierError: plan.confluenceDossierError,
+  };
 });
 
 defineLicensed('executeSingleHandoff', async (req) => {
@@ -132,10 +137,14 @@ defineLicensed('getWelcomeBackDiff', async (req) => {
 });
 
 defineLicensed('reclaimTickets', async (req) => {
-  const payload = (req.payload ?? {}) as { planId?: string; issueKeys?: string[] };
+  const payload = (req.payload ?? {}) as { planId?: string; issueKeys?: unknown };
+  const planId = requireString(payload.planId, 'planId');
+  if (!Array.isArray(payload.issueKeys)) {
+    throw new Error('Submit the list of issue keys from the Welcome Back preview.');
+  }
   return reclaimHandoffTickets({
-    planId: requireString(payload.planId, 'planId'),
-    issueKeys: Array.isArray(payload.issueKeys) ? payload.issueKeys : undefined,
+    planId,
+    issueKeys: payload.issueKeys.map((key) => requireString(key, 'issueKey')),
   });
 });
 

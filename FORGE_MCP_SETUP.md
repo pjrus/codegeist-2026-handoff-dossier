@@ -10,7 +10,7 @@ The official **Atlassian Forge MCP Server** gives your AI coding assistant (Anti
 
 ## Prerequisites
 
-- **Node.js 22+** (required if using the `mcp-remote` proxy or `@forge/cli`)
+- **Node.js 24.x** for this app’s Forge CLI and the optional `mcp-remote` proxy
 - **No Atlassian login required** for the Forge documentation MCP endpoint
 
 ---

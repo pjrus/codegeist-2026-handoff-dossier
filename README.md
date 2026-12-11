@@ -37,13 +37,13 @@ When a team member goes on planned leave, takes an unexpected absence, or transi
 ## Local Development, Verification & Deployment
 
 ### Prerequisites
-1. **Node.js 22+ or 24+** and **Forge CLI** (`npm install -g @forge/cli && forge login`).
+1. **Node.js 24.x** and **Forge CLI** (`npm install -g @forge/cli && forge login`).
 2. **Atlassian Developer Site** with Jira (required), Confluence (optional), and Rovo enabled.
 3. **Official Atlassian Forge MCP Server** — see [**FORGE_MCP_SETUP.md**](./FORGE_MCP_SETUP.md).
 
 ### Commands
 ```bash
-npm install           # Install dependencies
+npm ci                # Install dependencies from the lockfile
 npm run typecheck     # Strict TypeScript check (src + tests)
 npm test              # Run Vitest unit test suite
 npm run lint          # Run forge lint against manifest.yml and handlers
@@ -55,9 +55,10 @@ forge install         # Install on Jira (and optionally Confluence)
 
 - Install Baton in Jira and make a blank Jira project available to the judging account. The account needs permission to create and assign issues and post comments. For the cross-product demo, install Baton in Confluence and provide a space where the account can create pages.
 - In Jira, open Apps → Baton Handoff Studio and choose **Seed Sample Scenario**. If Jira has zero visible projects, Studio links to Jira projects and can refresh the list after setup.
-- If Forge lint reports `MAJOR_VERSION_RULE`, review the scope changes. For the authorized Forge environment, deploy with `forge deploy --environment <environment> --approve MAJOR_VERSION_RULE`. Upgrade the judge installation to the approved major version before testing.
+- If Forge deployment reports `MAJOR_VERSION_RULE`, review the scope changes before approving a new major version. Deploy with `forge deploy --environment <environment> --approve MAJOR_VERSION_RULE` once approved. Compare `forge deploy list` with `forge install list` and upgrade the test installation to the intended major version before live validation.
 - To expose Baton’s MCP tools externally, a site or org admin opens **Apps → Sites → your site → Connected apps → Baton**, then enables the tools they want to expose. Connect an MCP client to `https://mcp.atlassian.com/forge/<appId>`, using the UUID from the deployed app’s manifest. Complete OAuth and verify that `get_handoff_context` and `get_ticket_continuity_brief` are available. Use the judge app’s ID when testing its separate install. [Atlassian MCP setup](https://developer.atlassian.com/platform/forge/manifest-reference/modules/rovo-mcp/#connect-tools-to-third-party-ai-clients-preview)
 - Jira assignments and continuity comments are tracked per ticket. To continue after an interrupted run, the coordinator selects **Resume handoff** in **Handoff History**. Rollback and reclaim check the current Jira assignee and restore the originally recorded value. For older plans without that value, use Jira issue history to restore it manually.
+- If Baton cannot confirm mitigation task creation, search Jira for the request label shown in Studio. Retry from Studio once the matching issue is visible. If a project admin verifies that Jira never created the task, they can create the mitigation task in Jira with that request label, then retry in Studio so Baton can record the issue.
 - Jira issue access limits which ticket details appear in History and Welcome Back. If Jira cannot confirm a ticket during reclaim, Baton leaves the plan open for review.
 - Confluence dossiers and generated runbooks are safe to publish to the selected space because they provide a link or checklist and keep Jira content in the source product. The Rovo handoff action returns a link to the editable Studio preview.
 - The Marketplace manifest enables paid licensing. For the judge installation link, register a separate Forge app from a copy of this checkout, remove the `app.licensing` block in that copy, and enable sharing for that app. Test the Marketplace build with active and inactive test licenses before submitting.
@@ -81,4 +82,4 @@ forge install         # Install on Jira (and optionally Confluence)
 
 ## Status
 
-`Implemented & Verified` — All core Studio tabs, Jira/Confluence panels, Rovo Agent + Skill, MCP tools, and the Teamwork Graph connector are implemented. Run the checks above before release and validate installation and discovery on a test site.
+The core Studio tabs, Jira and Confluence panels, Rovo agent and skill, MCP tools, and Teamwork Graph connector are implemented. The local checks cover code and manifest validation. Use an up-to-date test installation for the live release checks in [ROADMAP.md](./ROADMAP.md#final-phase-polish-qa-marketplace--submission).

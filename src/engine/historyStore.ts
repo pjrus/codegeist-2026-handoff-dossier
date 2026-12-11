@@ -178,8 +178,8 @@ export async function listAcknowledgmentsForPlan(
       if (!res.nextCursor) break;
       cursor = res.nextCursor;
     }
-  } catch (err) {
-    console.warn(`Baton: unable to read per-ticket acknowledgments for ${planId}`, err);
+  } catch {
+    console.warn('Baton: unable to read per-ticket acknowledgments');
   }
   return merged;
 }
@@ -284,7 +284,7 @@ export async function queryHandoffPlans(options?: {
     nextCursor = queryResult.nextCursor || undefined;
   } catch (err) {
     if (options?.requireStorage) throw err;
-    console.warn('Baton: unable to query per-plan handoff history from KVS', err);
+    console.warn('Baton: unable to query per-plan handoff history from KVS');
   }
 
   // Backwards-compatible read of legacy single-key plans when reaching the end of per-plan keys
@@ -298,8 +298,9 @@ export async function queryHandoffPlans(options?: {
           }
         }
       }
-    } catch {
-      // Ignore legacy fallback errors
+    } catch (err) {
+      if (options?.requireStorage) throw err;
+      console.warn('Baton: unable to read legacy handoff history from KVS');
     }
   }
 
@@ -328,9 +329,9 @@ export async function saveHandoffPlan(plan: ExecutedHandoffPlan): Promise<void> 
     if (userPtrKey) {
       const currentId = await kvs.get<string>(userPtrKey);
       const active = currentId && currentId !== plan.id ? await getRawHandoffPlanById(currentId) : undefined;
-      if (plan.rolledBackAt || plan.reclaimedAt) {
+      if (!isActiveUserHandoff(plan)) {
         if (currentId === plan.id) transaction.delete(userPtrKey);
-      } else if (!active || active.rolledBackAt || active.reclaimedAt ||
+      } else if (!active || !isActiveUserHandoff(active) ||
                  buildPlanKey(plan) < buildPlanKey(active)) {
         transaction.set(userPtrKey, plan.id);
       }
@@ -388,8 +389,8 @@ export async function getRawHandoffPlanById(id: string): Promise<ExecutedHandoff
       if (!res.nextCursor) break;
       cursor = res.nextCursor;
     }
-  } catch (err) {
-    console.warn('Baton: paginated plan lookup failed', err);
+  } catch {
+    console.warn('Baton: paginated plan lookup failed');
   }
 
   // 3. Legacy single-key array fallback
@@ -441,11 +442,15 @@ export async function findLatestActivePlanForIssue(
     ) {
       return plan;
     }
-  } catch (err) {
-    console.warn(`Baton: unable to look up active handoff pointer for ${normalizedKey}`, err);
+  } catch {
+    console.warn('Baton: unable to look up active issue handoff pointer');
   }
 
   return undefined;
+}
+
+function isActiveUserHandoff(plan: ExecutedHandoffPlan): boolean {
+  return plan.reassignedCount > 0 && !plan.pendingExecution && !plan.rolledBackAt && !plan.reclaimedAt;
 }
 
 /**
@@ -466,13 +471,12 @@ export async function findLatestActivePlanForUser(
     if (
       plan &&
       plan.outgoingAccountId === trimmed &&
-      !plan.rolledBackAt &&
-      !plan.reclaimedAt
+      isActiveUserHandoff(plan)
     ) {
       return plan;
     }
-  } catch (err) {
-    console.warn(`Baton: unable to look up active handoff pointer for user ${trimmed}`, err);
+  } catch {
+    console.warn('Baton: unable to look up active user handoff pointer');
   }
 
   return undefined;

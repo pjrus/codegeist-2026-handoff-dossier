@@ -18,10 +18,12 @@ const mockHandoffService = vi.hoisted(() => ({
 
 const mockRequestJira = vi.hoisted(() => vi.fn());
 const mockRequestConfluence = vi.hoisted(() => vi.fn());
+const mockGetAppContext = vi.hoisted(() => vi.fn((): { license?: { active: boolean } } => ({})));
 
 vi.mock('../src/engine/handoffService', () => mockHandoffService);
 
 vi.mock('@forge/api', () => ({
+  getAppContext: mockGetAppContext,
   default: {
     asUser: () => ({
       requestJira: mockRequestJira,
@@ -43,6 +45,7 @@ import {
   createBackupDocReviewJiraTask,
   createContinuityGapJiraTask,
   fetchOpenIssuesForProject,
+  findContinuityGapTaskByRequest,
   findOpenContinuityGapTask,
 } from '../src/engine/jiraClient';
 import {
@@ -140,6 +143,14 @@ function makeAnalyzedTicket(overrides?: Partial<AnalyzedTicket>): AnalyzedTicket
 describe('Rovo & MCP action handlers (src/rovo/actions.ts)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('uses the Forge runtime license when the action context omits it', async () => {
+    mockGetAppContext.mockReturnValueOnce({ license: { active: false } });
+    expect(await analyzeUserHandoffAction({ accountId: 'current' })).toEqual({
+      error: 'Baton requires an active Marketplace license. Contact your Atlassian site admin.',
+    });
+    expect(mockHandoffService.analyzeUserHandoff).not.toHaveBeenCalled();
   });
 
   describe('analyzeUserHandoffAction', () => {
@@ -681,6 +692,19 @@ describe('jiraClient — project scan cap, continuity gap tasks, and backup doc 
         /Jira project scan failed \(500\)/
       );
     });
+
+    it('reports incomplete documentation coverage when a selected Jira link check fails', async () => {
+      mockRequestJira
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ issues: [makeRawJiraIssue('REL-1', { priority: 'High' })], isLast: true }),
+        })
+        .mockResolvedValueOnce({ ok: false, status: 403 });
+
+      const result = await fetchOpenIssuesForProject('REL');
+      expect(result.docsTruncated).toBe(true);
+      expect(result.issues[0].docsChecked).toBe(false);
+    });
   });
 
   describe('findOpenContinuityGapTask & createContinuityGapJiraTask', () => {
@@ -698,7 +722,7 @@ describe('jiraClient — project scan cap, continuity gap tasks, and backup doc 
         }),
       });
 
-      const existing = await findOpenContinuityGapTask('REL', '5b10ac8d:82e05b-22cc7d4ef5');
+      const existing = await findOpenContinuityGapTask('REL', '5b10ac8d:82e05b-22cc7d4ef5', 12345);
 
       expect(existing).toEqual({
         key: 'REL-77',
@@ -708,13 +732,29 @@ describe('jiraClient — project scan cap, continuity gap tasks, and backup doc 
       expect(path).toBe('/rest/api/3/search/jql');
       const parsed = JSON.parse(init.body) as { jql: string; maxResults: number };
       expect(parsed.maxResults).toBe(1);
+      expect(parsed).toMatchObject({ reconcileIssues: [12345] });
       expect(parsed.jql).toContain('project = "REL"');
       expect(parsed.jql).toContain('labels = "baton-continuity-gap"');
       expect(parsed.jql).toContain('labels = "baton-owner-82e05b22cc7d4ef5"');
       expect(parsed.jql).toContain('statusCategory != Done');
     });
 
-    it('returns null when no open duplicate exists or Jira returns an error', async () => {
+    it('recovers a task by its request label even if it is already closed', async () => {
+      mockRequestJira.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          issues: [{ id: '12345', key: 'REL-88', fields: { summary: 'Close documentation gaps' } }],
+        }),
+      });
+      await expect(findContinuityGapTaskByRequest('baton-request-123')).resolves.toMatchObject({
+        id: 12345,
+        key: 'REL-88',
+      });
+      const [, init] = mockRequestJira.mock.calls[0];
+      expect(JSON.parse(init.body).jql).toBe('labels = "baton-request-123"');
+    });
+
+    it('returns null for an empty search and reports Jira search failures', async () => {
       mockRequestJira.mockResolvedValueOnce({
         ok: true,
         status: 200,
@@ -723,7 +763,7 @@ describe('jiraClient — project scan cap, continuity gap tasks, and backup doc 
       expect(await findOpenContinuityGapTask('REL', 'acc-alex')).toBeNull();
 
       mockRequestJira.mockResolvedValueOnce({ ok: false, status: 500 });
-      expect(await findOpenContinuityGapTask('REL', 'acc-alex')).toBeNull();
+      await expect(findOpenContinuityGapTask('REL', 'acc-alex')).rejects.toThrow(/check for an existing continuity task/i);
     });
 
     it('resolves project issue type and posts expected fields, labels, and ADF description', async () => {
@@ -742,7 +782,7 @@ describe('jiraClient — project scan cap, continuity gap tasks, and backup doc 
         .mockResolvedValueOnce({
           ok: true,
           status: 201,
-          json: async () => ({ key: 'REL-120' }),
+          json: async () => ({ id: '12345', key: 'REL-120' }),
         });
 
       const created = await createContinuityGapJiraTask({
@@ -750,10 +790,11 @@ describe('jiraClient — project scan cap, continuity gap tasks, and backup doc 
         targetAccountId: 'acc:alex-001!',
         assigneeAccountId: 'acc-alex',
         summary: 'Document critical Q4 runbooks',
+        requestLabel: 'baton-request-123',
         descriptionLines: ['Line 1: Link runbook to REL-12', '   ', 'Line 2: Add backup editor'],
       });
 
-      expect(created).toEqual({ key: 'REL-120' });
+      expect(created).toEqual({ id: 12345, key: 'REL-120' });
       expect(mockRequestJira).toHaveBeenNthCalledWith(1, '/rest/api/3/project/REL');
 
       const [createPath, createInit] = mockRequestJira.mock.calls[1] as [
@@ -777,7 +818,7 @@ describe('jiraClient — project scan cap, continuity gap tasks, and backup doc 
       expect(payload.fields.issuetype).toEqual({ name: 'Task' });
       expect(payload.fields.summary).toBe('Document critical Q4 runbooks');
       expect(payload.fields.assignee).toEqual({ accountId: 'acc-alex' });
-      expect(payload.fields.labels).toEqual(['baton-continuity-gap', 'baton-owner-accalex001']);
+      expect(payload.fields.labels).toEqual(['baton-continuity-gap', 'baton-owner-accalex001', 'baton-request-123']);
       expect(payload.fields.description).toEqual({
         type: 'doc',
         version: 1,
@@ -803,7 +844,7 @@ describe('jiraClient — project scan cap, continuity gap tasks, and backup doc 
         .mockResolvedValueOnce({
           ok: true,
           status: 201,
-          json: async () => ({ key: 'ENG-9' }),
+          json: async () => ({ id: '12346', key: 'ENG-9' }),
         });
 
       const created = await createContinuityGapJiraTask({
@@ -813,7 +854,7 @@ describe('jiraClient — project scan cap, continuity gap tasks, and backup doc 
         summary: 'Close gaps',
         descriptionLines: ['Ensure backup coverage'],
       });
-      expect(created).toEqual({ key: 'ENG-9' });
+      expect(created).toEqual({ id: 12346, key: 'ENG-9' });
 
       const [, createInit] = mockRequestJira.mock.calls[1] as [string, { body: string }];
       const parsed = JSON.parse(createInit.body) as {

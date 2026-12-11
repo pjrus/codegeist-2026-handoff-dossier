@@ -529,9 +529,18 @@ export async function countOpenWipByAssignee(projectKey?: string): Promise<{
 
 export async function reassignJiraIssue(
   issueKey: string,
-  newAssigneeAccountId: string | null
+  newAssigneeAccountId: string | null,
+  guard?: { expectedAssigneeAccountId: string | null; requireOpen: boolean }
 ): Promise<void> {
   const safeKey = assertSafeKey(issueKey, 'Jira issue key');
+  if (guard) {
+    const live = await fetchIssueAssignment(safeKey);
+    if (live.accountId !== guard.expectedAssigneeAccountId || (guard.requireOpen && live.done)) {
+      throw Object.assign(new Error('Jira status or assignee changed before the write. Refresh the issue before retrying.'), {
+        status: 409,
+      });
+    }
+  }
   const res = await api.asUser().requestJira(route`/rest/api/3/issue/${safeKey}/assignee`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -542,6 +551,18 @@ export async function reassignJiraIssue(
     throw Object.assign(new Error(`Failed to reassign ${safeKey} (${res.status}): ${msg.slice(0, 150)}`), {
       status: res.status,
     });
+  }
+  if (guard) {
+    // The Jira write is unconditional. Verify the resulting assignee before callers record
+    // a handoff or post a comment. Treat an unavailable confirmation as an uncertain write.
+    const confirmed = await fetchIssueAssignment(safeKey).catch((cause: unknown) => {
+      throw new Error(`Could not confirm the Jira assignment for ${safeKey}. Check the issue before retrying.`, { cause });
+    });
+    if (confirmed.accountId !== newAssigneeAccountId) {
+      throw Object.assign(new Error('Jira changed during the assignment. Review the current issue in Jira.'), {
+        status: 409,
+      });
+    }
   }
 }
 
@@ -656,7 +677,11 @@ export async function fetchOpenIssuesForProject(
     return mapRawJiraIssue(raw, [], false);
   });
 
-  return { issues, truncated, docsTruncated };
+  return {
+    issues,
+    truncated,
+    docsTruncated: docsTruncated || issues.some((issue) => keysToCheck.has(issue.key) && !issue.docsChecked),
+  };
 }
 
 /**
@@ -685,29 +710,43 @@ function buildOwnerLabel(targetAccountId: string): string {
 
 export async function findOpenContinuityGapTask(
   projectKey: string,
-  targetAccountId: string
+  targetAccountId: string,
+  lastCreatedId?: number
 ): Promise<{ key: string; summary: string } | null> {
   const safeProject = assertSafeKey(projectKey, 'Jira project key');
   const ownerLabel = buildOwnerLabel(targetAccountId);
-  const jql = `project = "${escapeQueryLiteral(safeProject)}" AND labels = "baton-continuity-gap" AND labels = "${ownerLabel}" AND statusCategory != Done`;
-  try {
-    const res = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jql, maxResults: 1, fields: ['summary'] }),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { issues?: Array<Record<string, unknown>> };
-    const first = data.issues?.[0];
-    if (!first?.key) return null;
-    const fields = (first.fields ?? {}) as Record<string, unknown>;
-    return {
-      key: String(first.key),
-      summary: String(fields.summary ?? ''),
-    };
-  } catch {
-    return null;
-  }
+  const labels = `labels = "baton-continuity-gap" AND labels = "${ownerLabel}"`;
+  const taskMatch = lastCreatedId === undefined ? labels : `((${labels}) OR id = ${lastCreatedId})`;
+  const jql = `project = "${escapeQueryLiteral(safeProject)}" AND ${taskMatch} AND statusCategory != Done`;
+  const match = await searchContinuityGapTask(jql, lastCreatedId);
+  return match ? { key: match.key, summary: match.summary } : null;
+}
+
+export async function findContinuityGapTaskByRequest(requestLabel: string) {
+  return searchContinuityGapTask(`labels = "${escapeQueryLiteral(requestLabel)}"`);
+}
+
+async function searchContinuityGapTask(jql: string, lastCreatedId?: number) {
+  const res = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      jql,
+      maxResults: 1,
+      fields: ['summary'],
+      ...(lastCreatedId === undefined ? {} : { reconcileIssues: [lastCreatedId] }),
+    }),
+  });
+  if (!res.ok) throw new Error(`Could not check for an existing continuity task (${res.status}). Try again.`);
+  const data = (await res.json()) as { issues?: Array<Record<string, unknown>> };
+  const first = data.issues?.[0];
+  if (!first?.key) return null;
+  const fields = (first.fields ?? {}) as Record<string, unknown>;
+  return {
+    id: Number(first.id),
+    key: String(first.key),
+    summary: String(fields.summary ?? ''),
+  };
 }
 
 export async function createContinuityGapJiraTask(params: {
@@ -716,7 +755,8 @@ export async function createContinuityGapJiraTask(params: {
   assigneeAccountId: string;
   summary: string;
   descriptionLines: string[];
-}): Promise<{ key: string }> {
+  requestLabel?: string;
+}): Promise<{ id: number; key: string }> {
   const safeProject = assertSafeKey(params.projectKey, 'Jira project key');
   const issueTypeName = await resolveProjectIssueTypeName(safeProject);
   const ownerLabel = buildOwnerLabel(params.targetAccountId);
@@ -729,19 +769,25 @@ export async function createContinuityGapJiraTask(params: {
         issuetype: { name: issueTypeName },
         summary: params.summary,
         assignee: params.assigneeAccountId ? { accountId: params.assigneeAccountId } : undefined,
-        labels: ['baton-continuity-gap', ownerLabel],
+        labels: ['baton-continuity-gap', ownerLabel, ...(params.requestLabel ? [params.requestLabel] : [])],
         description: buildAdfDoc(params.descriptionLines),
       },
     }),
   });
 
   if (!res.ok) {
-    const msg = await res.text();
-    throw new Error(`Failed to create Continuity Gap Task (${res.status}): ${msg.slice(0, 180)}`);
+    const msg = await res.text().catch(() => '');
+    throw Object.assign(new Error(`Failed to create Continuity Gap Task (${res.status}): ${msg.slice(0, 180)}`), {
+      status: res.status,
+    });
   }
 
-  const data = (await res.json()) as { key?: string };
-  return { key: String(data.key ?? '') };
+  const data = (await res.json()) as { id?: string; key?: string };
+  const id = Number(data.id);
+  if (!Number.isSafeInteger(id) || id <= 0 || !data.key) {
+    throw new Error('Jira did not return the new continuity task ID. Check Jira before trying again.');
+  }
+  return { id, key: data.key };
 }
 
 export async function getSiteBaseUrl(): Promise<string | undefined> {

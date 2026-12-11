@@ -268,11 +268,7 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
     welcomeBackPlan && isPlanCoordinator(welcomeBackPlan, currentUserAccountId)
   );
   const effectiveReclaimableCount = welcomeBackDiff?.reclaimableCount ?? 0;
-  const canCompleteResolvedPlan = Boolean(
-    welcomeBackDiff &&
-      !welcomeBackDiff.isFullyReclaimed &&
-      effectiveReclaimableCount === 0
-  );
+  const canCompleteResolvedPlan = Boolean(welcomeBackDiff?.canComplete);
   const canSubmitReclaim = effectiveReclaimableCount > 0 || canCompleteResolvedPlan;
   const remainingRollbackKeys = rollbackTargetPlan
     ? getRemainingRollbackIssueKeys(rollbackTargetPlan)
@@ -298,6 +294,11 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
                     {welcomeBackDiff.executedAt.slice(0, 16).replace('T', ' ')}.
                   </Text>
                 </SectionMessage>
+                {canReclaim && !canSubmitReclaim && !welcomeBackDiff.isFullyReclaimed ? (
+                  <SectionMessage appearance="warning" title="Review remaining assignments in Jira">
+                    <Text>Baton could not verify that the remaining tickets can be restored or that the handoff is complete.</Text>
+                  </SectionMessage>
+                ) : null}
                 {welcomeBackDiff.tickets.map((t) => (
                   <Box key={t.issueKey} xcss={cardRowStyle}>
                     <Stack space="space.050">
@@ -344,7 +345,9 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
                       ? 'Mark Handoff Complete'
                       : welcomeBackDiff.isFullyReclaimed
                         ? 'Handoff Completed'
-                        : `Reclaim ${effectiveReclaimableCount} Still-Open Ticket(s)`}
+                        : effectiveReclaimableCount > 0
+                          ? `Reclaim ${effectiveReclaimableCount} Still-Open Ticket(s)`
+                          : 'Reclaim Unavailable'}
                 </Button>
               ) : null}
             </ModalFooter>

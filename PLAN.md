@@ -21,7 +21,7 @@
 
 Before writing code, complete these setup steps:
 
-- [ ] **Node.js 22+** installed (`node -v`)
+- [ ] **Node.js 24.x** installed (`node -v`)
 - [ ] **Forge CLI** installed and authenticated:
   ```bash
   npm install -g @forge/cli
@@ -53,7 +53,7 @@ A **Manager / Team Lead** initiates a handoff when a team member goes on planned
 ### Step-by-Step UX (Preview-then-Apply)
 1. **Open Handoff Studio (Jira Global / Project Page):**
    - Manager selects the **outgoing user** (and target Jira project / Confluence space).
-   - On a fresh judge test site, a 1-click **"Seed Sample Handoff Scenario"** button populates 4–5 realistic linked Jira issues (including blockers and undocumented tickets) + 2–3 Confluence docs in ~30 seconds.
+   - On a fresh judge test site with a provisioned Jira project, **Seed Sample Scenario** creates up to eight Jira issues and, with an accessible Confluence space, up to four sample pages. The fresh-site smoke test targets a usable preview within 30 seconds.
 2. **Inspect Deterministic Context & Risk Analysis:**
    - **Summary Banner:** Total open commitments, High-Risk count, Tribal Knowledge Gaps, and Solo-Maintained Docs.
    - **Ticket Handoff Table:** Lists each open Jira issue with:
@@ -62,8 +62,8 @@ A **Manager / Team Lead** initiates a handoff when a team member goes on planned
      - **Smart Replacement Dropdown:** Pre-selected with the #1 recommended backup owner ranked by actual co-commenting, co-editing, and Teamwork Graph collaboration history—editable by the manager before applying.
 3. **1-Click Execute Handoff:**
    - Batch-reassigns selected Jira issues to the confirmed backup owners.
-   - Posts a structured **Continuity Brief comment** on each reassigned ticket (why it matters, blockers, linked docs, key contacts).
-   - Auto-publishes a living **Confluence Handoff Dossier** page in the chosen space with the full handoff table, risk callouts, and doc ownership matrix.
+   - Posts a structured **Continuity Brief** on each reassigned ticket with the leave window, risk signals, and a reminder to check linked documentation in Jira.
+   - Publishes a **Confluence Handoff Dossier** in the chosen space with a link to the plan in Baton. Jira issue permissions determine which ticket details each reader can see.
    - Ingests the executed **Handoff Plan** into **Teamwork Graph**.
 4. **Rovo Agent & MCP Follow-Up:**
    - Incoming teammates open **Rovo Handoff Concierge** and ask: *"What am I inheriting from Alex and what needs attention first?"* or *"Prep a handoff for Alex to Maya."*

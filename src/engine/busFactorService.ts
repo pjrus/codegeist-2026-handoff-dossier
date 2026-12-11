@@ -1,12 +1,16 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { kvs } from '@forge/kvs';
 import { fetchConfluencePagesForUser } from './confluenceClient';
+import { withHandoffLock } from './historyStore';
 import {
   createContinuityGapJiraTask,
   fetchOpenIssuesForProject,
+  findContinuityGapTaskByRequest,
   findOpenContinuityGapTask,
   getCurrentUser,
   listAssignableUsers,
 } from './jiraClient';
-import { mapWithConcurrency, normalizeProjectKey } from './queryUtils';
+import { assertSafeKey, jiraRejectedWrite, mapWithConcurrency, normalizeProjectKey } from './queryUtils';
 import {
   computeRiskScore,
   computeTeamResilienceScore,
@@ -246,56 +250,101 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
   };
 }
 
-/**
- * Preview-then-Create consolidated Jira Task to mitigate a teammate's Bus Factor / Tribal Knowledge gaps,
- * with automatic duplicate prevention via `baton-continuity-gap` + owner label check.
- */
+interface PendingMitigationRequest {
+  requestLabel: string;
+}
+
+/** Creates a Jira mitigation task with one in-flight request per project and owner. */
 export async function createContinuityGapMitigationTask(
   input: CreateContinuityGapTaskInput
 ): Promise<CreateContinuityGapTaskResult> {
-  const existing = await findOpenContinuityGapTask(input.projectKey, input.targetAccountId);
-  if (existing) {
-    return {
-      created: false,
-      duplicateFound: true,
-      issueKey: existing.key,
-      summary: existing.summary,
-      message: `An open continuity mitigation task already exists (${existing.key}) for ${input.targetDisplayName}.`,
-    };
-  }
+  const projectKey = assertSafeKey(input.projectKey.toUpperCase(), 'Jira project key');
+  const identity = JSON.stringify([projectKey, input.targetAccountId]);
+  const taskKey = `baton:mitigation:${createHash('sha256').update(identity).digest('hex')}`;
 
-  const descriptionLines: string[] = [
-    `Proactive Bus Factor mitigation task created by Baton — Work Handoff & Continuity.`,
-    `At-risk owner: ${input.targetDisplayName}`,
-    '',
-  ];
-
-  if (input.undocumentedTicketKeys.length > 0) {
-    descriptionLines.push(`- [ ] Document ${input.undocumentedTicketKeys.length} Jira issues.`);
-  }
-
-  if (input.soloDocTitles.length > 0) {
-    descriptionLines.push(`- [ ] Assign a backup editor for ${input.soloDocTitles.length} Confluence pages.`);
-  }
-  descriptionLines.push('Open Jira → Apps → Baton Handoff Studio and run Team Bus Factor to see the work available to you.', '');
-
-  if (input.notes && input.notes.trim().length > 0) {
-    descriptionLines.push(`Manager Notes: ${input.notes.trim()}`);
-  }
-
-  const created = await createContinuityGapJiraTask({
-    projectKey: input.projectKey,
-    targetAccountId: input.targetAccountId,
-    assigneeAccountId: input.assigneeAccountId,
-    summary: input.summary,
-    descriptionLines,
+  const rememberIssue = (id: number) => kvs.set(taskKey, id).catch(() => {
+    // The pending request remains available for recovery if the receipt cannot be saved.
+    console.warn('Baton: could not store a mitigation task receipt');
   });
 
-  return {
-    created: true,
-    duplicateFound: false,
-    issueKey: created.key,
-    summary: input.summary,
-    message: `Created ${created.key} to close continuity gaps for ${input.targetDisplayName}.`,
-  };
+  return withHandoffLock(taskKey, async () => {
+    const saved = await kvs.get<number | PendingMitigationRequest>(taskKey);
+    if (typeof saved === 'object') {
+      const recovered = await findContinuityGapTaskByRequest(saved.requestLabel);
+      if (!recovered || !Number.isSafeInteger(recovered.id) || recovered.id <= 0) {
+        throw new Error(
+          `Baton could not verify the earlier Jira request. Search Jira for the label ${saved.requestLabel} before retrying.`
+        );
+      }
+      await rememberIssue(recovered.id);
+      return {
+        created: false,
+        duplicateFound: true,
+        issueKey: recovered.key,
+        summary: recovered.summary,
+        message: `Recovered the earlier continuity task (${recovered.key}) for ${input.targetDisplayName}.`,
+      };
+    }
+
+    const existing = await findOpenContinuityGapTask(projectKey, input.targetAccountId, saved);
+    if (existing) {
+      return {
+        created: false,
+        duplicateFound: true,
+        issueKey: existing.key,
+        summary: existing.summary,
+        message: `An open continuity mitigation task already exists (${existing.key}) for ${input.targetDisplayName}.`,
+      };
+    }
+
+    const descriptionLines: string[] = [
+      `Proactive Bus Factor mitigation task created by Baton — Work Handoff & Continuity.`,
+      `At-risk owner: ${input.targetDisplayName}`,
+      '',
+    ];
+
+    if (input.undocumentedTicketKeys.length > 0) {
+      descriptionLines.push(`- [ ] Document ${input.undocumentedTicketKeys.length} Jira issues.`);
+    }
+
+    if (input.soloDocTitles.length > 0) {
+      descriptionLines.push(`- [ ] Assign a backup editor for ${input.soloDocTitles.length} Confluence pages.`);
+    }
+    descriptionLines.push('Open Jira → Apps → Baton Handoff Studio and run Team Bus Factor to see the work available to you.', '');
+
+    if (input.notes && input.notes.trim().length > 0) {
+      descriptionLines.push(`Manager Notes: ${input.notes.trim()}`);
+    }
+
+    const requestLabel = `baton-request-${randomUUID()}`;
+    // Arm recovery before Jira receives the POST. An uncertain response must retain this marker.
+    await kvs.set(taskKey, { requestLabel });
+    const created = await createContinuityGapJiraTask({
+      projectKey,
+      targetAccountId: input.targetAccountId,
+      assigneeAccountId: input.assigneeAccountId,
+      summary: input.summary,
+      descriptionLines,
+      requestLabel,
+    }).catch(async (error: unknown) => {
+      if (jiraRejectedWrite(error)) {
+        if (saved === undefined) await kvs.delete(taskKey);
+        else await kvs.set(taskKey, saved);
+        throw error;
+      }
+      throw new Error(
+        `Baton could not confirm task creation. Search Jira for the label ${requestLabel}, then retry to recover the task.`,
+        { cause: error },
+      );
+    });
+
+    await rememberIssue(created.id);
+    return {
+      created: true,
+      duplicateFound: false,
+      issueKey: created.key,
+      summary: input.summary,
+      message: `Created ${created.key} to close continuity gaps for ${input.targetDisplayName}.`,
+    };
+  });
 }

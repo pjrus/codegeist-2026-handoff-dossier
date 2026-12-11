@@ -64,8 +64,7 @@ export function buildConfluenceUrl(base?: string, webui?: string): string {
 }
 
 /**
- * Runs async work over items with a strict concurrency cap to avoid API rate limits
- * while staying well inside Forge's 25-second invocation timeout.
+ * Caps concurrent requests. Callers that perform long batches also check the Forge deadline.
  */
 export async function mapWithConcurrency<T, R>(
   items: T[],
@@ -86,4 +85,10 @@ export async function mapWithConcurrency<T, R>(
 
   await Promise.all(Array.from({ length: limit }, () => runWorker()));
   return results;
+}
+
+/** Jira failures that callers can handle without replaying the write. */
+export function jiraRejectedWrite(error: unknown): boolean {
+  const status = (error as { status?: number } | undefined)?.status;
+  return status !== undefined && [400, 401, 403, 404, 409, 422].includes(status);
 }

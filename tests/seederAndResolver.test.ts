@@ -13,6 +13,7 @@ const mockRequestJira = vi.hoisted(() => vi.fn());
 const mockRequestConfluence = vi.hoisted(() => vi.fn());
 
 vi.mock('@forge/api', () => ({
+  getAppContext: () => ({}),
   default: {
     asUser: () => ({
       requestJira: mockRequestJira,
@@ -52,6 +53,7 @@ const mockHandoffService = vi.hoisted(() => ({
   listHandoffHistory: vi.fn(),
   nudgeOwnerForTicketDoc: vi.fn(),
   reclaimHandoffTickets: vi.fn(),
+  resumeBatchHandoff: vi.fn(),
   rollbackHandoffPlan: vi.fn(),
 }));
 
@@ -136,6 +138,21 @@ describe('seedSampleHandoffScenario', () => {
     expect(mockJiraHelpers.linkConfluencePageToJiraIssue).toHaveBeenCalledTimes(3);
     expect(firstIssueAttempted).toBe(true);
   });
+
+  it('returns confirmed sample issues even when one Jira create request fails', async () => {
+    let nextId = 0;
+    mockRequestJira.mockImplementation(async (path: string) => {
+      if (path !== '/rest/api/3/issue') return { ok: true };
+      const id = ++nextId;
+      if (id === 2) throw new Error('Jira connection interrupted');
+      return { ok: true, json: async () => ({ id: String(id), key: `REL-${id}` }) };
+    });
+
+    const result = await seedSampleHandoffScenario({ projectKey: 'REL' });
+    expect(result.createdIssueKeys).toEqual(['REL-1', 'REL-3', 'REL-4', 'REL-5', 'REL-6', 'REL-7', 'REL-8']);
+    expect(result.createdIssueIds).not.toContain(2);
+    expect(result.message).toContain('Created 7 of 8 sample Jira issues');
+  });
 });
 
 describe('Forge resolver entrypoints (src/index.ts)', () => {
@@ -170,6 +187,31 @@ describe('Forge resolver entrypoints (src/index.ts)', () => {
     const listUsers = definedResolvers.get('listUsers')!;
     await expect(listUsers({ context: { license: { active: false } } })).rejects.toThrow(/active Marketplace license/);
     expect(mockJiraHelpers.listAssignableUsers).not.toHaveBeenCalled();
+  });
+
+  it('requires the Welcome Back selection and preserves an empty selection', async () => {
+    const reclaim = definedResolvers.get('reclaimTickets')!;
+    await expect(reclaim({ payload: { planId: 'plan-1' } })).rejects.toThrow(/list of issue keys/);
+    expect(mockHandoffService.reclaimHandoffTickets).not.toHaveBeenCalled();
+    await reclaim({ payload: { planId: 'plan-1', issueKeys: [] } });
+    expect(mockHandoffService.reclaimHandoffTickets).toHaveBeenCalledWith({ planId: 'plan-1', issueKeys: [] });
+  });
+
+  it('returns only progress and publication status from Resume', async () => {
+    mockHandoffService.resumeBatchHandoff.mockResolvedValueOnce({
+      id: 'plan-1',
+      reassignedCount: 1,
+      executionPending: true,
+      confluenceDossierError: 'Publication needs attention',
+      notes: 'Manager notes',
+      tickets: [{ issueKey: 'REL-1', summary: 'Restricted ticket details' }],
+    });
+    await expect(definedResolvers.get('resumeHandoff')!({ payload: { planId: 'plan-1' } })).resolves.toEqual({
+      reassignedCount: 1,
+      executionPending: true,
+      confluenceDossierError: 'Publication needs attention',
+    });
+    expect(mockHandoffService.resumeBatchHandoff).toHaveBeenCalledWith('plan-1');
   });
 
   it('validates required fields across all remaining read and write resolvers', async () => {

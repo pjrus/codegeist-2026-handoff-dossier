@@ -211,6 +211,23 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
     expect((await findLatestActivePlanForUser(older.outgoingAccountId))?.id).toBe(newer.id);
   });
 
+  it('keeps the last active handoff when a newer plan records only unverified assignments', async () => {
+    const active = makePlan('plan-confirmed', '2026-12-01T10:00:00.000Z', 'REL-1');
+    const unverified = makePlan('plan-unverified', '2026-12-02T10:00:00.000Z', 'REL-2');
+    unverified.reassignedCount = 0;
+    unverified.tickets[0] = { ...unverified.tickets[0], reassigned: false, assignmentUnverified: true };
+    await saveHandoffPlan(active);
+    await saveHandoffPlan(unverified);
+
+    expect(await getRawHandoffPlanById(unverified.id)).toMatchObject({ reassignedCount: 0 });
+    expect(await findLatestActivePlanForUser(active.outgoingAccountId)).toMatchObject({ id: active.id });
+  });
+
+  it('fails a strict backfill read when legacy history is temporarily unavailable', async () => {
+    mockKvs.get.mockRejectedValueOnce(new Error('Legacy history unavailable'));
+    await expect(queryHandoffPlans({ requireStorage: true })).rejects.toThrow('Legacy history unavailable');
+  });
+
   it('advances graph revisions across an acknowledgment and rollback in the same millisecond', async () => {
     const plan = makePlan('plan-revision', '2026-12-01T10:00:00.000Z', 'REL-1');
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-01T11:00:00.000Z'));
@@ -772,6 +789,38 @@ describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {
     );
   });
 
+  it('skips the assignment write when a direct Jira edit changed the expected owner', async () => {
+    mockRequestJira.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ fields: { assignee: { accountId: 'acc-sam' } } }),
+    });
+    await expect(reassignJiraIssue('REL-12', 'acc-maya', {
+      expectedAssigneeAccountId: 'acc-alex', requireOpen: true,
+    })).rejects.toMatchObject({ status: 409, message: expect.stringContaining('before the write') });
+    expect(mockRequestJira).toHaveBeenCalledExactlyOnceWith('/rest/api/3/issue/REL-12?fields=assignee,status');
+  });
+
+  it('reports an assignment superseded during the write without issuing another PUT', async () => {
+    mockRequestJira
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ fields: { assignee: { accountId: 'acc-alex' } } }),
+      })
+      .mockResolvedValueOnce({ ok: true, status: 204 })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ fields: { assignee: { accountId: 'acc-sam' } } }),
+      });
+    await expect(reassignJiraIssue('REL-12', 'acc-maya', {
+      expectedAssigneeAccountId: 'acc-alex', requireOpen: true,
+    })).rejects.toMatchObject({ status: 409, message: expect.stringContaining('during the assignment') });
+    expect(mockRequestJira.mock.calls.map(([url]) => url)).toEqual([
+      '/rest/api/3/issue/REL-12?fields=assignee,status',
+      '/rest/api/3/issue/REL-12/assignee',
+      '/rest/api/3/issue/REL-12?fields=assignee,status',
+    ]);
+  });
+
   it('createBackupDocReviewJiraTask links the Confluence page even when pageUrl is empty', async () => {
     mockRequestJira
       // 1. resolveProjectIssueTypeName
@@ -848,13 +897,13 @@ describe('confluenceClient — XHTML escaping, status reporting, and contributor
     });
   });
 
-  it('deduplicates creator and publisher contributors across both page queries', async () => {
+  it('deduplicates contributors and includes the latest editor across both page queries', async () => {
     const rawPage = {
       id: '555',
       title: 'Ops Runbook',
       space: { id: 'sp-1', key: 'OPS' },
       _links: { webui: '/spaces/OPS/pages/555' },
-      version: { when: '2026-12-01T00:00:00Z' },
+      version: { when: '2026-12-01T00:00:00Z', by: { accountId: 'acc-sam', displayName: 'Sam' } },
       history: {
         createdBy: { accountId: 'acc-alex', displayName: 'Alex' },
         contributors: {
@@ -879,10 +928,10 @@ describe('confluenceClient — XHTML escaping, status reporting, and contributor
       });
 
     const userPages = await fetchConfluencePagesForUser('acc-alex');
-    expect(userPages.pages[0].contributorAccountIds).toEqual(['acc-alex', 'acc-maya']);
+    expect(userPages.pages[0].contributorAccountIds).toEqual(['acc-alex', 'acc-maya', 'acc-sam']);
 
     const details = await fetchConfluencePageDetailsById('555');
-    expect(details?.contributors).toHaveLength(2);
+    expect(details?.contributors).toHaveLength(3);
     expect(details?.contributors[0]).toEqual({
       accountId: 'acc-alex',
       displayName: 'Alex',
