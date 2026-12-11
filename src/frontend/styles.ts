@@ -84,15 +84,7 @@ export const sectionBoxStyle = xcss({
   borderColor: 'color.border',
 });
 
-export const cardRowStyle = xcss({
-  width: '100%',
-  padding: 'space.200',
-  backgroundColor: 'elevation.surface.raised',
-  borderRadius: 'radius.medium',
-  borderWidth: 'border.width',
-  borderStyle: 'solid',
-  borderColor: 'color.border',
-});
+export const cardRowStyle = kpiNeutralStyle;
 
 export const controlFieldStyle = xcss({
   width: '100%',

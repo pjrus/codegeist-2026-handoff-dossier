@@ -1,5 +1,6 @@
 import Resolver from '@forge/resolver';
 import { listConfluencePagesBySpaceKey } from './engine/confluenceClient';
+import { listAssignableUsers } from './engine/jiraClient';
 import {
   acknowledgeTicketHandoff,
   analyzeTeamBusFactor,
@@ -35,6 +36,11 @@ function requireString(value: unknown, fieldName: string): string {
 resolver.define('getBootstrap', async (req) => {
   const payload = (req.payload ?? {}) as { projectKey?: string };
   return getStudioBootstrapData(payload.projectKey);
+});
+
+resolver.define('listUsers', async (req) => {
+  const payload = (req.payload ?? {}) as { projectKey?: string };
+  return listAssignableUsers(payload.projectKey?.trim() || undefined);
 });
 
 resolver.define('analyzeHandoff', async (req) => {

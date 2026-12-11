@@ -163,6 +163,28 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
     useState<BusFactorMemberRow | null>(null);
   const bootstrapRequestIdRef = useRef(0);
   const analysisRequestIdRef = useRef(0);
+  const usersRequestIdRef = useRef(0);
+
+  const refreshProjectUsers = async (projectScope: string) => {
+    const reqId = ++usersRequestIdRef.current;
+    try {
+      const fetched = await invoke<JiraUser[]>('listUsers', {
+        projectKey: projectScope || undefined,
+      });
+      if (reqId !== usersRequestIdRef.current) return;
+      setBootstrap((prev) => {
+        if (!prev) return prev;
+        const uniqueUsers = new Map<string, JiraUser>();
+        uniqueUsers.set(prev.currentUser.accountId, prev.currentUser);
+        for (const u of fetched) {
+          if (u.accountId) uniqueUsers.set(u.accountId, u);
+        }
+        return { ...prev, users: Array.from(uniqueUsers.values()) };
+      });
+    } catch {
+      // Keep existing user list if refresh fails
+    }
+  };
 
   const loadBootstrap = async (projectScope?: string) => {
     const reqId = ++bootstrapRequestIdRef.current;
@@ -653,6 +675,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
                   if (opt && typeof opt.value === 'string') {
                     setSelectedProjectKey(opt.value);
                     setSelectedBusFactorMember(null);
+                    void refreshProjectUsers(opt.value);
                   }
                 }}
               />

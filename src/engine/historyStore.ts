@@ -153,14 +153,15 @@ export async function saveHandoffPlan(plan: ExecutedHandoffPlan): Promise<void> 
     console.warn('Baton: failed to update plan-id index in KVS', err);
   }
 
-  // Maintain O(1) active-handoff pointers per reassigned issue
+  // Maintain O(1) active-handoff pointers per reassigned issue (clearing any already-reclaimed keys)
   const isActive = !plan.rolledBackAt && !plan.reclaimedAt;
+  const reclaimedSet = new Set(plan.reclaimedIssueKeys ?? []);
   const reassignedKeys = plan.tickets.filter((t) => t.reassigned).map((t) => t.issueKey);
   if (reassignedKeys.length > 0) {
     await mapWithConcurrency(reassignedKeys, 6, async (issueKey) => {
       try {
         const ptrKey = buildActiveIssueKey(issueKey);
-        if (isActive) {
+        if (isActive && !reclaimedSet.has(issueKey)) {
           await kvs.set(ptrKey, plan.id);
         } else {
           const currentPtr = (await kvs.get(ptrKey)) as string | undefined;
@@ -262,6 +263,7 @@ export async function findLatestActivePlanForIssue(
       plan &&
       !plan.rolledBackAt &&
       !plan.reclaimedAt &&
+      !(plan.reclaimedIssueKeys ?? []).includes(issueKey) &&
       plan.tickets.some((t) => t.issueKey === issueKey && t.reassigned)
     ) {
       return plan;

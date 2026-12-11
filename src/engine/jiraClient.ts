@@ -4,6 +4,7 @@ import {
   escapeQueryLiteral,
   mapWithConcurrency,
 } from './queryUtils';
+import { isHighOrActiveStatusPriority } from './scoring';
 import {
   IssueCommentSummary,
   IssueLinkSummary,
@@ -516,10 +517,7 @@ export async function fetchOpenIssuesForProject(
     const priorityName = String(priorityObj.name ?? 'Medium').toLowerCase();
     const statusCategoryKey = String(statusCat.key ?? 'new').toLowerCase();
 
-    if (
-      statusCategoryKey === 'indeterminate' ||
-      ['highest', 'high', 'blocker', 'critical'].includes(priorityName)
-    ) {
+    if (isHighOrActiveStatusPriority(statusCategoryKey, priorityName)) {
       keysToCheck.add(String(raw.key ?? ''));
     }
   }

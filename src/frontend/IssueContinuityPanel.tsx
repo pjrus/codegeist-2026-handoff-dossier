@@ -231,7 +231,7 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
                     {activeHandoff.acknowledged ? 'Acknowledged' : 'Pending Acknowledgment'}
                   </Lozenge>
                 </Inline>
-                {!activeHandoff.acknowledged ? (
+                {!activeHandoff.acknowledged && activeHandoff.canAcknowledge !== false ? (
                   <Button
                     appearance="primary"
                     onClick={handleAcknowledgeHandoff}
@@ -258,6 +258,10 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
                 </Text>
               ) : activeHandoff.acknowledged ? (
                 <Text>Handoff acknowledged.</Text>
+              ) : activeHandoff.canAcknowledge === false ? (
+                <Text>
+                  Waiting for {activeHandoff.incomingDisplayName} to acknowledge this handoff.
+                </Text>
               ) : (
                 <Text>
                   Confirm you have reviewed the continuity context and accepted ownership of this

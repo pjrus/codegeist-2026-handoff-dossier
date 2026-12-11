@@ -2,6 +2,7 @@ import api from '@forge/api';
 import { kvs } from '@forge/kvs';
 import { graph, types as twgTypes } from '@forge/teamwork-graph';
 import { listHandoffHistory, markPlanTwgIngested } from './historyStore';
+import { mapWithConcurrency } from './queryUtils';
 import { ExecutedHandoffPlan, TwgCollaborationEdge } from './types';
 
 const TWG_CONNECTIONS_KEY = 'baton:twg:connections:v1';
@@ -538,10 +539,8 @@ export async function onTwgConnectionChangeHandler(
       connectionIds: [connectionId],
     });
     if (ingestion.ingested) {
-      await Promise.all(
-        existingPlans.map((plan) =>
-          markPlanTwgIngested(plan.id, `twg:${connectionId}:${plan.id}`).catch(() => undefined)
-        )
+      await mapWithConcurrency(existingPlans, 6, (plan) =>
+        markPlanTwgIngested(plan.id, `twg:${connectionId}:${plan.id}`).catch(() => undefined)
       );
     }
     console.log(

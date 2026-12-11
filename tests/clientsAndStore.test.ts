@@ -205,6 +205,44 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
     expect(latest?.rolledBackAt).toBe('2026-12-10T12:00:00.000Z');
     expect(buildPlanKey(plan)).toContain('baton:plan:');
   });
+
+  it('clears active-issue pointers for partially reclaimed tickets while keeping unreclaimed ones active', async () => {
+    const plan: ExecutedHandoffPlan = {
+      ...makePlan('plan-partial-reclaim', '2026-12-10T10:00:00.000Z'),
+      totalTickets: 2,
+      reassignedCount: 2,
+      tickets: [
+        {
+          issueKey: 'REL-1',
+          summary: 'Ticket 1',
+          riskLevel: 'High',
+          riskScore: 60,
+          newAssigneeAccountId: 'acc-maya',
+          newAssigneeDisplayName: 'Maya Chen',
+          reassigned: true,
+          commentPosted: true,
+        },
+        {
+          issueKey: 'REL-2',
+          summary: 'Ticket 2',
+          riskLevel: 'High',
+          riskScore: 55,
+          newAssigneeAccountId: 'acc-sam',
+          newAssigneeDisplayName: 'Sam Patel',
+          reassigned: true,
+          commentPosted: true,
+        },
+      ],
+    };
+
+    await saveHandoffPlan(plan);
+    expect((await findLatestActivePlanForIssue('REL-1'))?.id).toBe(plan.id);
+    expect((await findLatestActivePlanForIssue('REL-2'))?.id).toBe(plan.id);
+
+    await saveHandoffPlan({ ...plan, reclaimedIssueKeys: ['REL-1'] });
+    expect(await findLatestActivePlanForIssue('REL-1')).toBeUndefined();
+    expect((await findLatestActivePlanForIssue('REL-2'))?.id).toBe(plan.id);
+  });
 });
 
 describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {

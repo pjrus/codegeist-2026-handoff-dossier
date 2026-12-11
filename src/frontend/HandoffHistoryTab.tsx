@@ -82,9 +82,13 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
       ) : (
         <Stack space="space.150">
           {history.map((plan) => {
-            const totalHandedOff =
-              plan.tickets.filter((t) => t.reassigned).length || plan.reassignedCount;
-            const acknowledgedCount = Object.keys(plan.acknowledgments ?? {}).length;
+            const reassignedKeys = new Set(
+              plan.tickets.filter((t) => t.reassigned).map((t) => t.issueKey)
+            );
+            const totalHandedOff = reassignedKeys.size || plan.reassignedCount;
+            const acknowledgedCount = Object.keys(plan.acknowledgments ?? {}).filter((k) =>
+              reassignedKeys.size > 0 ? reassignedKeys.has(k) : true
+            ).length;
             const isRolledBack = Boolean(plan.rolledBackAt);
 
             return (

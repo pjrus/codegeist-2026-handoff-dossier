@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@forge/bridge';
 import {
   Box,
@@ -27,6 +27,7 @@ import {
   GapRemediationResult,
   JiraUser,
 } from '../engine/types';
+import { buildContinuityBriefText } from '../engine/scoring';
 import { openBatonRovoAgent } from './rovoHelper';
 import { RovoFallbackModal } from './RovoFallbackModal';
 import {
@@ -208,6 +209,21 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
     }
   };
 
+  const liveBriefText = useMemo(() => {
+    if (!data) return '';
+    const outgoingUser = data.analyzed.issue.assignee ?? {
+      accountId: '',
+      displayName: 'Unassigned',
+    };
+    const incomingName =
+      data.analyzed.recommendedReplacements.find((c) => c.accountId === selectedBackupId)
+        ?.displayName ??
+      users.find((u) => u.accountId === selectedBackupId)?.displayName ??
+      data.analyzed.recommendedReplacements[0]?.displayName ??
+      'Incoming Owner';
+    return buildContinuityBriefText(data.analyzed, outgoingUser, incomingName, handoffNotes);
+  }, [data, selectedBackupId, handoffNotes, users]);
+
   if (loading && !data) {
     return (
       <Box xcss={studioContainerStyle}>
@@ -239,7 +255,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
     );
   }
 
-  const { analyzed, briefText } = data;
+  const { analyzed } = data;
   const { issue } = analyzed;
   const blockerLinks = issue.links.filter((l) => l.isBlocker);
   const otherLinks = issue.links.filter((l) => !l.isBlocker);
@@ -577,7 +593,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
             </Text>
             <Box xcss={kpiNeutralStyle}>
               <Stack space="space.050">
-                {briefText.split('\n').map((line, i) => (
+                {liveBriefText.split('\n').map((line, i) => (
                   <Text key={`brief-${i}`}>{line}</Text>
                 ))}
               </Stack>

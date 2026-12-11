@@ -42,11 +42,24 @@ const mockConfluence = vi.hoisted(() => ({
 const mockTwg = vi.hoisted(() => ({
   fetchTeamworkGraphContext: vi.fn(),
   ingestHandoffPlansToTeamworkGraph: vi.fn(),
+  getPlanParticipantAccountIds: vi.fn((plan: ExecutedHandoffPlan) => {
+    const ids = new Set<string>();
+    for (const id of [
+      plan.outgoingAccountId,
+      plan.executedByAccountId,
+      ...plan.tickets.map((t) => t.newAssigneeAccountId),
+    ]) {
+      const trimmed = id?.trim();
+      if (trimmed) ids.add(trimmed);
+    }
+    return Array.from(ids);
+  }),
 }));
 
 const mockHistory = vi.hoisted(() => ({
   listHandoffHistory: vi.fn(),
   saveHandoffPlan: vi.fn(),
+  markPlanTwgIngested: vi.fn(async () => undefined),
   saveTicketAcknowledgment: vi.fn(),
   listAcknowledgmentsForPlan: vi.fn(
     async (_planId: string, inline?: Record<string, unknown>) => ({ ...(inline ?? {}) })
@@ -1163,5 +1176,180 @@ describe('Handoff service orchestration', () => {
     expect(report.truncated).toBe(true);
     expect(report.membersTruncated).toBe(true);
     expect(report.scannedMemberCount).toBe(12);
+  });
+
+  it('redacts leave dates and hides acknowledge permission for non-participants on Jira issue view', async () => {
+    mockJira.getCurrentUser.mockResolvedValue({ accountId: 'acc-bystander', displayName: 'Jordan Lee' });
+    mockJira.fetchSingleIssue.mockResolvedValue(makeIssue({ key: 'REL-1', assignee: maya }));
+    mockHistory.findLatestActivePlanForIssue.mockResolvedValue({
+      id: 'plan-private-leave',
+      executedAt: '2026-12-10T10:00:00.000Z',
+      executedByAccountId: alex.accountId,
+      outgoingAccountId: alex.accountId,
+      outgoingDisplayName: alex.displayName,
+      projectKey: 'REL',
+      totalTickets: 1,
+      reassignedCount: 1,
+      criticalOrHighRiskCount: 1,
+      tribalKnowledgeGapCount: 0,
+      twgIngested: false,
+      leaveStartDate: '2026-12-20',
+      returnDate: '2027-01-05',
+      tickets: [
+        {
+          issueKey: 'REL-1',
+          summary: 'Enterprise Renewal',
+          riskLevel: 'High',
+          riskScore: 60,
+          newAssigneeAccountId: maya.accountId,
+          newAssigneeDisplayName: maya.displayName,
+          reassigned: true,
+          commentPosted: true,
+        },
+      ],
+    });
+
+    const brief = await getTicketContinuityBrief('REL-1', { includeRecommendations: false });
+    expect(brief.activeHandoff).toBeDefined();
+    expect(brief.activeHandoff?.leaveStartDate).toBeUndefined();
+    expect(brief.activeHandoff?.returnDate).toBeUndefined();
+    expect(brief.activeHandoff?.canAcknowledge).toBe(false);
+  });
+
+  it('persists handoff plan to KVS before Teamwork Graph ingestion so slow/failing TWG never loses history', async () => {
+    const callOrder: string[] = [];
+    mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue({ key: 'REL-1' })]);
+    mockJira.reassignJiraIssue.mockResolvedValue(undefined);
+    mockJira.postJiraComment.mockResolvedValue(undefined);
+    mockHistory.saveHandoffPlan.mockImplementation(async () => {
+      callOrder.push('saveHandoffPlan');
+    });
+    mockTwg.ingestHandoffPlansToTeamworkGraph.mockImplementation(async () => {
+      callOrder.push('ingestTwg');
+      throw new Error('TWG timeout');
+    });
+
+    const plan = await executeBatchHandoff({
+      outgoingAccountId: alex.accountId,
+      projectKey: 'REL',
+      assignments: [{ issueKey: 'REL-1', newAssigneeAccountId: maya.accountId }],
+    });
+
+    expect(callOrder).toEqual(['saveHandoffPlan', 'ingestTwg']);
+    expect(plan.reassignedCount).toBe(1);
+    expect(plan.twgIngested).toBe(false);
+  });
+
+  it('blocks rollback of already-reclaimed plans and rejects acknowledging non-reassigned tickets', async () => {
+    mockJira.getCurrentUser.mockResolvedValue(alex);
+    mockHistory.getHandoffPlanById.mockResolvedValue({
+      id: 'plan-reclaimed',
+      executedAt: '2026-12-01T10:00:00.000Z',
+      executedByAccountId: alex.accountId,
+      outgoingAccountId: alex.accountId,
+      outgoingDisplayName: alex.displayName,
+      totalTickets: 2,
+      reassignedCount: 1,
+      criticalOrHighRiskCount: 1,
+      tribalKnowledgeGapCount: 0,
+      twgIngested: false,
+      reclaimedAt: '2026-12-08T10:00:00.000Z',
+      tickets: [
+        {
+          issueKey: 'REL-1',
+          summary: 'Moved',
+          riskLevel: 'High',
+          riskScore: 60,
+          newAssigneeAccountId: maya.accountId,
+          newAssigneeDisplayName: maya.displayName,
+          reassigned: true,
+          commentPosted: true,
+        },
+        {
+          issueKey: 'REL-2',
+          summary: 'Failed to move',
+          riskLevel: 'Medium',
+          riskScore: 30,
+          newAssigneeAccountId: maya.accountId,
+          newAssigneeDisplayName: maya.displayName,
+          reassigned: false,
+          commentPosted: false,
+          error: 'Permission denied',
+        },
+      ],
+    });
+
+    await expect(rollbackHandoffPlan('plan-reclaimed')).rejects.toThrow(/already reclaimed/i);
+    await expect(
+      acknowledgeTicketHandoff({ issueKey: 'REL-2', planId: 'plan-reclaimed' })
+    ).rejects.toThrow(/was not reassigned/i);
+  });
+
+  it('getWelcomeBackDiff skips rolled-back and reclaimed plans when no planId is provided', async () => {
+    mockJira.getCurrentUser.mockResolvedValue(alex);
+    mockJira.listJiraProjects.mockResolvedValue([{ id: '1', key: 'REL', name: 'Baton' }]);
+    mockHistory.listHandoffHistory.mockResolvedValue([
+      {
+        id: 'plan-rolled-back',
+        executedAt: '2026-12-11T10:00:00.000Z',
+        executedByAccountId: alex.accountId,
+        outgoingAccountId: alex.accountId,
+        outgoingDisplayName: alex.displayName,
+        projectKey: 'REL',
+        totalTickets: 1,
+        reassignedCount: 1,
+        criticalOrHighRiskCount: 1,
+        tribalKnowledgeGapCount: 0,
+        twgIngested: false,
+        rolledBackAt: '2026-12-11T10:05:00.000Z',
+        tickets: [],
+      },
+      {
+        id: 'plan-active',
+        executedAt: '2026-12-09T10:00:00.000Z',
+        executedByAccountId: alex.accountId,
+        outgoingAccountId: alex.accountId,
+        outgoingDisplayName: alex.displayName,
+        projectKey: 'REL',
+        totalTickets: 1,
+        reassignedCount: 1,
+        criticalOrHighRiskCount: 1,
+        tribalKnowledgeGapCount: 0,
+        twgIngested: false,
+        tickets: [
+          {
+            issueKey: 'REL-1',
+            summary: 'Active ticket',
+            riskLevel: 'High',
+            riskScore: 60,
+            newAssigneeAccountId: maya.accountId,
+            newAssigneeDisplayName: maya.displayName,
+            reassigned: true,
+            commentPosted: true,
+          },
+        ],
+      },
+    ]);
+    mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue({ key: 'REL-1', assignee: maya })]);
+
+    const diff = await getWelcomeBackDiff();
+    expect(diff.planId).toBe('plan-active');
+  });
+
+  it('getConfluencePageContinuity skips eager site-wide user pagination', async () => {
+    mockConfluence.fetchConfluencePageDetailsById.mockResolvedValue({
+      pageId: '777',
+      title: 'Runbook',
+      spaceKey: 'ENG',
+      url: '/wiki/pages/777',
+      lastUpdated: new Date().toISOString(),
+      contributors: [{ accountId: alex.accountId, displayName: alex.displayName, isCreator: true }],
+    });
+    mockJira.listJiraProjects.mockResolvedValue([{ id: '1', key: 'REL', name: 'Baton' }]);
+
+    const res = await getConfluencePageContinuity('777');
+    expect(res.busFactor).toBe(1);
+    expect(res.users).toEqual([]);
+    expect(mockJira.listAssignableUsers).not.toHaveBeenCalled();
   });
 });

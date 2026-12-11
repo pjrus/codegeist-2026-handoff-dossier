@@ -22,17 +22,27 @@ export function mapScoreToRiskLevel(score: number): RiskLevel {
 }
 
 /**
- * Shared rule for whether an issue is active or high-priority enough to require linked Confluence docs.
+ * Shared rule for whether a status category + priority requires linked Confluence docs.
  */
-export function isHighOrActiveIssue(issue: JiraIssueSnapshot): boolean {
-  const priorityNorm = (issue.priority || 'Medium').toLowerCase();
+export function isHighOrActiveStatusPriority(
+  statusCategory: string,
+  priority?: string
+): boolean {
+  const priorityNorm = (priority || 'Medium').toLowerCase();
   return (
-    issue.statusCategory.toLowerCase() === 'indeterminate' ||
+    statusCategory.toLowerCase() === 'indeterminate' ||
     priorityNorm === 'highest' ||
     priorityNorm === 'high' ||
     priorityNorm === 'blocker' ||
     priorityNorm === 'critical'
   );
+}
+
+/**
+ * Shared rule for whether an issue is active or high-priority enough to require linked Confluence docs.
+ */
+export function isHighOrActiveIssue(issue: JiraIssueSnapshot): boolean {
+  return isHighOrActiveStatusPriority(issue.statusCategory, issue.priority);
 }
 
 /**

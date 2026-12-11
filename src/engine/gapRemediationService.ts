@@ -7,7 +7,6 @@ import {
   fetchSingleIssue,
   getSiteBaseUrl,
   linkConfluencePageToJiraIssue,
-  listAssignableUsers,
   listJiraProjects,
   postJiraComment,
   resolveAbsoluteSiteUrl,
@@ -191,10 +190,9 @@ export async function assignBackupDocReview(params: {
 export async function getConfluencePageContinuity(
   pageId: string
 ): Promise<ConfluencePageContinuity> {
-  const [page, projects, users] = await Promise.all([
+  const [page, projects] = await Promise.all([
     fetchConfluencePageDetailsById(pageId),
     listJiraProjects().catch(() => []),
-    listAssignableUsers().catch(() => []),
   ]);
 
   if (!page) {
@@ -219,6 +217,6 @@ export async function getConfluencePageContinuity(
     isSoloMaintained: busFactor <= 1,
     contributors: page.contributors,
     projects,
-    users,
+    users: [],
   };
 }

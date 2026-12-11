@@ -183,6 +183,7 @@ export interface ActiveTicketHandoff {
   handedOffAt: string;
   leaveStartDate?: string;
   returnDate?: string;
+  canAcknowledge?: boolean;
   acknowledged: boolean;
   acknowledgment?: HandoffAcknowledgment;
 }

@@ -19,7 +19,7 @@ import {
   Text,
   TextArea,
 } from '@forge/react';
-import { ConfluencePageContinuity, GapRemediationResult } from '../engine/types';
+import { ConfluencePageContinuity, GapRemediationResult, JiraUser } from '../engine/types';
 import { openBatonRovoAgent } from './rovoHelper';
 import { cardRowStyle } from './styles';
 
@@ -34,6 +34,8 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
 
   const [showAssignForm, setShowAssignForm] = useState(false);
   const [projectKey, setProjectKey] = useState('');
+  const [projectUsers, setProjectUsers] = useState<JiraUser[]>([]);
+  const [loadingUsers, setLoadingUsers] = useState(false);
   const [assigneeId, setAssigneeId] = useState('');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -59,10 +61,7 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
         if (!active) return;
         setData(res);
         setProjectKey(res.projects[0]?.key ?? '');
-        const creatorIds = new Set(res.contributors.map((c) => c.accountId));
-        const backupCandidate =
-          res.users.find((u) => !creatorIds.has(u.accountId)) ?? res.users[0];
-        setAssigneeId(backupCandidate?.accountId ?? '');
+        setProjectUsers(res.users ?? []);
         if (res.isSoloMaintained) {
           setShowAssignForm(true);
         }
@@ -79,6 +78,32 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
       active = false;
     };
   }, [pageId]);
+
+  useEffect(() => {
+    if (!showAssignForm || !projectKey || !data) return;
+    let active = true;
+    setLoadingUsers(true);
+    void (async () => {
+      try {
+        const fetched = await invoke<JiraUser[]>('listUsers', { projectKey });
+        if (!active) return;
+        setProjectUsers(fetched);
+        const creatorIds = new Set(data.contributors.map((c) => c.accountId));
+        const backupCandidate =
+          fetched.find((u) => !creatorIds.has(u.accountId)) ?? fetched[0];
+        setAssigneeId((prev) =>
+          fetched.some((u) => u.accountId === prev) ? prev : (backupCandidate?.accountId ?? '')
+        );
+      } catch {
+        if (active) setProjectUsers([]);
+      } finally {
+        if (active) setLoadingUsers(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [showAssignForm, projectKey, data]);
 
   const handleAssignBackup = async () => {
     if (!data || !projectKey || !assigneeId) return;
@@ -140,7 +165,7 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
     value: p.key,
   }));
 
-  const userOptions = data.users.map((u) => ({
+  const userOptions = projectUsers.map((u) => ({
     label: u.displayName,
     value: u.accountId,
   }));
@@ -246,14 +271,21 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
               </Stack>
               <Stack space="space.050">
                 <Label labelFor="byline-reviewer">Backup Reviewer</Label>
-                <Select
-                  inputId="byline-reviewer"
-                  options={userOptions}
-                  value={userOptions.find((o) => o.value === assigneeId)}
-                  onChange={(opt) => {
-                    if (opt && typeof opt.value === 'string') setAssigneeId(opt.value);
-                  }}
-                />
+                {loadingUsers ? (
+                  <Inline space="space.100" alignBlock="center">
+                    <Spinner size="small" />
+                    <Text>Loading project teammates...</Text>
+                  </Inline>
+                ) : (
+                  <Select
+                    inputId="byline-reviewer"
+                    options={userOptions}
+                    value={userOptions.find((o) => o.value === assigneeId)}
+                    onChange={(opt) => {
+                      if (opt && typeof opt.value === 'string') setAssigneeId(opt.value);
+                    }}
+                  />
+                )}
               </Stack>
               <Stack space="space.050">
                 <Label labelFor="byline-notes">Optional Notes</Label>
