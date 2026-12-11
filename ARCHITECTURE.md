@@ -47,7 +47,52 @@ flowchart LR
 
 UI Kit enters through [the frontend entry point](src/frontend/index.tsx) and invokes the [Forge resolver](src/index.ts). [Rovo actions](src/rovo/actions.ts) and their MCP aliases call the same [handoff service](src/engine/handoffService.ts). The resolver and actions share Jira and Confluence clients, deterministic scoring, and the lifecycle service. The connector runs in its own Forge handlers.
 
-The handoff, Jira, scoring, and Teamwork Graph entry modules keep their public imports and delegate to focused modules under `src/engine`. Studio and its issue and knowledge-gap views keep Forge UI Kit rendering in view components and colocate request state with its workflow.
+Public callers keep importing the entry modules. Those files re-export the implementation so resolver, Rovo, MCP, and test imports stay stable. Focused modules import other entry modules directly and do not import their own re-export file.
+
+### Handoff
+
+[handoffService.ts](src/engine/handoffService.ts) is the shared entry. It re-exports bus factor, gap remediation, lifecycle, and the workflows below.
+
+| Module | Responsibility |
+| :--- | :--- |
+| [handoff/studio.ts](src/engine/handoff/studio.ts) | Studio bootstrap and preparing a ticket handoff inside Studio |
+| [handoff/analysis.ts](src/engine/handoff/analysis.ts) | User handoff analysis and the ticket continuity brief |
+| [handoff/linkedPages.ts](src/engine/handoff/linkedPages.ts) | Linked Confluence pages shared by analysis and execution |
+| [handoff/executionPlan.ts](src/engine/handoff/executionPlan.ts) | Per-ticket plans and pending plan construction |
+| [handoff/execution.ts](src/engine/handoff/execution.ts) | Single and batch execution, receipts, and resume |
+| [handoff/dossiers.ts](src/engine/handoff/dossiers.ts) | Draft and pending Confluence dossier publication |
+
+[handoffLifecycleService.ts](src/engine/handoffLifecycleService.ts) re-exports lifecycle operations:
+
+| Module | Responsibility |
+| :--- | :--- |
+| [handoff/invocationBudget.ts](src/engine/handoff/invocationBudget.ts) | Remaining Forge runtime check shared by execution and dossier publication |
+| [handoff/historyReads.ts](src/engine/handoff/historyReads.ts) | Participant checks, plan redaction, and history queries |
+| [handoff/acknowledgment.ts](src/engine/handoff/acknowledgment.ts) | Ticket acknowledgment |
+| [handoff/welcomeBack.ts](src/engine/handoff/welcomeBack.ts) | Welcome Back comparison against live Jira |
+| [handoff/restoration.ts](src/engine/handoff/restoration.ts) | Rollback and reclaim |
+
+### Jira, scoring, and Teamwork Graph
+
+[jiraClient.ts](src/engine/jiraClient.ts) re-exports [jira/adf.ts](src/engine/jira/adf.ts) (ADF builders), [jira/comments.ts](src/engine/jira/comments.ts) (brief recognition, fetch, and post), [jira/issues.ts](src/engine/jira/issues.ts) (snapshots, searches, and WIP counts), [jira/assignments.ts](src/engine/jira/assignments.ts) (guarded reassignment), [jira/directory.ts](src/engine/jira/directory.ts) (user, project, and issue-type lookup), [jira/remediation.ts](src/engine/jira/remediation.ts) (continuity and backup-review tasks), and [jira/urls.ts](src/engine/jira/urls.ts) (site and Studio URLs).
+
+[scoring.ts](src/engine/scoring.ts) re-exports [scoring/issueRisk.ts](src/engine/scoring/issueRisk.ts), [scoring/knowledgeGaps.ts](src/engine/scoring/knowledgeGaps.ts), [scoring/replacementRanking.ts](src/engine/scoring/replacementRanking.ts), [scoring/busFactor.ts](src/engine/scoring/busFactor.ts), [scoring/workload.ts](src/engine/scoring/workload.ts), and [scoring/continuityBrief.ts](src/engine/scoring/continuityBrief.ts). Section 4 describes the rules those modules implement.
+
+[twgClient.ts](src/engine/twgClient.ts) re-exports [twg/context.ts](src/engine/twg/context.ts) (Graph reads), [twg/planDocument.ts](src/engine/twg/planDocument.ts) (plan objects and participants), [twg/connections.ts](src/engine/twg/connections.ts) (connection registry), [twg/ingestion.ts](src/engine/twg/ingestion.ts) (uploads, receipts, and retries), and [twg/tasks.ts](src/engine/twg/tasks.ts) (callbacks, distribution, and backfill). [twg/syncState.ts](src/engine/twg/syncState.ts) and [twg/schedule.ts](src/engine/twg/schedule.ts) stay internal to the connector task path.
+
+### Studio UI
+
+[App.tsx](src/frontend/App.tsx) routes Forge product context to the issue panel, the Confluence byline, or Handoff Studio. Studio keeps request state next to the workflow that uses it.
+
+| Module | Responsibility |
+| :--- | :--- |
+| [studio/HandoffStudio.tsx](src/frontend/studio/HandoffStudio.tsx) | Studio state, tabs, and seed, resume, and Rovo actions |
+| [studio/useStudioBootstrap.ts](src/frontend/studio/useStudioBootstrap.ts) | Bootstrap load, project users, and draft links |
+| [studio/StudioControls.tsx](src/frontend/studio/StudioControls.tsx) | Teammate, project, and Confluence space controls |
+| [studio/ActiveHandoffs.tsx](src/frontend/studio/ActiveHandoffs.tsx) | Active handoff and Welcome Back banner |
+| [studio/ConfirmHandoffModal.tsx](src/frontend/studio/ConfirmHandoffModal.tsx) | Execution confirmation |
+
+[IssueDetailPage.tsx](src/frontend/IssueDetailPage.tsx) composes [issueDetail/useIssueDetail.ts](src/frontend/issueDetail/useIssueDetail.ts), [issueDetail/IssueContext.tsx](src/frontend/issueDetail/IssueContext.tsx), [issueDetail/IssueReferences.tsx](src/frontend/issueDetail/IssueReferences.tsx), and [issueDetail/IssueHandoffForm.tsx](src/frontend/issueDetail/IssueHandoffForm.tsx). [TribalGapsTab.tsx](src/frontend/TribalGapsTab.tsx) keeps filter and modal coordination and uses [tribalGaps/useGapRemediation.ts](src/frontend/tribalGaps/useGapRemediation.ts), [tribalGaps/GapCoverageSummary.tsx](src/frontend/tribalGaps/GapCoverageSummary.tsx), and [tribalGaps/GapRemediationTable.tsx](src/frontend/tribalGaps/GapRemediationTable.tsx).
 
 ---
 
