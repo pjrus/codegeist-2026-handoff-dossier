@@ -238,8 +238,7 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
   const canCompleteResolvedPlan = Boolean(
     welcomeBackDiff &&
       !welcomeBackDiff.isFullyReclaimed &&
-      effectiveReclaimableCount === 0 &&
-      welcomeBackDiff.stillOpenCount === 0
+      effectiveReclaimableCount === 0
   );
   const canSubmitReclaim = effectiveReclaimableCount > 0 || canCompleteResolvedPlan;
   const remainingRollbackKeys = rollbackTargetPlan
@@ -310,14 +309,9 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
                       : 'Reclaiming Open Tickets...'
                     : canCompleteResolvedPlan
                       ? 'Mark Handoff Complete'
-                      : effectiveReclaimableCount === 0 && welcomeBackDiff.stillOpenCount > 0
-                        ? Boolean(welcomeBackDiff.isFullyReclaimed) ||
-                          welcomeBackDiff.tickets.some((t) => !t.isDone && Boolean(t.alreadyReclaimed))
-                          ? 'Already Reclaimed'
-                          : 'No Reclaimable Open Tickets'
-                        : welcomeBackDiff.isFullyReclaimed
-                          ? 'Handoff Completed'
-                          : `Reclaim ${effectiveReclaimableCount} Still-Open Ticket(s)`}
+                      : welcomeBackDiff.isFullyReclaimed
+                        ? 'Handoff Completed'
+                        : `Reclaim ${effectiveReclaimableCount} Still-Open Ticket(s)`}
                 </Button>
               ) : null}
             </ModalFooter>

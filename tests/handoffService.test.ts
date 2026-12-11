@@ -1975,4 +1975,88 @@ describe('Handoff service orchestration', () => {
       })
     );
   });
+
+  it('analyzeTeamBusFactor excludes deactivated non-assignable assignees from topBackup recommendations', async () => {
+    const departed: JiraUser = { accountId: 'acc-departed', displayName: 'Jordan Ex-Lead' };
+    mockJira.listAssignableUsers.mockResolvedValue([alex, maya]);
+    mockJira.fetchOpenIssuesForProject.mockResolvedValue({
+      issues: [
+        makeIssue({
+          key: 'REL-1',
+          assignee: alex,
+          comments: [
+            {
+              authorAccountId: departed.accountId,
+              authorDisplayName: departed.displayName,
+              created: '2026-12-01T10:00:00Z',
+              excerpt: 'Heavy comment history before leaving',
+            },
+            {
+              authorAccountId: departed.accountId,
+              authorDisplayName: departed.displayName,
+              created: '2026-12-02T10:00:00Z',
+              excerpt: 'Another comment before leaving',
+            },
+            {
+              authorAccountId: maya.accountId,
+              authorDisplayName: maya.displayName,
+              created: '2026-12-03T10:00:00Z',
+              excerpt: 'One comment from active teammate',
+            },
+          ],
+        }),
+        makeIssue({ key: 'REL-2', assignee: departed }),
+      ],
+      truncated: false,
+      docsTruncated: false,
+    });
+
+    const report = await analyzeTeamBusFactor('REL');
+    const alexRow = report.members.find((m) => m.accountId === alex.accountId);
+    const departedRow = report.members.find((m) => m.accountId === departed.accountId);
+
+    // Departed employee still appears as an at-risk owner row, but is NEVER recommended as Alex's backup
+    expect(departedRow).toBeDefined();
+    expect(alexRow?.topBackup?.accountId).toBe(maya.accountId);
+  });
+
+  it('getTicketContinuityBrief and executeSingleTicketHandoff treat unassigned issues as Unassigned and include currentUser in backups', async () => {
+    const unassignedIssue = makeIssue({
+      key: 'REL-88',
+      assignee: undefined,
+      comments: [
+        {
+          authorAccountId: alex.accountId,
+          authorDisplayName: alex.displayName,
+          created: '2026-12-05T10:00:00Z',
+          excerpt: 'I can pick this up',
+        },
+      ],
+    });
+    mockJira.getCurrentUser.mockResolvedValue(alex);
+    mockJira.fetchSingleIssue.mockResolvedValue(unassignedIssue);
+    mockJira.listAssignableUsers.mockResolvedValue([alex, maya]);
+    mockJira.countOpenWipByAssignee.mockResolvedValue({ [alex.accountId]: 1, [maya.accountId]: 3 });
+
+    const brief = await getTicketContinuityBrief('REL-88');
+    expect(brief.analyzed.recommendedReplacements.map((r) => r.accountId)).toContain(
+      alex.accountId
+    );
+    expect(mockConfluence.fetchConfluencePagesForUser).not.toHaveBeenCalled();
+    expect(mockTwg.fetchTeamworkGraphContext).not.toHaveBeenCalled();
+    expect(brief.briefText).toContain('Reassigned from Unassigned to');
+
+    mockJira.reassignJiraIssue.mockResolvedValue(undefined);
+    mockJira.postJiraComment.mockResolvedValue(undefined);
+    await executeSingleTicketHandoff({
+      issueKey: 'REL-88',
+      newAssigneeAccountId: maya.accountId,
+      newAssigneeDisplayName: maya.displayName,
+    });
+
+    expect(mockJira.postJiraComment).toHaveBeenCalledWith(
+      'REL-88',
+      expect.stringContaining('Reassigned from Unassigned to Maya Chen')
+    );
+  });
 });

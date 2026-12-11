@@ -123,20 +123,22 @@ function resolveLinkedConfluencePages(
 const MAX_RECOMMENDED_REPLACEMENTS = 20;
 
 export async function getStudioBootstrapData(scopedProjectKey?: string) {
-  const [currentUser, projects, scopedUsers, confluenceSpaces, firstHistoryPage] =
+  const [currentUser, projects, users, confluenceSpaces, firstHistoryPage] =
     await Promise.all([
       getCurrentUser(),
       listJiraProjects(),
-      scopedProjectKey ? listAssignableUsers(scopedProjectKey) : Promise.resolve(null),
+      scopedProjectKey ? listAssignableUsers(scopedProjectKey) : listAssignableUsers(),
       listConfluenceSpaces(),
       queryHandoffPlans({ limit: 50 }),
     ]);
 
   const visibleProjectKeys = new Set(projects.map((p) => p.key));
-  const [users, history] = await Promise.all([
-    scopedUsers !== null ? Promise.resolve(scopedUsers) : listAssignableUsers(),
-    listVisibleHandoffHistory(10, currentUser.accountId, visibleProjectKeys, firstHistoryPage),
-  ]);
+  const history = await listVisibleHandoffHistory(
+    10,
+    currentUser.accountId,
+    visibleProjectKeys,
+    firstHistoryPage
+  );
 
   const uniqueUsers = new Map<string, JiraUser>();
   uniqueUsers.set(currentUser.accountId, currentUser);
@@ -271,9 +273,9 @@ export async function getTicketContinuityBrief(
     fetchSingleIssue(normalizedKey),
     getCurrentUser(),
   ]);
-  const outgoingAccountId = issue.assignee?.accountId ?? currentUser.accountId;
+  const outgoingAccountId = issue.assignee?.accountId ?? '';
   const outgoingUser = issue.assignee ?? {
-    accountId: outgoingAccountId,
+    accountId: '',
     displayName: 'Unassigned',
   };
 
@@ -291,8 +293,12 @@ export async function getTicketContinuityBrief(
       await Promise.all([
         listAssignableUsers(issue.projectKey),
         countOpenWipByAssignee(issue.projectKey),
-        fetchConfluencePagesForUser(outgoingAccountId),
-        fetchTeamworkGraphContext(outgoingAccountId),
+        outgoingAccountId
+          ? fetchConfluencePagesForUser(outgoingAccountId)
+          : Promise.resolve({ available: false, pages: [] as ConfluencePageSnapshot[] }),
+        outgoingAccountId
+          ? fetchTeamworkGraphContext(outgoingAccountId)
+          : Promise.resolve({ edges: [], connectedWorkItemCount: 0, connected: false }),
         findLatestActivePlanForIssue(normalizedKey).catch(() => undefined),
       ]);
     teammates = fetchedTeammates;
@@ -302,7 +308,7 @@ export async function getTicketContinuityBrief(
     activePlan = foundPlan;
   } else {
     const [fetchedConfluence, foundPlan] = await Promise.all([
-      issue.remoteConfluencePageIds.length > 0
+      issue.remoteConfluencePageIds.length > 0 && outgoingAccountId
         ? fetchConfluencePagesForUser(outgoingAccountId)
         : Promise.resolve({ available: true, pages: [] as ConfluencePageSnapshot[] }),
       findLatestActivePlanForIssue(normalizedKey).catch(() => undefined),
@@ -390,11 +396,14 @@ export async function executeSingleTicketHandoff(params: {
     fetchSingleIssue(normalizedKey),
     getCurrentUser(),
   ]);
-  const outgoingUser = issue.assignee ?? currentUser;
+  const outgoingUser = issue.assignee ?? {
+    accountId: '',
+    displayName: 'Unassigned',
+  };
   const canonicalKey = normalizeIssueKey(issue.key || normalizedKey);
 
   const confluenceResult =
-    issue.remoteConfluencePageIds.length > 0
+    issue.remoteConfluencePageIds.length > 0 && outgoingUser.accountId
       ? await fetchConfluencePagesForUser(outgoingUser.accountId)
       : { available: true, pages: [] as ConfluencePageSnapshot[] };
 

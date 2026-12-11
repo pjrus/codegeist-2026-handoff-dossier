@@ -497,16 +497,30 @@ export function rankTeamMemberBackup(
   const candidates = teamMembers.filter((m) => m.accountId !== ownerAccountId);
   if (candidates.length === 0 || ownedIssues.length === 0) return undefined;
 
-  const scored = candidates.map((member) => {
-    let totalComments = 0;
-    let issuesCollaboratedOn = 0;
-    for (const issue of ownedIssues) {
-      const count = issue.comments.filter((c) => c.authorAccountId === member.accountId).length;
-      if (count > 0 || issue.reporter?.accountId === member.accountId) {
-        issuesCollaboratedOn += 1;
-        totalComments += count;
-      }
+  const commentsByAccount = new Map<string, number>();
+  const issuesByAccount = new Map<string, number>();
+
+  for (const issue of ownedIssues) {
+    const issueCollaborators = new Set<string>();
+    if (issue.reporter?.accountId) {
+      issueCollaborators.add(issue.reporter.accountId);
     }
+    for (const c of issue.comments) {
+      if (!c.authorAccountId) continue;
+      commentsByAccount.set(
+        c.authorAccountId,
+        (commentsByAccount.get(c.authorAccountId) ?? 0) + 1
+      );
+      issueCollaborators.add(c.authorAccountId);
+    }
+    for (const accountId of issueCollaborators) {
+      issuesByAccount.set(accountId, (issuesByAccount.get(accountId) ?? 0) + 1);
+    }
+  }
+
+  const scored = candidates.map((member) => {
+    const totalComments = commentsByAccount.get(member.accountId) ?? 0;
+    const issuesCollaboratedOn = issuesByAccount.get(member.accountId) ?? 0;
     const currentWip = wipByAccountId[member.accountId] ?? 0;
     const wipPenalty = Math.min(10, Math.floor(currentWip / 2));
     const rawScore = totalComments * 4 + issuesCollaboratedOn * 3;

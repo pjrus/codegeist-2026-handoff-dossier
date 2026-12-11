@@ -33,7 +33,6 @@ import {
   BusFactorMemberRow,
   CreateContinuityGapTaskResult,
   JiraProjectSummary,
-  JiraUser,
   TeamBusFactorReport,
 } from '../engine/types';
 import { MemberContinuityPage } from './MemberContinuityPage';
@@ -52,7 +51,6 @@ import {
 interface BusFactorTabProps {
   projectKey: string;
   projects: JiraProjectSummary[];
-  users: JiraUser[];
   selectedMember: BusFactorMemberRow | null;
   onSelectMember: (member: BusFactorMemberRow | null) => void;
   onPrepHandoff: (accountId: string) => void;
@@ -62,7 +60,6 @@ interface BusFactorTabProps {
 export const BusFactorTab: React.FC<BusFactorTabProps> = ({
   projectKey,
   projects,
-  users,
   selectedMember,
   onSelectMember,
   onPrepHandoff,
@@ -147,10 +144,6 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
     setTaskProjectKey(inferredProject);
     setTaskSummary(
       `[Baton Continuity] Close Bus Factor gaps for ${member.displayName} (${gapTotal} item${gapTotal === 1 ? '' : 's'})`
-    );
-    setTaskAssigneeId(
-      member.topBackup?.accountId ||
-        (!member.isUnassigned ? member.accountId : users[0]?.accountId || '')
     );
     setTaskNotes('');
     setTaskResult(null);

@@ -46,6 +46,8 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
   for (const t of teammates) {
     if (t.accountId) userMap.set(t.accountId, t);
   }
+  // Only active assignable teammates are eligible as backup recommendations
+  const assignableTeammates = Array.from(userMap.values());
   for (const issue of projectIssues) {
     if (issue.assignee?.accountId && !userMap.has(issue.assignee.accountId)) {
       userMap.set(issue.assignee.accountId, issue.assignee);
@@ -75,7 +77,6 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
     .sort((a, b) => (issuesByUser.get(b.accountId)?.length ?? 0) - (issuesByUser.get(a.accountId)?.length ?? 0))
     .slice(0, 12);
 
-  const allTeammatesList = Array.from(userMap.values());
   const totalProjectTickets = projectIssues.length;
 
   // Fetch Confluence solo-doc counts for all scanned users (up to 12) with bounded concurrency,
@@ -129,7 +130,7 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
     // Estimate top backup across ALL of the teammate's owned issues + WIP balance
     const topBackup = rankTeamMemberBackup(
       ownedIssues,
-      allTeammatesList,
+      assignableTeammates,
       wipByAccountId,
       user.accountId
     );

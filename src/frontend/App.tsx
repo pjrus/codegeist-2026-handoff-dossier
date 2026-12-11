@@ -239,7 +239,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
     history,
     setHistory,
     setErrorMessage,
-    onAfterRollback: (targetPlan) => {
+    onAfterPlanMutation: (targetPlan) => {
       if (preview && preview.outgoingUser.accountId === targetPlan.outgoingAccountId) {
         void runAnalysis(preview.outgoingUser.accountId, selectedProjectKey, true);
       }
@@ -525,7 +525,6 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
             <BusFactorTab
               projectKey={selectedProjectKey}
               projects={bootstrap?.projects ?? []}
-              users={bootstrap?.users ?? []}
               selectedMember={selectedBusFactorMember}
               onSelectMember={setSelectedBusFactorMember}
               onPrepHandoff={(accountId) => {

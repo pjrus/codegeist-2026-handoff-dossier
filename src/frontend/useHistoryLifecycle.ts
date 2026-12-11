@@ -18,7 +18,7 @@ interface UseHistoryLifecycleOptions {
   history: ExecutedHandoffPlan[];
   setHistory: Dispatch<SetStateAction<ExecutedHandoffPlan[]>>;
   setErrorMessage: (message: string | null) => void;
-  onAfterRollback?: (targetPlan: ExecutedHandoffPlan) => void;
+  onAfterPlanMutation?: (targetPlan: ExecutedHandoffPlan) => void;
 }
 
 export function getDaysUntilIsoDate(isoDate?: string, now: Date = new Date()): number | null {
@@ -58,7 +58,7 @@ export function useHistoryLifecycle({
   history,
   setHistory,
   setErrorMessage,
-  onAfterRollback,
+  onAfterPlanMutation,
 }: UseHistoryLifecycleOptions) {
   const [welcomeBackLoading, setWelcomeBackLoading] = useState(false);
   const [welcomeBackDiff, setWelcomeBackDiff] = useState<WelcomeBackDiff | null>(null);
@@ -104,6 +104,7 @@ export function useHistoryLifecycle({
 
   const handleReclaimOpenTickets = async () => {
     if (!welcomeBackDiff) return;
+    const targetPlan = welcomeBackPlan;
     setReclaiming(true);
     setErrorMessage(null);
     try {
@@ -124,6 +125,9 @@ export function useHistoryLifecycle({
       setWelcomeBackDiff(null);
       const refreshedHistory = await invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 });
       setHistory(refreshedHistory);
+      if (targetPlan) {
+        onAfterPlanMutation?.(targetPlan);
+      }
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to reclaim tickets.');
     } finally {
@@ -155,7 +159,7 @@ export function useHistoryLifecycle({
       setRollbackTargetPlan(null);
       const refreshedHistory = await invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 });
       setHistory(refreshedHistory);
-      onAfterRollback?.(targetPlan);
+      onAfterPlanMutation?.(targetPlan);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to roll back handoff plan.');
     } finally {
