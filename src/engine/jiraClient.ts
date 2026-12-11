@@ -58,12 +58,16 @@ function buildAdfComment(text: string): Record<string, unknown> {
   };
 }
 
+function readBatonPlanId(body: string): string | undefined {
+  return body.startsWith('[Baton Work Handoff Brief]')
+    ? body.match(/\[Baton plan ([a-zA-Z0-9-]+)\]$/)?.[1]
+    : undefined;
+}
+
 function mapJiraComment(comment: Record<string, unknown>): IssueCommentSummary {
   const author = (comment.author ?? {}) as Record<string, unknown>;
   const body = extractTextFromAdf(comment.body);
-  const batonPlanId = body.startsWith('[Baton Work Handoff Brief]')
-    ? body.match(/\[Baton plan ([a-zA-Z0-9-]+)\]$/)?.[1]
-    : undefined;
+  const batonPlanId = readBatonPlanId(body);
   return {
     authorAccountId: String(author.accountId ?? ''),
     authorDisplayName: String(author.displayName ?? 'Unknown'),
@@ -566,20 +570,30 @@ export async function reassignJiraIssue(
   }
 }
 
-export async function hasHandoffComment(issueKey: string, marker: string, since: string): Promise<boolean> {
+export async function hasHandoffComment(
+  issueKey: string,
+  planId: string,
+  since: string,
+  executorAccountId: string
+): Promise<boolean> {
   const key = assertSafeKey(issueKey, 'Jira issue key');
+  const sinceMs = Date.parse(since);
   let startAt = 0;
   while (true) {
     const res = await api.asUser().requestJira(
       route`/rest/api/3/issue/${key}/comment?orderBy=-created&startAt=${startAt}&maxResults=50`
     );
     if (!res.ok) throw new Error(`Could not verify the previous Jira comment for ${key} (${res.status}).`);
-    const page = (await res.json()) as { total: number; comments: Array<{ body: unknown; created: string }> };
-    if (page.comments.some((comment) => extractTextFromAdf(comment.body).includes(marker))) return true;
-    startAt += page.comments.length;
-    if (!page.comments.length || startAt >= page.total) return false;
-    const oldest = page.comments[page.comments.length - 1];
-    if (Date.parse(oldest.created) < Date.parse(since)) return false;
+    const page = await res.json() as { total: number; comments: Array<Record<string, unknown>> };
+    const comments = page.comments.map(mapJiraComment);
+    if (comments.some((comment) =>
+      comment.batonPlanId === planId &&
+      comment.authorAccountId === executorAccountId &&
+      Date.parse(comment.created) >= sinceMs
+    )) return true;
+    startAt += comments.length;
+    const oldest = comments.at(-1);
+    if (!oldest || startAt >= page.total || Date.parse(oldest.created) < sinceMs) return false;
   }
 }
 

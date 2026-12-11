@@ -396,6 +396,40 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     }
   });
 
+  it('processes a due retry alongside a full page of newer changes', async () => {
+    const start = Date.parse('2026-12-11T00:00:00Z');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const connectionId = 'conn-fair-queue';
+    const retry = makePlan({ id: 'plan-retry' });
+    try {
+      await onTwgConnectionChangeHandler({ action: 'CREATED', connectionId });
+      const [{ task }] = mockGraph.scheduleOrUpdateTask.mock.calls[0];
+      mockGraph.setObjects.mockResolvedValueOnce({ success: false });
+      const initial = await ingestHandoffPlansToTeamworkGraph([retry], { connectionIds: [connectionId] });
+      expect(initial.rejectedCount).toBe(1);
+
+      const nextTick = start + 5 * 60_000;
+      clock.mockReturnValue(nextTick);
+      for (let i = 0; i < 50; i++) {
+        mockKvs.store.set(`baton:twg-change:${nextTick}:${i}`, `plan-new-${i}`);
+      }
+      mockHistory.getHandoffPlanById.mockImplementation(async (id: string) => makePlan({ id }));
+      mockGraph.setObjects.mockImplementationOnce(async ({ objects }) => ({
+        success: true,
+        results: { accepted: objects.map(({ id }: { id: string }) => ({ id })) },
+      }));
+
+      await expect(runTwgSyncTask({
+        connectionId, taskId: task.taskId, scanId: 'first-tick', taskExecutionId: 'first-execution',
+      })).resolves.toEqual({ success: true });
+      const [, [upload]] = mockGraph.setObjects.mock.calls;
+      expect(upload.objects).toHaveLength(50);
+      expect(upload.objects[0].id).toBe(retry.id);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('retries a rejected status update without repeating the completed scan', async () => {
     const connectionId = 'conn-status';
     await onTwgConnectionChangeHandler({ action: 'CREATED', connectionId });

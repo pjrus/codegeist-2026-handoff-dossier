@@ -605,7 +605,13 @@ async function distributeGraphChanges(currentConnectionId: string) {
   const connections = new Set(await listTwgConnectionIds(true));
   connections.add(currentConnectionId);
   for (const connectionId of connections) {
-    await mapWithConcurrency(page.results, 6, (entry) => queueTwgPlan(connectionId, entry.value, 0, entry.key));
+    await mapWithConcurrency(page.results, 6, (entry) => {
+      // Changes and due retries share a queue ordered by time. Giving new changes
+      // priority zero lets a full page of fresh changes postpone retries indefinitely.
+      const timestamp = Number(entry.key.slice(TWG_CHANGE_PREFIX.length).split(':', 1)[0]);
+      const dueAt = Number.isSafeInteger(timestamp) && timestamp > 0 ? timestamp : 0;
+      return queueTwgPlan(connectionId, entry.value, dueAt, entry.key);
+    });
   }
   await mapWithConcurrency(page.results, 6, (entry) => kvs.delete(entry.key));
 }

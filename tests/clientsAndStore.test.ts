@@ -145,6 +145,7 @@ import {
   createBackupDocReviewJiraTask,
   fetchIssuesByKeys,
   fetchOpenIssuesForUser,
+  hasHandoffComment,
   linkConfluencePageToJiraIssue,
   listAssignableUsers,
   listJiraProjects,
@@ -786,6 +787,31 @@ describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {
 
     await expect(postJiraComment('REL-12', 'Retry')).rejects.toThrow(
       /Failed to comment on REL-12 \(400\)/
+    );
+  });
+
+  it('recovers only a matching handoff brief from the executor within the plan window', async () => {
+    const brief = ['[Baton Work Handoff Brief]', 'Continuity context', '[Baton plan plan-1]'];
+    const created = '2026-12-12T12:30:00Z';
+    const original = { author: { accountId: 'acc-maya' }, created, body: buildAdfDoc(brief) };
+    const quoted = { ...original, body: buildAdfDoc(['Referring to [Baton plan plan-1]']) };
+    const otherAuthor = { ...original, author: { accountId: 'acc-alex' } };
+    const earlier = { ...original, created: '2026-12-10T00:00:00Z' };
+    const since = '2026-12-12T12:00:00Z';
+    const mockPage = (comments: Array<typeof original>, total = comments.length) => ({
+      ok: true,
+      json: async () => ({ comments, total }),
+    });
+
+    mockRequestJira.mockResolvedValueOnce(mockPage([quoted, otherAuthor, earlier]));
+    await expect(hasHandoffComment('REL-12', 'plan-1', since, 'acc-maya')).resolves.toBe(false);
+
+    mockRequestJira
+      .mockResolvedValueOnce(mockPage([quoted, otherAuthor], 3))
+      .mockResolvedValueOnce(mockPage([original], 3));
+    await expect(hasHandoffComment('REL-12', 'plan-1', since, 'acc-maya')).resolves.toBe(true);
+    expect(mockRequestJira).toHaveBeenLastCalledWith(
+      '/rest/api/3/issue/REL-12/comment?orderBy=-created&startAt=2&maxResults=50'
     );
   });
 

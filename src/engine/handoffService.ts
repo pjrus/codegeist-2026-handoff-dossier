@@ -777,7 +777,9 @@ async function executePendingTicket(plan: ExecutedHandoffPlan, initial: PendingH
       ticket.error = 'The current Jira assignment no longer matches this handoff. Baton did not post the brief.';
     } else if (ticket.reassigned && !ticket.commentPosted) {
       const marker = `[Baton plan ${plan.id}]`;
-      if (ticket.commentStarted && await hasHandoffComment(ticket.issueKey, marker, plan.executedAt)) {
+      if (ticket.commentStarted && await hasHandoffComment(
+        ticket.issueKey, plan.id, plan.executedAt, plan.executedByAccountId,
+      )) {
         ticket.commentPosted = true;
       } else {
         ticket.commentStarted = true;
