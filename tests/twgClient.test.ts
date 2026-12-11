@@ -148,13 +148,13 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     const doc = buildHandoffPlanGraphObject(plan);
     expect(doc.id).toBe('plan-100');
     expect(doc.schemaVersion).toBe('1.0');
-    expect(doc.displayName).toBe('Baton Handoff Plan: Alex Rivera (REL)');
+    expect(doc.displayName).toBe('Baton Handoff Plan: Alex Rivera');
     expect(doc.url).toBe('https://demo.atlassian.net/wiki/spaces/ENG/pages/55');
     expect(doc['atlassian:document'].type.category).toBe('DOCUMENT');
-    expect(doc['atlassian:document'].labels).toEqual(['baton-handoff', 'active', 'REL']);
-    expect(doc['atlassian:document'].content.text).toContain('REL-1 -> Maya Chen');
-    expect(doc['atlassian:document'].content.text).toContain('Leave Window: 2026-12-15 to 2026-12-22');
-    expect(doc['atlassian:document'].content.text).toContain('Acknowledged by Maya Chen');
+    expect(doc['atlassian:document'].labels).toEqual(['baton-handoff', 'active']);
+    expect(doc['atlassian:document'].content.text).toContain('Acknowledged: 1/2');
+    expect(doc['atlassian:document'].content.text).not.toMatch(/REL-1|Leave Window|Maya Chen/);
+    expect(doc.updateSequenceNumber).toBeGreaterThan(Date.parse('2026-12-10T13:00:00Z') * 1000 + 1);
     // Must restrict visibility to plan participants via native Atlassian accountIds (never EVERYONE)
     expect(doc.permissions).toEqual([
       {
@@ -343,6 +343,31 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     } finally {
       now.mockRestore();
     }
+  });
+
+  it('backfills legacy connections and queues unreadable plans without blocking the readable ones', async () => {
+    const plan = makePlan();
+    const connectionId = 'conn-migrated';
+    await onTwgConnectionChangeHandler({ action: 'CREATED', connectionId });
+    const [{ task }] = mockGraph.scheduleOrUpdateTask.mock.calls[0];
+    const taskKey = [...mockKvs.store.keys()].find((key) => key.startsWith('baton:twg:sync:'))!;
+    mockKvs.store.set(taskKey, { taskId: task.taskId, scheduled: true, backfilled: true });
+    mockKvs.store.set('baton:twg-change:one', 'missing-plan');
+    mockKvs.store.set('baton:twg-change:two', plan.id);
+    mockHistory.getHandoffPlanById.mockImplementation(async (id: string) => id === plan.id ? plan : undefined);
+    mockHistory.queryHandoffPlans.mockResolvedValue({ plans: [] });
+    mockGraph.setObjects.mockResolvedValue({ success: true, results: { accepted: [{ id: plan.id }] } });
+
+    await expect(runTwgSyncTask({
+      connectionId, taskId: task.taskId, scanId: 'new-scan', taskExecutionId: 'exec',
+    })).resolves.toEqual({ success: false });
+    expect(mockGraph.setObjects).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      connectionId, objects: [expect.objectContaining({ id: plan.id })],
+    }));
+    expect(mockHistory.queryHandoffPlans).toHaveBeenCalledOnce();
+    expect([...mockKvs.store.values()]).toContainEqual({
+      planId: 'missing-plan', dueAt: expect.any(Number),
+    });
   });
 
   it('stores per-connection KVS keys so concurrent registrations never clobber each other', async () => {

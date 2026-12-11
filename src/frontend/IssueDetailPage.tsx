@@ -271,7 +271,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
   const backupOptions =
     analyzed.recommendedReplacements.length > 0
       ? analyzed.recommendedReplacements.map((c, idx) => ({
-          label: `${idx === 0 ? '★ ' : ''}${c.displayName} (Score ${c.score} · ${c.currentWip} open)`,
+          label: `${idx === 0 ? '★ ' : ''}${c.displayName} (Score ${c.score}${c.currentWip === undefined ? '' : ` · ${c.currentWip} open`})`,
           value: c.accountId,
         }))
       : users.map((u) => ({
@@ -310,7 +310,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
       },
       {
         key: `${c.accountId}-wip`,
-        content: <Text>{`${c.currentWip} open`}</Text>,
+        content: <Text>{c.currentWip === undefined ? 'Unavailable' : `${c.currentWip} open`}</Text>,
       },
       {
         key: `${c.accountId}-reasons`,

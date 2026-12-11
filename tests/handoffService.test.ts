@@ -21,6 +21,7 @@ const mockJira = vi.hoisted(() => ({
   listAssignableUsers: vi.fn(),
   fetchOpenIssuesForUser: vi.fn(),
   fetchIssuesByKeys: vi.fn(),
+  fetchJiraCommentsSince: vi.fn(),
   fetchOpenIssuesForProject: vi.fn(),
   fetchSingleIssue: vi.fn(),
   countOpenWipByAssignee: vi.fn(),
@@ -194,7 +195,7 @@ describe('Handoff service orchestration', () => {
     mockJira.getSiteBaseUrl.mockResolvedValue('https://demo.atlassian.net');
     mockJira.listJiraProjects.mockResolvedValue([{ id: '1', key: 'REL', name: 'Baton' }]);
     mockJira.listAssignableUsers.mockResolvedValue([alex, maya, sam]);
-    mockJira.countOpenWipByAssignee.mockResolvedValue({ 'acc-maya': 1, 'acc-sam': 4 });
+    mockJira.countOpenWipByAssignee.mockResolvedValue({ counts: { 'acc-maya': 1, 'acc-sam': 4 }, partial: false });
     mockJira.fetchIssuesByKeys.mockResolvedValue([]);
     mockConfluence.fetchConfluencePagesForUser.mockResolvedValue({ available: true, pages: [] });
     mockTwg.fetchTeamworkGraphContext.mockResolvedValue({
@@ -451,15 +452,18 @@ describe('Handoff service orchestration', () => {
         status: 'In Progress',
         statusCategory: 'indeterminate',
         assignee: maya,
-        comments: [
-          {
-            authorAccountId: 'acc-maya',
-            authorDisplayName: 'Maya Chen',
-            created: '2026-12-05T12:00:00Z',
-            excerpt: 'Waiting on legal review',
-          },
-        ],
+        commentsTruncated: true,
       }),
+    ]);
+    const latestComment = {
+      authorAccountId: 'acc-maya',
+      authorDisplayName: 'Maya Chen',
+      created: '2026-12-05T12:00:00Z',
+      excerpt: 'Waiting on legal review',
+    };
+    mockJira.fetchJiraCommentsSince.mockResolvedValueOnce([
+      latestComment,
+      { ...latestComment, created: '2026-12-02T12:00:00Z', excerpt: 'Read the handoff' },
     ]);
     mockJira.reassignJiraIssue.mockResolvedValue(undefined);
     mockJira.postJiraComment.mockResolvedValue(undefined);
@@ -467,9 +471,14 @@ describe('Handoff service orchestration', () => {
     const diff = await getWelcomeBackDiff('plan-1');
     expect(diff.resolvedCount).toBe(1);
     expect(diff.stillOpenCount).toBe(1);
-    expect(diff.totalNewComments).toBe(1);
+    expect(diff.totalNewComments).toBe(2);
+    expect(diff.tickets[1].latestCommentExcerpt).toBe(latestComment.excerpt);
+    expect(mockJira.fetchJiraCommentsSince).toHaveBeenCalledExactlyOnceWith('REL-2', Date.parse(savedPlan.executedAt));
     expect(mockJira.fetchIssuesByKeys).toHaveBeenCalledTimes(1);
     expect(mockJira.fetchSingleIssue).not.toHaveBeenCalled();
+
+    mockJira.fetchIssuesByKeys.mockRejectedValueOnce(new Error('Jira temporarily unavailable'));
+    await expect(getWelcomeBackDiff('plan-1')).rejects.toThrow('Jira temporarily unavailable');
 
     const reclaim = await reclaimHandoffTickets({ planId: 'plan-1' });
     expect(reclaim.reclaimedKeys).toEqual(['REL-2']);
@@ -2008,7 +2017,7 @@ describe('Handoff service orchestration', () => {
       truncated: false,
     });
     mockJira.listAssignableUsers.mockResolvedValue(manyTeammates);
-    mockJira.countOpenWipByAssignee.mockResolvedValue({ 'acc-user-0': 2, 'acc-user-25': 5 });
+    mockJira.countOpenWipByAssignee.mockResolvedValue({ counts: { 'acc-user-0': 2, 'acc-user-25': 5 }, partial: false });
 
     const preview = await analyzeUserHandoff(alex.accountId, 'REL');
     expect(preview.tickets[0].recommendedReplacements).toHaveLength(20);
@@ -2205,7 +2214,7 @@ describe('Handoff service orchestration', () => {
     mockJira.getCurrentUser.mockResolvedValue(alex);
     mockJira.fetchSingleIssue.mockResolvedValue(unassignedIssue);
     mockJira.listAssignableUsers.mockResolvedValue([alex, maya]);
-    mockJira.countOpenWipByAssignee.mockResolvedValue({ [alex.accountId]: 1, [maya.accountId]: 3 });
+    mockJira.countOpenWipByAssignee.mockResolvedValue({ counts: { [alex.accountId]: 1, [maya.accountId]: 3 }, partial: false });
 
     const brief = await getTicketContinuityBrief('REL-88');
     expect(brief.analyzed.recommendedReplacements.map((r) => r.accountId)).toContain(

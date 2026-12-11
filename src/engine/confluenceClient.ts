@@ -149,21 +149,8 @@ export async function publishConfluenceHandoffDossier(params: {
   ].join('');
   try {
     if (params.recoverExisting) {
-      const res = await api.asUser().requestConfluence(
-        route`/wiki/api/v2/spaces/${params.spaceId}/pages?title=${title}&status=current&limit=1`
-      );
-      if (!res.ok) return undefined;
-      const data = await res.json() as {
-        results?: Array<{ id: string; title: string; _links?: { webui?: string } }>;
-        _links?: { base?: string };
-      };
-      const existing = data.results?.find((page) => page.title === title);
-      if (existing) {
-        return {
-          id: existing.id, title,
-          url: buildConfluenceUrl(data._links?.base, existing._links?.webui) || `/wiki/pages/${existing.id}`,
-        };
-      }
+      const existing = await findCurrentPageByTitle(params.spaceId, title);
+      if (existing) return existing;
     }
     return await createContinuityPage(params.spaceId, title, body);
   } catch {
@@ -207,8 +194,9 @@ export async function listConfluencePagesBySpaceKey(
 export async function createConfluenceRunbookStub(params: {
   spaceId: string;
   studioUrl?: string;
+  titleSuffix?: string;
 }): Promise<{ id: string; title: string; url: string }> {
-  const title = `Baton Continuity Runbook — ${new Date().toISOString()}`;
+  const title = `Baton Continuity Runbook — ${params.titleSuffix ?? new Date().toISOString()}`;
   const body = [
     '<p>Use your Jira access to review the source work in Baton before adding content to this space.</p>',
     params.studioUrl
@@ -219,7 +207,31 @@ export async function createConfluenceRunbookStub(params: {
     '<li>Document rollback, failover, and approval steps appropriate for this audience.</li>',
     '<li>Verify the backup owner can access the source tools.</li></ul>',
   ].join('');
-  return createContinuityPage(params.spaceId, title, body);
+  try {
+    return await createContinuityPage(params.spaceId, title, body);
+  } catch (error) {
+    if (!params.titleSuffix) throw error;
+    const existing = await findCurrentPageByTitle(params.spaceId, title).catch(() => undefined);
+    if (existing) return existing;
+    throw error;
+  }
+}
+
+async function findCurrentPageByTitle(spaceId: string, title: string) {
+  const res = await api.asUser().requestConfluence(
+    route`/wiki/api/v2/spaces/${spaceId}/pages?title=${title}&status=current&limit=1`
+  );
+  if (!res.ok) throw new Error(`Confluence page lookup failed (${res.status}).`);
+  const data = await res.json() as {
+    results?: Array<{ id: string; title: string; _links?: { webui?: string } }>;
+    _links?: { base?: string };
+  };
+  const existing = data.results?.find((page) => page.title === title);
+  return existing && {
+    id: existing.id,
+    title,
+    url: buildConfluenceUrl(data._links?.base, existing._links?.webui) || `/wiki/pages/${existing.id}`,
+  };
 }
 
 async function createContinuityPage(

@@ -502,8 +502,25 @@ describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {
       });
 
     const wip = await countOpenWipByAssignee('REL');
-    expect(wip).toEqual({ 'acc-maya': 3, 'acc-sam': 1 });
+    expect(wip).toEqual({ counts: { 'acc-maya': 3, 'acc-sam': 1 }, partial: false });
     expect(mockRequestJira).toHaveBeenCalledTimes(2);
+  });
+
+  it('marks workload counts partial when Jira rate limits a later page', async () => {
+    mockRequestJira
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          issues: [{ fields: { assignee: { accountId: 'acc-maya' } } }],
+          nextPageToken: 'page-2',
+        }),
+      })
+      .mockResolvedValueOnce({ ok: false, status: 429 });
+
+    await expect(countOpenWipByAssignee('REL')).resolves.toEqual({
+      counts: { 'acc-maya': 1 },
+      partial: true,
+    });
   });
 
   it('fetchOpenIssuesForUser reports truncated flag and retries HTTP 429 on remote links', async () => {
@@ -546,7 +563,9 @@ describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {
         ],
       });
 
-    const { issues, truncated } = await fetchOpenIssuesForUser('acc-alex', 'REL');
+    const { issues, truncated } = await fetchOpenIssuesForUser('acc-alex', 'REL', undefined, [1]);
+    const [, search] = mockRequestJira.mock.calls[0] as [string, { body: string }];
+    expect(JSON.parse(search.body).reconcileIssues).toEqual([1]);
     expect(truncated).toBe(true);
     expect(issues).toHaveLength(1);
     expect(issues[0].remoteConfluencePageIds).toEqual(['777']);
@@ -939,5 +958,19 @@ describe('confluenceClient — XHTML escaping, status reporting, and contributor
     expect(page.body.value).not.toContain('Captured Discussion');
 
     await expect(createConfluenceRunbookStub({ spaceId: '10' })).rejects.toThrow(/Confluence page creation failed \(403\)/);
+  });
+
+  it('recovers an existing runbook when creation succeeds before a retry', async () => {
+    const title = 'Baton Continuity Runbook — 6b6de6da';
+    mockRequestConfluence
+      .mockResolvedValueOnce({ ok: false, status: 400 })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ results: [{ id: '701', title }] }),
+      });
+
+    await expect(createConfluenceRunbookStub({ spaceId: '10', titleSuffix: '6b6de6da' }))
+      .resolves.toEqual({ id: '701', title, url: '/wiki/pages/701' });
+    expect(mockRequestConfluence).toHaveBeenCalledTimes(2);
   });
 });

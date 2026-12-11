@@ -81,11 +81,7 @@ describe('useHandoffPreview pure state & payload helpers', () => {
     expect(shouldClearHandoffMetadata('acc-alex', 'acc-bob')).toBe(true);
   });
 
-  it('builds batch handoff assignments with resolved teammate display names', () => {
-    const teammates: JiraUser[] = [
-      { accountId: 'acc-maya', displayName: 'Maya Chen' },
-      { accountId: 'acc-sam', displayName: 'Sam Patel' },
-    ];
+  it('builds batch handoff assignments using Jira account IDs', () => {
     const tickets = [
       { issue: { key: 'REL-1' } },
       { issue: { key: 'REL-2' } },
@@ -93,8 +89,7 @@ describe('useHandoffPreview pure state & payload helpers', () => {
 
     const payload = buildBatchHandoffAssignments(
       tickets,
-      { 'REL-1': 'acc-maya', 'REL-2': 'acc-unknown' },
-      teammates
+      { 'REL-1': 'acc-maya', 'REL-2': 'acc-unknown' }
     );
 
     expect(payload).toEqual([
@@ -102,13 +97,11 @@ describe('useHandoffPreview pure state & payload helpers', () => {
         issueKey: 'REL-1',
         newAssigneeAccountId: 'acc-maya',
         expectedAssigneeAccountId: null,
-        newAssigneeDisplayName: 'Maya Chen',
       },
       {
         issueKey: 'REL-2',
         newAssigneeAccountId: 'acc-unknown',
         expectedAssigneeAccountId: null,
-        newAssigneeDisplayName: undefined,
       },
     ]);
   });

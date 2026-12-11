@@ -204,6 +204,7 @@ describe('Rovo & MCP action handlers (src/rovo/actions.ts)', () => {
           soloMaintainedDocCount: 1,
           twgSignalCount: 4,
           twgPartial: false,
+          wipPartial: false,
           truncated: true,
         },
         tickets: [
@@ -882,13 +883,13 @@ describe('jiraClient — project scan cap, continuity gap tasks, and backup doc 
       };
       expect(issueBody.fields.labels).toEqual(['baton-doc-backup-review']);
       expect(issueBody.fields.summary).toBe(
-        '[Baton Doc Review] Co-own solo runbook: Billing Rollback Runbook'
+        '[Baton Doc Review] Co-own a Confluence page'
       );
       expect(issueBody.fields.assignee).toEqual({ accountId: 'acc-maya' });
       const descText = issueBody.fields.description.content
         .map((p) => p.content[0]?.text ?? '')
         .join('\n');
-      expect(descText).toContain('Billing Rollback Runbook');
+      expect(descText).not.toContain('Billing Rollback Runbook');
       expect(descText).toContain('Alex Rivera');
       expect(descText).toContain('Manager Notes: Please verify staging steps before PTO.');
 
@@ -900,8 +901,8 @@ describe('jiraClient — project scan cap, continuity gap tasks, and backup doc 
       };
       expect(linkBody.globalId).toBe('appId=baton&pageId=555');
       expect(linkBody.object).toEqual({
-        url: 'https://demo.atlassian.net/wiki/spaces/ENG/pages/555',
-        title: 'Billing Rollback Runbook',
+        url: 'https://demo.atlassian.net/wiki/pages/555',
+        title: 'Confluence documentation',
       });
     });
 
@@ -986,8 +987,8 @@ describe('gapRemediationService helpers (src/engine/gapRemediationService.ts)', 
     };
     expect(linkBody.globalId).toBe('appId=baton&pageId=888');
     expect(linkBody.object).toEqual({
-      url: 'https://demo.atlassian.net/wiki/spaces/ENG/pages/888',
-      title: 'Auth Architecture Spec',
+      url: 'https://demo.atlassian.net/wiki/pages/888',
+      title: 'Confluence documentation',
     });
   });
 

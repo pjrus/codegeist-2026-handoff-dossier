@@ -58,6 +58,16 @@ function buildAdfComment(text: string): Record<string, unknown> {
   };
 }
 
+function mapJiraComment(comment: Record<string, unknown>): IssueCommentSummary {
+  const author = (comment.author ?? {}) as Record<string, unknown>;
+  return {
+    authorAccountId: String(author.accountId ?? ''),
+    authorDisplayName: String(author.displayName ?? 'Unknown'),
+    created: String(comment.created ?? ''),
+    excerpt: extractTextFromAdf(comment.body).replace(/\s+/g, ' ').trim().slice(0, 160),
+  };
+}
+
 function mapRawJiraIssue(
   raw: Record<string, unknown>,
   remoteLinks: RemoteConfluenceLink[],
@@ -75,17 +85,9 @@ function mapRawJiraIssue(
 
   const commentContainer = (fields.comment ?? {}) as {
     comments?: Array<Record<string, unknown>>;
+    total?: number;
   };
-  const comments: IssueCommentSummary[] = (commentContainer.comments ?? []).map((c) => {
-    const author = (c.author ?? {}) as Record<string, unknown>;
-    const excerpt = extractTextFromAdf(c.body).replace(/\s+/g, ' ').trim().slice(0, 160);
-    return {
-      authorAccountId: String(author.accountId ?? ''),
-      authorDisplayName: String(author.displayName ?? 'Unknown'),
-      created: String(c.created ?? ''),
-      excerpt,
-    };
-  });
+  const comments = (commentContainer.comments ?? []).map(mapJiraComment);
 
   const rawLinks = (fields.issuelinks ?? []) as Array<Record<string, unknown>>;
   const links: IssueLinkSummary[] = [];
@@ -143,6 +145,7 @@ function mapRawJiraIssue(
         }
       : undefined,
     comments,
+    commentsTruncated: (commentContainer.total ?? comments.length) > comments.length || undefined,
     links,
     remoteConfluencePageIds: remoteLinks.map((l) => l.pageId),
     remoteConfluenceLinks: remoteLinks,
@@ -316,7 +319,8 @@ async function fetchRemoteConfluenceLinks(
 export async function fetchOpenIssuesForUser(
   accountId: string,
   projectKey?: string,
-  maxResults = 40
+  maxResults = 40,
+  reconcileIssues?: number[]
 ): Promise<{ issues: JiraIssueSnapshot[]; truncated: boolean }> {
   const safeAccountId = escapeQueryLiteral(accountId);
   const jqlParts = [`assignee = "${safeAccountId}"`, `statusCategory != Done`];
@@ -333,6 +337,7 @@ export async function fetchOpenIssuesForUser(
       jql,
       maxResults,
       fields: JIRA_ISSUE_FIELDS,
+      ...(reconcileIssues?.length ? { reconcileIssues } : {}),
     }),
   });
 
@@ -471,14 +476,17 @@ export async function fetchIssueAssignment(issueKey: string): Promise<{
   };
 }
 
-export async function countOpenWipByAssignee(projectKey?: string): Promise<Record<string, number>> {
+export async function countOpenWipByAssignee(projectKey?: string): Promise<{
+  counts: Record<string, number>;
+  partial: boolean;
+}> {
   const safeProject = projectKey ? assertSafeKey(projectKey, 'Jira project key') : undefined;
   const jql = safeProject
     ? `project = "${escapeQueryLiteral(safeProject)}" AND statusCategory != Done AND assignee is not EMPTY`
     : `statusCategory != Done AND assignee is not EMPTY`;
 
+  const counts: Record<string, number> = {};
   try {
-    const counts: Record<string, number> = {};
     let nextPageToken: string | undefined;
 
     // Paginate up to 500 open issues (lightweight `assignee`-only projection) so WIP counts stay accurate
@@ -491,7 +499,7 @@ export async function countOpenWipByAssignee(projectKey?: string): Promise<Recor
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      if (!res.ok) break;
+      if (!res.ok) return { counts, partial: true };
       const data = (await res.json()) as {
         issues?: Array<Record<string, unknown>>;
         nextPageToken?: string;
@@ -503,13 +511,13 @@ export async function countOpenWipByAssignee(projectKey?: string): Promise<Recor
         const id = typeof assignee?.accountId === 'string' ? assignee.accountId : '';
         if (id) counts[id] = (counts[id] ?? 0) + 1;
       }
-      if (!data.nextPageToken || data.isLast) break;
+      if (!data.nextPageToken || data.isLast) return { counts, partial: false };
       nextPageToken = data.nextPageToken;
     }
-    return counts;
   } catch {
-    return {};
+    return { counts, partial: true };
   }
+  return { counts, partial: true };
 }
 
 export async function reassignJiraIssue(
@@ -544,6 +552,23 @@ export async function hasHandoffComment(issueKey: string, marker: string, since:
     if (!page.comments.length || startAt >= page.total) return false;
     const oldest = page.comments[page.comments.length - 1];
     if (Date.parse(oldest.created) < Date.parse(since)) return false;
+  }
+}
+
+export async function fetchJiraCommentsSince(issueKey: string, sinceMs: number): Promise<IssueCommentSummary[]> {
+  const key = assertSafeKey(issueKey, 'Jira issue key');
+  const comments: IssueCommentSummary[] = [];
+  let startAt = 0;
+  while (true) {
+    const res = await api.asUser().requestJira(
+      route`/rest/api/3/issue/${key}/comment?orderBy=-created&startAt=${startAt}&maxResults=50`
+    );
+    if (!res.ok) throw new Error(`Could not read Jira comments for ${key} (${res.status}).`);
+    const page = await res.json() as { total: number; comments: Array<Record<string, unknown>> };
+    comments.push(...page.comments.map(mapJiraComment).filter((comment) => Date.parse(comment.created) > sinceMs));
+    startAt += page.comments.length;
+    const oldest = page.comments.at(-1);
+    if (!oldest || startAt >= page.total || Date.parse(String(oldest.created)) <= sinceMs) return comments;
   }
 }
 
@@ -803,9 +828,8 @@ export async function createBackupDocReviewJiraTask(params: {
   const issueTypeName = await resolveProjectIssueTypeName(safeProject);
   const descriptionLines = [
     `Backup documentation review requested via Baton — Knowledge Gap Remediation Workbench.`,
-    `Solo-maintained Confluence page: "${params.pageTitle}"`,
     `Current sole editor: ${params.outgoingDisplayName}`,
-    params.pageUrl?.trim() ? `Page URL: ${params.pageUrl.trim()}` : '',
+    'Open the linked Confluence page using your existing access.',
     '',
     `Action Items:`,
     `- Review the runbook/spec and verify steps are up to date.`,
@@ -820,7 +844,7 @@ export async function createBackupDocReviewJiraTask(params: {
       fields: {
         project: { key: safeProject },
         issuetype: { name: issueTypeName },
-        summary: `[Baton Doc Review] Co-own solo runbook: ${params.pageTitle.slice(0, 80)}`,
+        summary: '[Baton Doc Review] Co-own a Confluence page',
         assignee: params.assigneeAccountId ? { accountId: params.assigneeAccountId } : undefined,
         labels: ['baton-doc-backup-review'],
         description: buildAdfDoc(descriptionLines),
@@ -840,8 +864,8 @@ export async function createBackupDocReviewJiraTask(params: {
       await linkConfluencePageToJiraIssue({
         issueKey: key,
         pageId: params.pageId,
-        pageTitle: params.pageTitle,
-        pageUrl: params.pageUrl,
+        pageTitle: 'Confluence documentation',
+        pageUrl: '',
       });
     } catch {
       // Non-fatal if remote link fails

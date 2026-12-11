@@ -132,7 +132,7 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
         const candidateOptions: SelectOption[] =
           t.recommendedReplacements.length > 0
             ? t.recommendedReplacements.map((c, idx) => ({
-                label: `${idx === 0 ? '★ ' : ''}${c.displayName} (Score ${c.score} · WIP ${c.currentWip})`,
+                label: `${idx === 0 ? '★ ' : ''}${c.displayName} (Score ${c.score}${c.currentWip === undefined ? '' : ` · WIP ${c.currentWip}`})`,
                 value: c.accountId,
               }))
             : [];
@@ -311,6 +311,11 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
               <Text>Baton ranked backups using the Jira, Confluence, and Teamwork Graph data it could read.</Text>
             </SectionMessage>
           ) : null}
+          {preview.wipPartial ? (
+            <SectionMessage appearance="warning" title="Jira workload counts are incomplete">
+              <Text>Backup rankings omit workload. Select a smaller project or retry to enable workload balancing.</Text>
+            </SectionMessage>
+          ) : null}
 
           {preview.singleUserMode ? (
             <SectionMessage
@@ -385,7 +390,7 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
                     <Button
                       appearance="default"
                       isDisabled={
-                        selectedTickets.length === 0 || preview.availableTeammates.length <= 1
+                        preview.wipPartial || selectedTickets.length === 0 || preview.availableTeammates.length <= 1
                       }
                       onClick={onAutoBalance}
                     >
@@ -527,8 +532,7 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
                     </Box>
                   </Inline>
                   <Label labelFor="handoff-notes">
-                    Manager / Outgoing Owner Notes (included in Jira briefs &amp; Confluence
-                    Dossier)
+                    Manager / Outgoing Owner Notes (visible to Jira issue readers)
                   </Label>
                   <TextArea
                     id="handoff-notes"

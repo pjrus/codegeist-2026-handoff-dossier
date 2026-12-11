@@ -173,7 +173,8 @@ export async function getStudioBootstrapData(scopedProjectKey?: string, draftId?
 
 export async function analyzeUserHandoff(
   requestedAccountId: string,
-  projectKey?: string
+  projectKey?: string,
+  reconcileIssues?: number[]
 ): Promise<HandoffPreview> {
   const currentUser = await getCurrentUser();
   const outgoingAccountId =
@@ -182,13 +183,14 @@ export async function analyzeUserHandoff(
       : requestedAccountId;
 
   const normalizedProjectKey = normalizeProjectKey(projectKey);
-  const [issueSearch, teammates, wipByAccountId, confluenceResult, twgContext] = await Promise.all([
-    fetchOpenIssuesForUser(outgoingAccountId, normalizedProjectKey),
+  const [issueSearch, teammates, workload, confluenceResult, twgContext] = await Promise.all([
+    fetchOpenIssuesForUser(outgoingAccountId, normalizedProjectKey, undefined, reconcileIssues),
     listAssignableUsers(normalizedProjectKey),
     countOpenWipByAssignee(normalizedProjectKey),
     fetchConfluencePagesForUser(outgoingAccountId),
     fetchTeamworkGraphContext(outgoingAccountId),
   ]);
+  const wipByAccountId = workload.partial ? undefined : workload.counts;
   const { issues, truncated } = issueSearch;
   const twgEdges = twgContext.edges;
   const candidateProjects = [...new Set(issues.map((issue) => issue.projectKey).filter(Boolean))];
@@ -281,6 +283,7 @@ export async function analyzeUserHandoff(
     soloDocs,
     availableTeammates: singleUserMode ? [currentUser] : otherTeammates,
     wipByAccountId,
+    wipPartial: workload.partial || undefined,
   };
 }
 
@@ -305,7 +308,7 @@ export async function getTicketContinuityBrief(
   };
 
   let teammates: JiraUser[] = [];
-  let wipByAccountId: Record<string, number> = {};
+  let wipByAccountId: Record<string, number> | undefined;
   let confluenceResult: { available: boolean; pages: ConfluencePageSnapshot[] } = {
     available: false,
     pages: [],
@@ -327,7 +330,7 @@ export async function getTicketContinuityBrief(
         findLatestActivePlanForIssue(normalizedKey).catch(() => undefined),
       ]);
     teammates = fetchedTeammates;
-    wipByAccountId = fetchedWip;
+    wipByAccountId = fetchedWip.partial ? undefined : fetchedWip.counts;
     confluenceResult = fetchedConfluence;
     twgEdges = twgContext.edges;
     activePlan = foundPlan;

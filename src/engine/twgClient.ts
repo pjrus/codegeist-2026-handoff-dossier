@@ -9,6 +9,7 @@ import { ExecutedHandoffPlan, TwgCollaborationEdge } from './types';
 const TWG_CONNECTION_PREFIX = 'baton:twg:conn:';
 const LEGACY_TWG_CONNECTIONS_KEY = 'baton:twg:connections:v1';
 const TWG_INGEST_BATCH_SIZE = 100;
+const PLAN_GRAPH_SCHEMA = 1;
 
 function buildTwgConnectionKey(connectionId: string): string {
   const safeId = connectionId.trim().replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, 128);
@@ -308,16 +309,9 @@ function buildSearchablePlanContent(plan: ExecutedHandoffPlan): string {
     `Baton Handoff Plan (${plan.id})`,
     `Status: ${status}`,
     `Outgoing Owner: ${plan.outgoingDisplayName}`,
-    `Project: ${plan.projectKey ?? 'All Projects'}`,
     `Executed At: ${plan.executedAt}`,
-    `Reassigned Tickets: ${plan.reassignedCount}/${plan.totalTickets} (Critical/High Risk: ${plan.criticalOrHighRiskCount}, Tribal Knowledge Gaps: ${plan.tribalKnowledgeGapCount}, Acknowledged: ${ackCount}/${plan.reassignedCount})`,
+    `Acknowledged: ${ackCount}/${plan.reassignedCount}`,
   ];
-
-  if (plan.leaveStartDate || plan.returnDate) {
-    lines.push(
-      `Leave Window: ${plan.leaveStartDate ?? 'TBD'} to ${plan.returnDate ?? 'TBD'}`
-    );
-  }
   if (plan.confluenceDossierUrl) {
     lines.push(
       `Confluence Handoff Dossier: ${plan.confluenceDossierTitle ?? 'Handoff Dossier'} (${plan.confluenceDossierUrl})`
@@ -332,19 +326,7 @@ function buildSearchablePlanContent(plan: ExecutedHandoffPlan): string {
     lines.push(`Reclaimed At: ${plan.reclaimedAt}`);
   }
 
-  // Objects are restricted to plan participants, but still omit Jira ticket summaries and raw
-  // manager notes so issue-level security and free-text notes never leave Jira/Baton.
-  const reassigned = plan.tickets.filter((ticket) => ticket.reassigned);
-  if (reassigned.length > 0) {
-    lines.push('Tickets:');
-    for (const t of reassigned) {
-      const ack = plan.acknowledgments?.[t.issueKey];
-      const ackNote = ack ? ` [Acknowledged by ${ack.acknowledgedByDisplayName}]` : '';
-      lines.push(
-        `- ${t.issueKey} -> ${t.newAssigneeDisplayName} (Risk ${t.riskScore}/100 ${t.riskLevel})${ackNote}`
-      );
-    }
-  }
+  lines.push('Open Baton Handoff Studio to view Jira details available to you.');
 
   return lines.join('\n');
 }
@@ -360,13 +342,13 @@ export function buildHandoffPlanGraphObject(
   const status = resolvePlanStatusLabel(plan);
   const statusTag =
     status === 'rolled-back' ? ' [Rolled Back]' : status === 'reclaimed' ? ' [Reclaimed]' : '';
-  const projectTag = plan.projectKey ? ` (${plan.projectKey})` : '';
   const acks = Object.values(plan.acknowledgments ?? {});
   const dates = [plan.executedAt, plan.updatedAt, plan.rolledBackAt, plan.reclaimedAt, ...acks.map((ack) => ack.acknowledgedAt)];
   const updateMs = Math.max(0, ...dates.map((date) => date ? Date.parse(date) : 0).filter(Number.isFinite));
   const lastUpdatedAt = new Date(updateMs).toISOString();
   const ackCount = acks.length;
-  const updateSequenceNumber = updateMs * 1000 + ackCount;
+  // Reserve space above the legacy acknowledgment count so existing objects are replaced.
+  const updateSequenceNumber = updateMs * 1000 + Math.min(99, ackCount) + PLAN_GRAPH_SCHEMA * 100;
 
   const cleanBase = (siteBaseUrl ?? plan.siteBaseUrl)?.trim().replace(/\/+$/, '');
   const fallbackUrl = cleanBase ? `${cleanBase}/jira` : 'https://www.atlassian.com/software/jira';
@@ -378,28 +360,12 @@ export function buildHandoffPlanGraphObject(
         ? `${cleanBase}${rawDossierUrl.startsWith('/') ? '' : '/'}${rawDossierUrl}`
         : fallbackUrl;
 
-  const labels = ['baton-handoff', status];
-  if (plan.projectKey) {
-    labels.push(plan.projectKey);
-  }
-
-  const descriptionParts = [
-    `${plan.reassignedCount}/${plan.totalTickets} tickets reassigned`,
-    `${plan.criticalOrHighRiskCount} Critical/High risk`,
-  ];
-  if (plan.leaveStartDate || plan.returnDate) {
-    descriptionParts.push(`Leave: ${plan.leaveStartDate ?? 'TBD'} → ${plan.returnDate ?? 'TBD'}`);
-  }
-  if (plan.reassignedCount > 0) {
-    descriptionParts.push(`${ackCount}/${plan.reassignedCount} acknowledged`);
-  }
-
   return {
     schemaVersion: '1.0',
     id: plan.id,
     updateSequenceNumber,
-    displayName: `Baton Handoff Plan: ${plan.outgoingDisplayName}${projectTag}${statusTag}`,
-    description: descriptionParts.join(' • '),
+    displayName: `Baton Handoff Plan: ${plan.outgoingDisplayName}${statusTag}`,
+    description: `${ackCount}/${plan.reassignedCount} acknowledged`,
     url,
     createdAt: plan.executedAt,
     lastUpdatedAt,
@@ -425,7 +391,7 @@ export function buildHandoffPlanGraphObject(
         mimeType: 'text/plain',
         text: buildSearchablePlanContent(plan),
       },
-      labels,
+      labels: ['baton-handoff', status],
     },
   };
 }
@@ -516,7 +482,8 @@ export async function ingestHandoffPlansToTeamworkGraph(
       state: await kvs.get<TwgObjectState>(twgObjectStateKey(connectionId, object.id)),
     }));
     const due = candidates.filter(({ object, state }) =>
-      !state || state.version < object.updateSequenceNumber || (state.retryAt !== undefined && state.retryAt <= Date.now())
+      !state || state.version < object.updateSequenceNumber ||
+      (state.version === object.updateSequenceNumber && state.retryAt !== undefined && state.retryAt <= Date.now())
     );
 
     for (let i = 0; i < due.length; i += TWG_INGEST_BATCH_SIZE) {
@@ -583,7 +550,7 @@ interface TwgSyncTask {
   taskId: string;
   scheduled?: boolean;
   completedScanId?: string;
-  backfilled?: boolean;
+  backfilledSchema?: number;
 }
 
 function connectionSyncKey(connectionId: string) {
@@ -626,14 +593,17 @@ async function syncQueuedPlans(connectionId: string) {
     .limit(50).getMany<QueuedTwgPlan>();
   const due = page.results.filter((entry) => entry.value.dueAt <= Date.now());
   const ids = [...new Set(due.map((entry) => entry.value.planId))];
-  const plans = await mapWithConcurrency(ids, 6, getHandoffPlanById);
-  if (plans.some((plan) => !plan)) throw new Error('Could not load queued handoff plans.');
+  const plans = await mapWithConcurrency(ids, 6, async (planId) => {
+    const plan = await getHandoffPlanById(planId);
+    if (!plan) await queueTwgPlan(connectionId, planId, Date.now() + 5 * 60_000, 'read-retry');
+    return plan;
+  });
   const result = await ingestHandoffPlansToTeamworkGraph(
     plans.filter((plan): plan is ExecutedHandoffPlan => Boolean(plan)),
     { connectionIds: [connectionId] }
   );
   await mapWithConcurrency(due, 6, (entry) => kvs.delete(entry.key));
-  return result.errors.length > 0;
+  return plans.some((plan) => !plan) || result.errors.length > 0;
 }
 
 async function ensureSyncTask(connectionId: string) {
@@ -690,7 +660,7 @@ async function syncBackfillPage(request: TwgTaskRequest, rootTaskId: string, cur
     if (child.error) throw new Error('Could not schedule the next Teamwork Graph backfill page.');
   } else {
     const latest = await kvs.get<TwgSyncTask>(key);
-    if (latest?.taskId === rootTaskId) await kvs.set(key, { ...latest, backfilled: true });
+    if (latest?.taskId === rootTaskId) await kvs.set(key, { ...latest, backfilledSchema: PLAN_GRAPH_SCHEMA });
   }
   return result.errors.length > 0;
 }
@@ -712,7 +682,9 @@ export async function runTwgSyncTask(request: TwgTaskRequest): Promise<{ success
     if (isRoot && task.completedScanId !== scanId) {
       await distributeGraphChanges(connectionId);
       failed = await syncQueuedPlans(connectionId);
-      if (!task.backfilled) failed = await syncBackfillPage(request, taskId) || failed;
+      if (task.backfilledSchema !== PLAN_GRAPH_SCHEMA) {
+        failed = await syncBackfillPage(request, taskId) || failed;
+      }
       const latest = await kvs.get<TwgSyncTask>(key);
       if (!failed && latest?.taskId === taskId) await kvs.set(key, { ...latest, completedScanId: scanId });
     } else if (child && !child.completed) {

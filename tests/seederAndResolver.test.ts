@@ -105,7 +105,8 @@ describe('seedSampleHandoffScenario', () => {
           return { ok: false, status: 400, text: async () => 'Field duedate cannot be set' };
         }
         issueSeq += 1;
-        return { ok: true, status: 201, json: async () => ({ key: `REL-${issueSeq}` }) };
+        const id = issueSeq;
+        return { ok: true, status: 201, json: async () => ({ id: String(id), key: `REL-${id}` }) };
       }
       if (path === '/rest/api/3/issueLink') {
         return { ok: true, status: 201, json: async () => ({}) };
@@ -130,6 +131,7 @@ describe('seedSampleHandoffScenario', () => {
     const result = await seedSampleHandoffScenario({ projectKey: 'REL', spaceId: 'space-1' });
 
     expect(result.createdIssueKeys).toHaveLength(8);
+    expect(new Set(result.createdIssueIds)).toEqual(new Set([1, 2, 3, 4, 5, 6, 7, 8]));
     expect(result.createdConfluencePages).toHaveLength(4);
     expect(mockJiraHelpers.linkConfluencePageToJiraIssue).toHaveBeenCalledTimes(3);
     expect(firstIssueAttempted).toBe(true);

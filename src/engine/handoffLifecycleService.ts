@@ -15,6 +15,7 @@ import {
 import {
   fetchIssueAssignment,
   fetchIssuesByKeys,
+  fetchJiraCommentsSince,
   fetchSingleIssue,
   getCurrentUser,
   getSiteBaseUrl,
@@ -451,34 +452,30 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
   // Batch-fetch all handed-off tickets in 1 JQL request (skipping unused `/remotelink` calls)
   const liveByKey = new Map<string, JiraIssueSnapshot>();
   if (handedOffTickets.length > 0) {
-    try {
-      const liveIssues = await fetchIssuesByKeys(
-        handedOffTickets.map((t) => t.issueKey),
-        {
-          includeRemoteLinks: false,
-          fields: ['summary', 'status', 'assignee', 'comment'],
-        }
-      );
-      for (const issue of liveIssues) {
-        liveByKey.set(normalizeIssueKey(issue.key), issue);
-      }
-    } catch {
-      // Fall through to graceful per-ticket fallback below
+    const liveIssues = await fetchIssuesByKeys(
+      handedOffTickets.map((t) => t.issueKey),
+      { fields: ['summary', 'status', 'assignee', 'comment'] }
+    );
+    for (const issue of liveIssues) {
+      liveByKey.set(normalizeIssueKey(issue.key), issue);
     }
   }
 
-  const tickets: WelcomeBackTicketDiff[] = handedOffTickets.flatMap((t) => {
+  const rows = await mapWithConcurrency(handedOffTickets, 4, async (t): Promise<WelcomeBackTicketDiff | undefined> => {
     const normKey = normalizeIssueKey(t.issueKey);
     const alreadyReclaimed = planFullyReclaimed || reclaimedSet.has(normKey);
     const live = liveByKey.get(normKey);
-    if (!live) return [];
+    if (!live) return undefined;
 
-    const newComments = live.comments.filter((c) => {
-      const ts = new Date(c.created).getTime();
-      return !Number.isNaN(ts) && ts > executedMs;
-    });
+    const newComments = live.commentsTruncated
+      ? await fetchJiraCommentsSince(live.key, executedMs)
+      : live.comments.filter((comment) => Date.parse(comment.created) > executedMs);
+    const latest = newComments.reduce<(typeof newComments)[number] | undefined>(
+      (latest, comment) => !latest || Date.parse(comment.created) > Date.parse(latest.created) ? comment : latest,
+      undefined,
+    );
     const isDone = live.statusCategory.toLowerCase() === 'done';
-    return [{
+    return {
       issueKey: live.key,
       summary: live.summary,
       currentStatus: live.status,
@@ -486,10 +483,10 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
       alreadyReclaimed,
       currentAssigneeName: live.assignee?.displayName ?? 'Unassigned',
       newCommentsCount: newComments.length,
-      latestCommentExcerpt:
-        newComments.length > 0 ? newComments[newComments.length - 1].excerpt : undefined,
-    }];
+      latestCommentExcerpt: latest?.excerpt,
+    };
   });
+  const tickets = rows.filter((ticket) => ticket !== undefined);
 
   const resolvedCount = tickets.filter((t) => t.isDone).length;
   const stillOpenCount = tickets.length - resolvedCount;

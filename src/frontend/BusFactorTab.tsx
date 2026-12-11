@@ -535,29 +535,10 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
                     )}
                   </Stack>
 
-                  {gapTarget.undocumentedTicketKeys.length > 0 ? (
-                    <Stack space="space.050">
-                      <Strong>
-                        {`Undocumented Tickets Included (${gapTarget.undocumentedTicketKeys.length}):`}
-                      </Strong>
-                      <TagGroup>
-                        {gapTarget.undocumentedTicketKeys.map((k) => (
-                          <Tag key={k} text={k} />
-                        ))}
-                      </TagGroup>
-                    </Stack>
-                  ) : null}
-
-                  {gapTarget.soloDocTitles.length > 0 ? (
-                    <Stack space="space.050">
-                      <Strong>
-                        {`Solo-Maintained Confluence Docs Included (${gapTarget.soloDocTitles.length}):`}
-                      </Strong>
-                      {gapTarget.soloDocTitles.map((title) => (
-                        <Text key={title}>{`• ${title}`}</Text>
-                      ))}
-                    </Stack>
-                  ) : null}
+                  <Text>
+                    The task includes counts of the Jira issues and Confluence pages that need
+                    attention. Readers can check the source details in Baton using their own access.
+                  </Text>
 
                   <Stack space="space.050">
                     <Label labelFor="gap-task-notes">Optional Manager Notes</Label>

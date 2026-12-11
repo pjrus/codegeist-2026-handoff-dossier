@@ -122,6 +122,7 @@ export async function seedSampleHandoffScenario(params: {
     },
   ];
 
+  const createdIssueIds: number[] = [];
   // Create sample issues with bounded concurrency (4 in-flight) while preserving spec index alignment
   const createdKeysByIdx = await mapWithConcurrency(
     sampleSpecs,
@@ -164,8 +165,10 @@ export async function seedSampleHandoffScenario(params: {
       }
 
       if (!res.ok) return undefined;
-      const created = (await res.json()) as { key?: string };
+      const created = (await res.json()) as { id?: string; key?: string };
       if (!created.key) return undefined;
+      const issueId = Number(created.id);
+      if (Number.isSafeInteger(issueId) && issueId > 0) createdIssueIds.push(issueId);
 
       if (spec.comments && spec.comments.length > 0) {
         for (const commentText of spec.comments) {
@@ -294,14 +297,12 @@ export async function seedSampleHandoffScenario(params: {
     );
   }
 
+  const confluenceMessage = spaceId ? ` and ${createdConfluencePages.length} of 4 sample Confluence pages` : '';
   return {
     projectKey,
     createdIssueKeys,
+    createdIssueIds,
     createdConfluencePages,
-    message: `Seeded ${createdIssueKeys.length} diverse Jira commitments (Critical, High, Medium & Low risk, blocker links, and stakeholder comments)${
-      createdConfluencePages.length > 0
-        ? ` plus ${createdConfluencePages.length} Confluence docs (3 auto-linked specs + 1 solo-maintained runbook)`
-        : ''
-    } for ${currentUser.displayName}.`,
+    message: `Created ${createdIssueKeys.length} of ${sampleSpecs.length} sample Jira issues${confluenceMessage} for ${currentUser.displayName}.`,
   };
 }

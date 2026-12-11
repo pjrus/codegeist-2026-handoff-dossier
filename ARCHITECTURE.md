@@ -71,7 +71,8 @@ For each Jira issue, ranks eligible teammates by:
 - Studio requires a matching editable preview before applying. The Rovo action prepares a user-owned draft and links to Studio, where the coordinator confirms the assignee.
 - Forge KVS stores the plan before Jira writes and records each ticket's assignment and comment progress separately. Resume verifies Jira state before replaying an uncertain write. Rollback and reclaim restore the recorded assignee only when the current assignment still belongs to the handoff.
 - Confluence pages link to Studio or provide a generic runbook checklist. Jira issue summaries, restricted discussion, and manager notes are never copied to those pages.
-- Teamwork Graph ingestion tracks accepted revisions and pending retries by connection and plan. Native connector tasks page through the completed plans and retry missed uploads.
+- Teamwork Graph ingestion tracks accepted revisions and pending retries by connection and plan. Native connector tasks backfill completed plans when indexed fields change and retry missed uploads. Graph stores a participant-visible plan summary and sends readers to Baton for Jira details.
+- Jira remediation tasks use generic document links and counts so readers fetch source titles and ticket details under their own permissions.
 
 ## 6. Judge Testability
 

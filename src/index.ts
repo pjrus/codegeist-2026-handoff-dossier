@@ -61,8 +61,11 @@ defineLicensed('listUsers', async (req) => {
 });
 
 defineLicensed('analyzeHandoff', async (req) => {
-  const payload = (req.payload ?? {}) as { accountId?: string; projectKey?: string };
-  return analyzeUserHandoff(payload.accountId ?? 'current', payload.projectKey);
+  const payload = (req.payload ?? {}) as { accountId?: string; projectKey?: string; reconcileIssues?: unknown };
+  const reconcileIssues = Array.isArray(payload.reconcileIssues)
+    ? payload.reconcileIssues.filter((id) => Number.isSafeInteger(id) && id > 0).slice(0, 50)
+    : undefined;
+  return analyzeUserHandoff(payload.accountId ?? 'current', payload.projectKey, reconcileIssues);
 });
 
 defineLicensed('executeHandoff', async (req) => {

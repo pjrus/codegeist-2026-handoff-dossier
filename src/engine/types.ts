@@ -53,6 +53,7 @@ export interface JiraIssueSnapshot {
   assignee?: JiraUser;
   reporter?: JiraUser;
   comments: IssueCommentSummary[];
+  commentsTruncated?: boolean;
   links: IssueLinkSummary[];
   remoteConfluencePageIds: string[];
   remoteConfluenceLinks?: RemoteConfluenceLink[];
@@ -89,7 +90,7 @@ export interface ReplacementCandidate {
   displayName: string;
   score: number;
   reasons: string[];
-  currentWip: number;
+  currentWip?: number;
 }
 
 export interface AnalyzedTicket {
@@ -139,6 +140,7 @@ export interface HandoffPreview {
   soloDocs: ConfluencePageSnapshot[];
   availableTeammates: JiraUser[];
   wipByAccountId?: Record<string, number>;
+  wipPartial?: boolean;
 }
 
 export interface TicketAssignmentSelection {
@@ -303,6 +305,7 @@ export interface ReclaimResult {
 export interface SeedScenarioResult {
   projectKey: string;
   createdIssueKeys: string[];
+  createdIssueIds: number[];
   createdConfluencePages: Array<{ id: string; title: string; url: string }>;
   message: string;
 }

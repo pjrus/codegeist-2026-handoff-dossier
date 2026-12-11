@@ -6,7 +6,6 @@ import {
   AnalyzedTicket,
   ExecutedHandoffPlan,
   HandoffPreview,
-  JiraUser,
   TicketAssignmentSelection,
 } from '../engine/types';
 import { PreviewFilterMode } from './HandoffPreviewTab';
@@ -23,22 +22,16 @@ export function shouldClearHandoffMetadata(
 }
 
 /**
- * Builds the assignment selection payload sent to `executeHandoff`, resolving each
- * backup owner's display name from the preview's available teammates list.
+ * Builds the assignment selection payload sent to `executeHandoff`.
  */
 export function buildBatchHandoffAssignments(
   selectedTickets: AnalyzedTicket[],
-  assignments: Record<string, string>,
-  availableTeammates: JiraUser[]
+  assignments: Record<string, string>
 ): TicketAssignmentSelection[] {
-  const teammateNameById = new Map(
-    availableTeammates.map((u) => [u.accountId, u.displayName])
-  );
   return selectedTickets.map((t) => ({
     issueKey: t.issue.key,
     expectedAssigneeAccountId: t.issue.assignee?.accountId ?? null,
     newAssigneeAccountId: assignments[t.issue.key],
-    newAssigneeDisplayName: teammateNameById.get(assignments[t.issue.key]),
   }));
 }
 
@@ -89,7 +82,8 @@ export function useHandoffPreview({
     async (
       accountIdOverride?: string,
       projectKeyOverride?: string,
-      preserveExecutionBanner = false
+      preserveExecutionBanner = false,
+      reconcileIssues?: number[]
     ) => {
       const targetUser = accountIdOverride ?? selectedUserId;
       const targetProject = projectKeyOverride ?? selectedProjectKey;
@@ -110,6 +104,7 @@ export function useHandoffPreview({
         const result = await invoke<HandoffPreview>('analyzeHandoff', {
           accountId: targetUser,
           projectKey: targetProject || undefined,
+          reconcileIssues,
         });
         if (reqId !== analysisRequestIdRef.current) return;
         lastAnalyzedUserRef.current = result.outgoingUser.accountId;
@@ -156,7 +151,7 @@ export function useHandoffPreview({
   );
 
   const projectedWorkloadByAccountId = useMemo(() => {
-    if (!preview) return {};
+    if (!preview || preview.wipPartial) return {};
     return computeProjectedWorkloads(
       preview.tickets,
       assignments,
@@ -175,7 +170,7 @@ export function useHandoffPreview({
   );
 
   const handleAutoBalanceWorkload = useCallback(() => {
-    if (!preview || selectedKeyList.length === 0) return;
+    if (!preview || preview.wipPartial || selectedKeyList.length === 0) return;
 
     const balanced = autoBalanceAssignments(
       preview.tickets,
@@ -228,8 +223,7 @@ export function useHandoffPreview({
     try {
       const chosen = buildBatchHandoffAssignments(
         selectedTickets,
-        assignments,
-        preview.availableTeammates
+        assignments
       );
 
       const plan = await invoke<ExecutedHandoffPlan>('executeHandoff', {

@@ -313,7 +313,7 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
       },
       {
         key: `${b.accountId}-wip`,
-        content: <Text>{`${b.currentWip} open`}</Text>,
+        content: <Text>{b.currentWip === undefined ? 'Unavailable' : `${b.currentWip} open`}</Text>,
       },
       {
         key: `${b.accountId}-reasons`,

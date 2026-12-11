@@ -269,24 +269,13 @@ export async function createContinuityGapMitigationTask(
   ];
 
   if (input.undocumentedTicketKeys.length > 0) {
-    descriptionLines.push(
-      `Undocumented Active/High-Risk Jira Tickets (${input.undocumentedTicketKeys.length}):`
-    );
-    for (const key of input.undocumentedTicketKeys) {
-      descriptionLines.push(`- [ ] Link Confluence spec/runbook for ${key}`);
-    }
-    descriptionLines.push('');
+    descriptionLines.push(`- [ ] Document ${input.undocumentedTicketKeys.length} Jira issues.`);
   }
 
   if (input.soloDocTitles.length > 0) {
-    descriptionLines.push(
-      `Solo-Maintained Confluence Pages (${input.soloDocTitles.length}):`
-    );
-    for (const title of input.soloDocTitles) {
-      descriptionLines.push(`- [ ] Assign backup co-editor for "${title}"`);
-    }
-    descriptionLines.push('');
+    descriptionLines.push(`- [ ] Assign a backup editor for ${input.soloDocTitles.length} Confluence pages.`);
   }
+  descriptionLines.push('Open Jira → Apps → Baton Handoff Studio and run Team Bus Factor to see the work available to you.', '');
 
   if (input.notes && input.notes.trim().length > 0) {
     descriptionLines.push(`Manager Notes: ${input.notes.trim()}`);

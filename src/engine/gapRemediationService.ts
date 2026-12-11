@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   createConfluenceRunbookStub,
   fetchConfluencePageDetailsById,
@@ -27,7 +28,8 @@ export async function draftAndLinkRunbookForTicket(params: {
   siteBaseUrl?: string;
 }): Promise<GapRemediationResult> {
   const issue = await fetchSingleIssue(params.issueKey);
-  const page = await createConfluenceRunbookStub({ spaceId: params.spaceId });
+  const titleSuffix = createHash('sha256').update(`${params.spaceId}:${issue.id || issue.key}`).digest('hex').slice(0, 16);
+  const page = await createConfluenceRunbookStub({ spaceId: params.spaceId, titleSuffix });
 
   const absolutePageUrl = await resolveAbsoluteSiteUrl(
     page.url || `/wiki/pages/${page.id}`,
@@ -117,7 +119,12 @@ export async function linkExistingDocToTicket(params: {
   pageTitle: string;
   pageUrl: string;
 }): Promise<GapRemediationResult> {
-  await linkConfluencePageToJiraIssue(params);
+  await linkConfluencePageToJiraIssue({
+    issueKey: params.issueKey,
+    pageId: params.pageId,
+    pageTitle: 'Confluence documentation',
+    pageUrl: '',
+  });
   return {
     success: true,
     action: 'link_existing',

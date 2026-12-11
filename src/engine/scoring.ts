@@ -183,7 +183,7 @@ export function rankReplacementCandidates(
   allOutgoingIssues: JiraIssueSnapshot[],
   teamMembers: JiraUser[],
   twgEdges: TwgCollaborationEdge[],
-  wipByAccountId: Record<string, number>,
+  wipByAccountId: Record<string, number> | undefined,
   outgoingAccountId: string,
   options?: {
     maxResults?: number;
@@ -257,13 +257,10 @@ export function rankReplacementCandidates(
       reasons.push('Teamwork Graph collaborator');
     }
 
-    const currentWip = wipByAccountId[member.accountId] ?? 0;
-    const wipPenalty = Math.min(10, Math.floor(currentWip / 2));
-    score = Math.max(0, score - wipPenalty);
-    if (currentWip <= 3) {
-      reasons.push(`Balanced WIP (${currentWip} open)`);
-    } else {
-      reasons.push(`High WIP (${currentWip} open)`);
+    const currentWip = wipByAccountId ? wipByAccountId[member.accountId] ?? 0 : undefined;
+    if (currentWip !== undefined) {
+      score = Math.max(0, score - Math.min(10, Math.floor(currentWip / 2)));
+      reasons.push(`${currentWip <= 3 ? 'Balanced WIP' : 'High WIP'} (${currentWip} open)`);
     }
 
     return {
@@ -275,7 +272,7 @@ export function rankReplacementCandidates(
     };
   });
 
-  scored.sort((a, b) => b.score - a.score || a.currentWip - b.currentWip);
+  scored.sort((a, b) => b.score - a.score || (a.currentWip ?? 0) - (b.currentWip ?? 0));
   return options?.maxResults ? scored.slice(0, options.maxResults) : scored;
 }
 
@@ -492,7 +489,7 @@ export interface AggregatedBackupCandidate {
   accountId: string;
   displayName: string;
   avgScore: number;
-  currentWip: number;
+  currentWip?: number;
   reasons: string[];
 }
 
@@ -511,7 +508,7 @@ export function aggregateBackupCandidates(
       displayName: string;
       totalScore: number;
       ticketMatches: number;
-      currentWip: number;
+      currentWip?: number;
       reasons: Set<string>;
     }
   >();
@@ -544,7 +541,7 @@ export function aggregateBackupCandidates(
       currentWip: entry.currentWip,
       reasons: Array.from(entry.reasons).slice(0, 4),
     }))
-    .sort((a, b) => b.avgScore - a.avgScore || a.currentWip - b.currentWip)
+    .sort((a, b) => b.avgScore - a.avgScore || (a.currentWip ?? 0) - (b.currentWip ?? 0))
     .slice(0, maxResults);
 }
 
@@ -601,7 +598,7 @@ function extractBaselineWipByAccount(tickets: AnalyzedTicket[]): Record<string, 
   const wip: Record<string, number> = {};
   for (const ticket of tickets) {
     for (const candidate of ticket.recommendedReplacements) {
-      if (wip[candidate.accountId] === undefined) {
+      if (candidate.currentWip !== undefined && wip[candidate.accountId] === undefined) {
         wip[candidate.accountId] = candidate.currentWip;
       }
     }

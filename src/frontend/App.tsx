@@ -298,7 +298,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
       if (bootstrap?.currentUser.accountId) {
         setSelectedUserId(bootstrap.currentUser.accountId);
       }
-      await runAnalysis(bootstrap?.currentUser.accountId, projectForSeed);
+      await runAnalysis(bootstrap?.currentUser.accountId, projectForSeed, false, res.createdIssueIds);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to seed sample scenario.');
     } finally {
@@ -411,7 +411,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
         ) : null}
 
         {seedMessage ? (
-          <SectionMessage appearance="success" title="Sample Handoff Scenario Ready">
+          <SectionMessage appearance="information" title="Sample scenario results">
             <Text>{seedMessage}</Text>
           </SectionMessage>
         ) : null}
