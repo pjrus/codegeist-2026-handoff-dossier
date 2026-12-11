@@ -14,8 +14,8 @@ When a team member goes on planned leave, takes an unexpected absence, or transi
 **Baton — Work Handoff & Continuity** gives Managers and Team Leads a **Handoff Studio** across Jira and Confluence that:
 1. Deterministically computes **Handoff Risk Scores (0–100)**, **Tribal Knowledge Gap Flags**, **Proactive Team Bus Factor Radar**, and **Smart Replacement Rankings** from Jira, Confluence, and Teamwork Graph.
 2. Provides a **Preview-then-Apply** workflow with workload auto-balancing, backup overload guardrails, and editable assignee dropdowns before executing in one click.
-3. Batch-reassigns Jira issues, posts tailored continuity briefs as issue comments, auto-publishes a living **Confluence Handoff Dossier** page, tracks acknowledgments / Welcome Back reclaims / rollbacks in Forge KVS, and ingests executed Handoff Plans into **Teamwork Graph**.
-4. Powers an action-capable **Rovo Agent ("Baton Handoff Concierge")** with a `rovo:skill` playbook and **5 Forge MCP tools** (`analyze-user-handoff`, `get-ticket-continuity-brief`, `get-handoff-history`, `get-welcome-back-brief`, `get-team-bus-factor`) reusing the same backend engine.
+3. Batch-reassigns Jira issues, posts tailored continuity briefs as issue comments, publishes a **Confluence Handoff Dossier** landing page, tracks acknowledgments, reclaims, and rollbacks in Forge KVS, and ingests executed Handoff Plans into **Teamwork Graph**.
+4. Powers an action-capable **Rovo Agent ("Baton Handoff Concierge")** with a `rovo:skill` playbook and **Forge MCP tools** (including `get_handoff_context` and `get_ticket_continuity_brief`, with aliases for existing callers) reusing the same backend engine.
 
 ## Hackathon Target
 
@@ -51,11 +51,18 @@ forge deploy          # Deploy app to Forge environment
 forge install         # Install on Jira (and optionally Confluence)
 ```
 
+## Judge setup and handoff recovery
+
+- Install Baton in Jira and make a blank Jira project available to the judging account. The account needs permission to create and assign issues and post comments. For the cross-product demo, install Baton in Confluence and provide a space where the account can create pages.
+- In Jira, open Apps → Baton Handoff Studio and choose **Seed Sample Scenario**. If Jira has zero visible projects, Studio links to Jira projects and can refresh the list after setup.
+- Jira assignments and continuity comments are tracked per ticket. To continue after an interrupted run, the coordinator selects **Resume handoff** in **Handoff History**. Rollback and reclaim check the current Jira assignee and restore the originally recorded value. For older plans without that value, use Jira issue history to restore it manually.
+- Confluence dossiers and generated runbooks are safe to publish to the selected space because they provide a link or checklist and keep Jira content in the source product. The Rovo handoff action returns a link to the editable Studio preview.
+
 ## Teamwork Graph Connector Documentation (`baton-handoff-connector`)
 
 - **Data scope:** Ingests executed Baton Handoff Plan summaries as `atlassian:document` objects (plan ID, outgoing owner display name, project scope, status, reassigned issue keys, risk scores, leave dates, acknowledgment counts, and Confluence Dossier link). Jira ticket summaries and raw manager notes are omitted from graph payloads.
 - **Permissions handling:** `replicatesPermissions: true`. Every ingested Handoff Plan uses native Atlassian participant-only ACLs (`{ type: 'USER', atlassianAccountId }`) restricted strictly to the outgoing owner, handoff executor, and incoming backup owners of successfully reassigned tickets—never workspace-wide `EVERYONE`.
-- **Sync behavior:** `syncFidelity: upsert`, `supportsIncrementalSync: true`. New plans are ingested immediately on handoff execution and updated on acknowledgment, reclaim, or rollback. On connector `CREATED`/`UPDATED`, Baton backfills up to 50 unsynced recent plans from Forge KVS.
+- **Sync behavior:** `syncFidelity: upsert`, `supportsIncrementalSync: true`. New plans are ingested immediately on handoff execution and updated on acknowledgment, reclaim, or rollback. A native connector task walks saved plans by cursor for each connection. It records accepted revisions and retries missed uploads with backoff. When upgrading a previously connected installation, save the connection in Atlassian Admin to start its backfill immediately.
 - **Data deletion:** Baton retains executed and rolled-back handoff plans as audit records (`[Rolled Back]` / `[Reclaimed]` upserts) rather than deleting individual source records. Removing all ingested Handoff Plans from Teamwork Graph is disconnect-only: disconnecting or uninstalling the connector automatically triggers Atlassian to delete all ingested objects for that connection, and Baton cleans up its connection registry on `DELETED` / `UNINSTALLED`.
 - **Customer controls:** Site admins control activation and disconnection from Atlassian Admin → Teamwork Graph connectors. All Jira/Confluence reads and writes inside Baton execute under the active user's permissions (`api.asUser()`).
 
@@ -70,4 +77,4 @@ forge install         # Install on Jira (and optionally Confluence)
 
 ## Status
 
-`Implemented & Verified` — All core Studio tabs, Jira/Confluence panels, Rovo Agent + Skill, 5 MCP tools, and Teamwork Graph connector are implemented and covered by Vitest unit tests and `forge lint`.
+`Implemented & Verified` — All core Studio tabs, Jira/Confluence panels, Rovo Agent + Skill, MCP tools, and the Teamwork Graph connector are implemented. Run the checks above before release and validate installation and discovery on a test site.

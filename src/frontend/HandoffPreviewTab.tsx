@@ -58,6 +58,7 @@ function compactFactorLabel(label: string): string {
 
 interface HandoffPreviewTabProps {
   analyzing: boolean;
+  canApply: boolean;
   preview: HandoffPreview | null;
   filterMode: PreviewFilterMode;
   filteredTickets: AnalyzedTicket[];
@@ -86,6 +87,7 @@ interface HandoffPreviewTabProps {
 
 export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
   analyzing,
+  canApply,
   preview,
   filterMode,
   filteredTickets,
@@ -319,6 +321,12 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
             </SectionMessage>
           ) : null}
 
+          {preview.twgPartial ? (
+            <SectionMessage appearance="information" title="Some Teamwork Graph signals are unavailable">
+              <Text>Baton ranked backups using the Jira, Confluence, and Teamwork Graph data it could read.</Text>
+            </SectionMessage>
+          ) : null}
+
           {preview.singleUserMode ? (
             <SectionMessage
               appearance="discovery"
@@ -543,13 +551,14 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
                     value={handoffNotes}
                     onChange={(e) => onChangeHandoffNotes(e.target.value)}
                   />
+                  {!canApply && !analyzing ? <Text>Run analysis for the selected teammate and project before applying.</Text> : null}
                   <Inline spread="space-between" alignBlock="center">
                     <Text>
                       {`${selectedTickets.length} ticket${selectedTickets.length === 1 ? '' : 's'} selected · Posts continuity briefs, publishes Confluence Dossier, and logs to Teamwork Graph.`}
                     </Text>
                     <Button
                       appearance="primary"
-                      isDisabled={executing || selectedTickets.length === 0}
+                      isDisabled={executing || !canApply || selectedTickets.length === 0}
                       onClick={onOpenConfirm}
                     >
                       {executing

@@ -9,7 +9,7 @@ import {
 const mockHandoffService = vi.hoisted(() => ({
   analyzeTeamBusFactor: vi.fn(),
   analyzeUserHandoff: vi.fn(),
-  executeSingleTicketHandoff: vi.fn(),
+  prepareTicketHandoffInStudio: vi.fn(),
   getTicketContinuityBrief: vi.fn(),
   getWelcomeBackDiff: vi.fn(),
   listHandoffHistory: vi.fn(),
@@ -203,6 +203,7 @@ describe('Rovo & MCP action handlers (src/rovo/actions.ts)', () => {
           tribalKnowledgeGapCount: 1,
           soloMaintainedDocCount: 1,
           twgSignalCount: 4,
+          twgPartial: false,
           truncated: true,
         },
         tickets: [
@@ -527,18 +528,16 @@ describe('Rovo & MCP action handlers (src/rovo/actions.ts)', () => {
       expect(await executeTicketHandoffAction({ issueKey: 'REL-12', newAssigneeAccountId: '  ' })).toEqual({
         error: 'newAssigneeAccountId is required to reassign the ticket.',
       });
-      expect(mockHandoffService.executeSingleTicketHandoff).not.toHaveBeenCalled();
+      expect(mockHandoffService.prepareTicketHandoffInStudio).not.toHaveBeenCalled();
     });
 
-    it('calls executeSingleTicketHandoff with trimmed inputs on happy path and catches errors', async () => {
+    it('calls prepareTicketHandoffInStudio with trimmed inputs on happy path and catches errors', async () => {
       const serviceResult = {
         issueKey: 'REL-12',
-        newAssigneeAccountId: 'acc-maya',
-        newAssigneeDisplayName: 'Maya Chen',
-        reassigned: true,
-        commentPosted: true,
+        reviewUrl: 'https://demo.atlassian.net/jira/apps/app/env?handoff=preview-id',
+        message: 'Review the assignee in Studio.',
       };
-      mockHandoffService.executeSingleTicketHandoff.mockResolvedValueOnce(serviceResult);
+      mockHandoffService.prepareTicketHandoffInStudio.mockResolvedValueOnce(serviceResult);
 
       const okRes = await executeTicketHandoffAction({
         issueKey: '  REL-12  ',
@@ -546,14 +545,14 @@ describe('Rovo & MCP action handlers (src/rovo/actions.ts)', () => {
         handoffNotes: 'Deploy window is Thursday 2pm UTC.',
       });
 
-      expect(mockHandoffService.executeSingleTicketHandoff).toHaveBeenCalledWith({
+      expect(mockHandoffService.prepareTicketHandoffInStudio).toHaveBeenCalledWith({
         issueKey: 'REL-12',
         newAssigneeAccountId: 'acc-maya',
         handoffNotes: 'Deploy window is Thursday 2pm UTC.',
       });
       expect(okRes).toEqual(serviceResult);
 
-      mockHandoffService.executeSingleTicketHandoff.mockRejectedValueOnce(
+      mockHandoffService.prepareTicketHandoffInStudio.mockRejectedValueOnce(
         new Error('Assignee cannot be assigned to REL-12')
       );
       const errRes = await executeTicketHandoffAction({

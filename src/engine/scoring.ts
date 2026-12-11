@@ -342,7 +342,7 @@ export function buildContinuityBriefText(
   outgoingUser: JiraUser,
   incomingDisplayName: string,
   managerNotes?: string,
-  leaveWindow?: { leaveStartDate?: string; returnDate?: string }
+  leaveWindow?: { leaveStartDate?: string; returnDate?: string; forJiraComment?: boolean }
 ): string {
   const lines: string[] = [
     `[Baton Work Handoff Brief]`,
@@ -368,13 +368,15 @@ export function buildContinuityBriefText(
   }
 
   const blockers = ticket.issue.links.filter((l) => l.isBlocker);
-  if (blockers.length > 0) {
+  if (blockers.length > 0 && !leaveWindow?.forJiraComment) {
     lines.push(
       `Dependencies: ${blockers.map((b) => `${b.type} ${b.linkedIssueKey} (${b.linkedIssueSummary})`).join(', ')}`
     );
   }
 
-  if (ticket.linkedPages.length > 0) {
+  if (ticket.linkedPages.length > 0 && leaveWindow?.forJiraComment) {
+    lines.push('Review the linked documentation in Jira with your existing access.');
+  } else if (ticket.linkedPages.length > 0) {
     lines.push(
       `Linked Confluence Context: ${ticket.linkedPages.map((p) => `${p.title} (${p.url})`).join(' | ')}`
     );
@@ -384,7 +386,7 @@ export function buildContinuityBriefText(
     );
   }
 
-  if (ticket.issue.comments.length > 0) {
+  if (ticket.issue.comments.length > 0 && !leaveWindow?.forJiraComment) {
     const latest = ticket.issue.comments[ticket.issue.comments.length - 1];
     lines.push(`Latest Activity (${latest.authorDisplayName}): "${latest.excerpt}"`);
   }

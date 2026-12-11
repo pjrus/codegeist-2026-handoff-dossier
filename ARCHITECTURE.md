@@ -1,6 +1,6 @@
 # Architecture Reference — Instant Handoff & Continuity Dossier
 
-> This document describes the target architecture prior to Forge code scaffolding. No application code is included yet.
+> Forge architecture and release constraints for Baton.
 
 ## 1. Design Principles
 
@@ -16,7 +16,7 @@
 flowchart LR
     Manager["Manager / Team Lead"] --> UI["Jira Handoff Studio\n(Forge UI Kit)"]
     Teammate["Incoming Teammate"] --> Rovo["Rovo Agent\n(Handoff Concierge)"]
-    IDE["External AI Client / IDE"] --> MCP["Forge MCP Server\n(2 Read Tools)"]
+    IDE["External AI Client / IDE"] --> MCP["Forge MCP Server\n(Read tools)"]
 
     UI --> Engine["Shared Handoff Engine\n(handoffService + scoring)"]
     Rovo --> Actions["Reusable rovo:action / rovo:skill"]
@@ -30,15 +30,15 @@ flowchart LR
 
 ---
 
-## 3. Planned Forge Modules
+## 3. Forge Modules
 
 | Module | Purpose | Bonus Track |
 | :--- | :--- | :--- |
 | `jira:globalPage` / `jira:projectPage` | Hosts **Handoff Studio** (Forge UI Kit) | Core Product / Design |
 | `rovo:agent` | **Handoff Concierge** conversational agent | Best Agents (Rovo) |
 | `rovo:action` / `rovo:skill` | Reusable `analyze-user-handoff`, `execute-ticket-handoff`, `publish-handoff-dossier` | Best Agents (Rovo) |
-| Forge MCP Server module | Exposes `get_handoff_context` and `get_ticket_continuity_brief` | Best App with Atlassian MCP |
-| Teamwork Graph integration | Queries cross-product context & ingests executed Handoff Plans | Best Apps with TWG |
+| `rovo:mcp` | Exposes `get_handoff_context` and `get_ticket_continuity_brief` | Best App with Atlassian MCP |
+| `graph:connector` and connector task runner | Queries cross-product context and ingests executed Handoff Plans, with per-connection recovery | Best Apps with TWG |
 
 ---
 
@@ -66,9 +66,13 @@ For each Jira issue, ranks eligible teammates by:
 
 ---
 
-## 5. Judge Testability (Sample Scenario Seeder)
+## 5. Handoff Writes and Publication
 
-To ensure judges evaluating the installation link on a fresh site see the full value immediately:
-- **Handoff Studio** includes an explicit **"Seed Sample Handoff Scenario"** action.
-- Creates a self-contained demo dataset (4–5 linked Jira issues with blockers, approaching due dates, and missing doc links + 2–3 Confluence pages) tagged for easy identification.
-- Allows a complete Preview-then-Apply → Confluence Dossier → Rovo Agent walkthrough in under 2 minutes.
+- Studio requires a matching editable preview before applying. The Rovo action prepares a user-owned draft and links to Studio, where the coordinator confirms the assignee.
+- Forge KVS stores the plan before Jira writes and records each ticket's assignment and comment progress separately. Resume verifies Jira state before replaying an uncertain write. Rollback and reclaim restore the recorded assignee only when the current assignment still belongs to the handoff.
+- Confluence pages link to Studio or provide a generic runbook checklist. Jira issue summaries, restricted discussion, and manager notes are never copied to those pages.
+- Teamwork Graph ingestion tracks accepted revisions and pending retries by connection and plan. Native connector tasks page through the completed plans and retry missed uploads.
+
+## 6. Judge Testability
+
+Provision a Jira project for the judging account, then use **Seed Sample Scenario** in Handoff Studio. Optional Confluence space access enables the cross-product demo. The release smoke test measures the time from seeding through the first usable preview on a fresh install.

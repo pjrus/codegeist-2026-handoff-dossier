@@ -19,8 +19,7 @@ import {
 } from './types';
 
 /**
- * Drafts a structured Confluence Runbook stub pre-populated with a Jira issue's context,
- * blockers, and recent comments, then attaches it back to the Jira issue via Remote Link.
+ * Creates a Confluence runbook checklist and links it from the source Jira issue.
  */
 export async function draftAndLinkRunbookForTicket(params: {
   issueKey: string;
@@ -28,24 +27,7 @@ export async function draftAndLinkRunbookForTicket(params: {
   siteBaseUrl?: string;
 }): Promise<GapRemediationResult> {
   const issue = await fetchSingleIssue(params.issueKey);
-  const blockers = issue.links
-    .filter((l) => l.isBlocker)
-    .map((l) => `${l.type} ${l.linkedIssueKey}: ${l.linkedIssueSummary}`);
-
-  const page = await createConfluenceRunbookStub({
-    spaceId: params.spaceId,
-    issueKey: issue.key,
-    summary: issue.summary,
-    priority: issue.priority,
-    status: issue.status,
-    dueDate: issue.dueDate,
-    ownerName: issue.assignee?.displayName ?? 'Unassigned',
-    blockers,
-    comments: issue.comments.map((c) => ({
-      author: c.authorDisplayName,
-      excerpt: c.excerpt,
-    })),
-  });
+  const page = await createConfluenceRunbookStub({ spaceId: params.spaceId });
 
   const absolutePageUrl = await resolveAbsoluteSiteUrl(
     page.url || `/wiki/pages/${page.id}`,

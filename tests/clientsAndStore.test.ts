@@ -207,7 +207,7 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
     expect(raw?.acknowledgments).toBeUndefined();
   });
 
-  it('markPlanTwgIngested re-reads fresh state without hydrating or inlining per-ticket acks', async () => {
+  it('stores Graph sync metadata separately from the plan and its acknowledgments', async () => {
     const plan = makePlan('plan-backfill', '2026-12-10T10:00:00.000Z');
     await saveHandoffPlan(plan);
     await saveTicketAcknowledgment(plan.id, {
@@ -224,12 +224,13 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
     expect(mockKvs.query).not.toHaveBeenCalled();
 
     const rawStored = kvsStore.get(buildPlanKey(plan)) as ExecutedHandoffPlan | undefined;
-    expect(rawStored?.twgIngested).toBe(true);
+    expect(rawStored?.twgIngested).toBe(false);
     expect(rawStored?.rolledBackAt).toBe('2026-12-10T12:00:00.000Z');
     expect(rawStored?.acknowledgments).toBeUndefined();
 
     // Hydrated read still merges the separate per-ticket ack
     const latest = await getHandoffPlanById(plan.id);
+    expect(latest?.twgIngested).toBe(true);
     expect(latest?.acknowledgments?.['REL-1']?.acknowledgedByAccountId).toBe('acc-maya');
     expect(buildPlanKey(plan)).toContain('baton:plan:');
   });
@@ -523,6 +524,23 @@ describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {
     expect(mockRequestJira).toHaveBeenCalledTimes(1);
   });
 
+  it('follows Jira continuation tokens on short pages of selected issues', async () => {
+    mockRequestJira
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ issues: [{ key: 'REL-1', fields: {} }], nextPageToken: 'next' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ issues: [{ key: 'REL-2', fields: {} }], isLast: true }),
+      });
+
+    const issues = await fetchIssuesByKeys(['REL-1', 'REL-2']);
+    expect(issues.map((issue) => issue.key)).toEqual(['REL-1', 'REL-2']);
+    const [, options] = mockRequestJira.mock.calls[1] as [string, { body: string }];
+    expect(JSON.parse(options.body)).toMatchObject({ nextPageToken: 'next' });
+  });
+
   it('fetchIssuesByKeys falls back per key when Jira returns HTTP 400 due to a deleted or hidden key', async () => {
     mockRequestJira
       // Batch JQL fails with 400 because REL-2 was deleted
@@ -669,55 +687,23 @@ describe('confluenceClient — XHTML escaping, status reporting, and contributor
     vi.clearAllMocks();
   });
 
-  it('escapes XHTML characters and accurately reports comment failures in published dossier', async () => {
+  it('publishes only a link to permission-checked context in the Confluence dossier', async () => {
     mockRequestConfluence.mockResolvedValueOnce({
       ok: true,
-      json: async () => ({
-        id: '900',
-        title: 'Dossier',
-        _links: { webui: '/spaces/ENG/pages/900' },
-      }),
+      json: async () => ({ id: '900', _links: { webui: '/spaces/ENG/pages/900' } }),
     });
-
     const res = await publishConfluenceHandoffDossier({
       spaceId: 'space-1',
-      preview: {
-        generatedAt: '2026-12-10T00:00:00Z',
-        outgoingUser: { accountId: 'acc-alex', displayName: 'Alex <Admin>' },
-        totalOpenTickets: 1,
-        criticalOrHighRiskCount: 1,
-        tribalKnowledgeGapCount: 0,
-        soloMaintainedDocCount: 0,
-        twgSignalCount: 0,
-        confluenceAvailable: true,
-        singleUserMode: false,
-        tickets: [],
-        gaps: [],
-        soloDocs: [],
-        availableTeammates: [],
-      },
-      executedTickets: [
-        {
-          issueKey: 'REL-1',
-          summary: 'Fix <script> & "quotes"',
-          riskLevel: 'High',
-          riskScore: 60,
-          newAssigneeAccountId: 'acc-maya',
-          newAssigneeDisplayName: 'Maya',
-          reassigned: true,
-          commentPosted: false,
-          error: '403 Comment blocked',
-        },
-      ],
+      titleSuffix: 'plan-1',
+      studioUrl: 'https://demo.atlassian.net/jira/apps/app/env?x=1&y=2',
     });
 
     expect(res?.url).toBe('/wiki/spaces/ENG/pages/900');
     const [, init] = mockRequestConfluence.mock.calls[0] as [string, { body: string }];
-    const parsed = JSON.parse(init.body) as { body: { value: string } };
-    expect(parsed.body.value).toContain('Alex &lt;Admin&gt;');
-    expect(parsed.body.value).toContain('Fix &lt;script&gt; &amp; &quot;quotes&quot;');
-    expect(parsed.body.value).toContain('Reassigned (Brief comment failed)');
-    expect(parsed.body.value).not.toContain('Reassigned &amp; Brief Posted');
+    expect(JSON.parse(init.body)).toMatchObject({
+      title: 'Baton Handoff Dossier — plan-1',
+      body: { value: '<p>Review assignments, risk scores, and handoff notes in Baton using your Jira access.</p><p><a href="https://demo.atlassian.net/jira/apps/app/env?x=1&amp;y=2">Open Baton Handoff Studio</a></p>' },
+    });
   });
 
   it('deduplicates creator and publisher contributors across both page queries', async () => {
@@ -850,54 +836,22 @@ describe('confluenceClient — XHTML escaping, status reporting, and contributor
     expect(mockRequestConfluence).toHaveBeenCalledTimes(2);
   });
 
-  it('createConfluenceRunbookStub escapes XHTML in summary, blockers, and comments and surfaces errors', async () => {
+  it('creates a generic runbook checklist and surfaces space permission errors', async () => {
     mockRequestConfluence
       .mockResolvedValueOnce({
         ok: true,
-        json: async () => ({
-          id: '701',
-          title: 'Runbook: REL-5 — Payment <Fix>',
-          _links: { webui: '/spaces/ENG/pages/701' },
-        }),
+        json: async () => ({ id: '701', _links: { webui: '/spaces/ENG/pages/701' } }),
       })
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 403,
-        text: async () => 'Space write denied',
-      });
+      .mockResolvedValueOnce({ ok: false, status: 403 });
 
-    const created = await createConfluenceRunbookStub({
-      spaceId: '10',
-      issueKey: 'REL-5',
-      summary: '[Baton Sample] Payment <Fix> & "Cutover"',
-      priority: 'Highest',
-      status: 'In Progress',
-      dueDate: '2026-12-20',
-      ownerName: 'Alex <Lead>',
-      blockers: ['blocks REL-6: Checkout <v2>'],
-      comments: [{ author: 'Maya & Co', excerpt: 'Drain <DLQ> first' }],
-    });
-
-    expect(created.id).toBe('701');
+    const created = await createConfluenceRunbookStub({ spaceId: '10' });
     expect(created.url).toBe('/wiki/spaces/ENG/pages/701');
     const [, init] = mockRequestConfluence.mock.calls[0] as [string, { body: string }];
-    const parsed = JSON.parse(init.body) as { body: { value: string } };
-    expect(parsed.body.value).toContain('Payment &lt;Fix&gt; &amp; &quot;Cutover&quot;');
-    expect(parsed.body.value).toContain('Alex &lt;Lead&gt;');
-    expect(parsed.body.value).toContain('Checkout &lt;v2&gt;');
-    expect(parsed.body.value).toContain('Drain &lt;DLQ&gt; first');
+    const page = JSON.parse(init.body);
+    expect(page.title).toMatch(/^Baton Continuity Runbook —/);
+    expect(page.body.value).toContain('Operational checklist');
+    expect(page.body.value).not.toContain('Captured Discussion');
 
-    await expect(
-      createConfluenceRunbookStub({
-        spaceId: '10',
-        issueKey: 'REL-5',
-        summary: 'Test',
-        priority: 'High',
-        status: 'To Do',
-        ownerName: 'Alex',
-        blockers: [],
-        comments: [],
-      })
-    ).rejects.toThrow(/Confluence runbook creation failed \(403\)/);
+    await expect(createConfluenceRunbookStub({ spaceId: '10' })).rejects.toThrow(/Confluence page creation failed \(403\)/);
   });
 });

@@ -130,6 +130,7 @@ export interface HandoffPreview {
   tribalKnowledgeGapCount: number;
   soloMaintainedDocCount: number;
   twgSignalCount: number;
+  twgPartial?: boolean;
   confluenceAvailable: boolean;
   singleUserMode: boolean;
   truncated?: boolean;
@@ -144,6 +145,13 @@ export interface TicketAssignmentSelection {
   issueKey: string;
   newAssigneeAccountId: string;
   newAssigneeDisplayName?: string;
+  expectedAssigneeAccountId?: string | null;
+}
+
+export interface RovoHandoffDraft {
+  issueKey: string;
+  newAssigneeAccountId: string;
+  handoffNotes?: string;
 }
 
 export interface ExecuteHandoffInput {
@@ -165,7 +173,17 @@ export interface ExecutedTicketResult {
   newAssigneeDisplayName: string;
   reassigned: boolean;
   commentPosted: boolean;
+  previousAssigneeAccountId?: string | null;
+  assignmentUnverified?: boolean;
   error?: string;
+}
+
+export interface PendingHandoffTicket extends ExecutedTicketResult {
+  brief: string;
+  hasTribalKnowledgeGap?: boolean;
+  assignmentStarted?: boolean;
+  commentStarted?: boolean;
+  finished?: boolean;
 }
 
 export interface HandoffAcknowledgment {
@@ -220,6 +238,7 @@ export interface ProjectedBackupWorkload {
 export interface ExecutedHandoffPlan {
   id: string;
   executedAt: string;
+  updatedAt?: string;
   executedByAccountId: string;
   outgoingAccountId: string;
   outgoingDisplayName: string;
@@ -244,6 +263,8 @@ export interface ExecutedHandoffPlan {
   rolledBackByDisplayName?: string;
   acknowledgments?: Record<string, HandoffAcknowledgment>;
   notes?: string;
+  executionPending?: boolean;
+  pendingExecution?: { spaceId?: string; tickets: PendingHandoffTicket[] };
   tickets: ExecutedTicketResult[];
 }
 

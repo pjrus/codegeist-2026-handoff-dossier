@@ -1,6 +1,6 @@
 import { kvs, WhereConditions } from '@forge/kvs';
 import { clampLimit, mapWithConcurrency, normalizeIssueKey } from './queryUtils';
-import { ExecutedHandoffPlan, HandoffAcknowledgment } from './types';
+import { ExecutedHandoffPlan, HandoffAcknowledgment, PendingHandoffTicket, RovoHandoffDraft } from './types';
 
 const PLAN_KEY_PREFIX = 'baton:plan:';
 const PLAN_ID_INDEX_PREFIX = 'baton:plan-id:';
@@ -42,6 +42,58 @@ function buildAckPrefix(planId: string): string {
 
 function buildAckKey(planId: string, issueKey: string): string {
   return `${buildAckPrefix(planId)}${sanitizeKeySegment(normalizeIssueKey(issueKey), 32)}`;
+}
+
+export async function savePendingHandoff(plan: ExecutedHandoffPlan): Promise<void> {
+  const key = buildPlanKey(plan);
+  await kvs.transact().set(key, plan).set(buildPlanIdIndexKey(plan.id), key).execute();
+}
+
+export async function discardPendingHandoff(plan: ExecutedHandoffPlan): Promise<void> {
+  await kvs.transact().delete(buildPlanKey(plan)).delete(buildPlanIdIndexKey(plan.id)).execute();
+}
+
+function executionTicketKey(planId: string, issueKey: string): string {
+  return `baton:execution:${planId}:${issueKey}`;
+}
+
+export function getExecutionTicket(planId: string, issueKey: string) {
+  return kvs.get<PendingHandoffTicket>(executionTicketKey(planId, issueKey));
+}
+
+export function saveExecutionTicket(planId: string, ticket: PendingHandoffTicket) {
+  return kvs.set(executionTicketKey(planId, ticket.issueKey), ticket);
+}
+
+export async function clearExecutionTickets(planId: string, tickets: PendingHandoffTicket[]) {
+  await mapWithConcurrency(tickets, 6, (ticket) => kvs.delete(executionTicketKey(planId, ticket.issueKey)));
+}
+
+export async function withHandoffLock<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  const lock = `baton:lock:${key}`;
+  // Longer than the function limit, so a second invocation cannot take over a running write.
+  try {
+    await kvs.set(lock, true, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 60, unit: 'SECONDS' } });
+  } catch (cause) {
+    throw new Error('Could not acquire the handoff lock. If an update is already running, try again in a minute.', { cause });
+  }
+  try {
+    return await operation();
+  } finally {
+    await kvs.delete(lock).catch(() => undefined);
+  }
+}
+
+export function saveRovoHandoffDraft(id: string, accountId: string, draft: RovoHandoffDraft) {
+  return kvs.set(`baton:rovo-draft:${id}`, { accountId, draft }, {
+    ttl: { value: 1, unit: 'HOURS' },
+  });
+}
+
+export async function readRovoHandoffDraft(id: string, accountId: string): Promise<RovoHandoffDraft | undefined> {
+  if (!/^[\da-f-]{36}$/i.test(id)) return undefined;
+  const entry = await kvs.get<{ accountId: string; draft: RovoHandoffDraft }>(`baton:rovo-draft:${id}`);
+  return entry?.accountId === accountId ? entry.draft : undefined;
 }
 
 export interface HandoffPlanPage {
@@ -93,11 +145,16 @@ export async function listAcknowledgmentsForPlan(
 }
 
 async function hydratePlan(plan: ExecutedHandoffPlan): Promise<ExecutedHandoffPlan> {
-  const acknowledgments = await listAcknowledgmentsForPlan(plan.id, plan.acknowledgments);
-  if (Object.keys(acknowledgments).length === 0) {
-    return plan;
-  }
-  return { ...plan, acknowledgments };
+  if (plan.pendingExecution) return plan;
+  const [acknowledgments, entityId] = await Promise.all([
+    listAcknowledgmentsForPlan(plan.id, plan.acknowledgments),
+    kvs.get<string>(`baton:twg-ingested:${plan.id}`).catch(() => undefined),
+  ]);
+  return {
+    ...plan,
+    ...(entityId ? { twgIngested: true, twgEntityId: entityId } : {}),
+    ...(Object.keys(acknowledgments).length ? { acknowledgments } : {}),
+  };
 }
 
 /**
@@ -105,10 +162,11 @@ async function hydratePlan(plan: ExecutedHandoffPlan): Promise<ExecutedHandoffPl
  * or filtered-out history entries do not trigger unnecessary KVS queries.
  */
 export async function hydratePlans(
-  plans: ExecutedHandoffPlan[]
+  plans: ExecutedHandoffPlan[],
+  options?: { includeRolledBack?: boolean }
 ): Promise<ExecutedHandoffPlan[]> {
   return mapWithConcurrency(plans, 6, (plan) =>
-    plan.rolledBackAt ? Promise.resolve(plan) : hydratePlan(plan)
+    plan.rolledBackAt && !options?.includeRolledBack ? Promise.resolve(plan) : hydratePlan(plan)
   );
 }
 
@@ -135,6 +193,7 @@ export async function saveTicketAcknowledgment(
 export async function queryHandoffPlans(options?: {
   limit?: number;
   cursor?: string;
+  requireStorage?: boolean;
 }): Promise<HandoffPlanPage> {
   const pageSize = clampLimit(options?.limit, 50, 1, 50);
   const plansById = new Map<string, ExecutedHandoffPlan>();
@@ -158,6 +217,7 @@ export async function queryHandoffPlans(options?: {
     }
     nextCursor = queryResult.nextCursor || undefined;
   } catch (err) {
+    if (options?.requireStorage) throw err;
     console.warn('Baton: unable to query per-plan handoff history from KVS', err);
   }
 
@@ -309,19 +369,9 @@ export async function getRawHandoffPlanById(id: string): Promise<ExecutedHandoff
   return undefined;
 }
 
-/**
- * Re-reads the latest raw stored plan immediately before updating Teamwork Graph ingestion
- * metadata so slow connector backfills do not overwrite concurrent reclaim/rollback updates
- * or inline per-ticket acknowledgment records into the plan document.
- */
+// Separate from the plan so a background sync cannot overwrite lifecycle updates.
 export async function markPlanTwgIngested(planId: string, twgEntityId: string): Promise<void> {
-  const latest = await getRawHandoffPlanById(planId);
-  if (!latest) return;
-  await kvs.set(buildPlanKey(latest), {
-    ...latest,
-    twgIngested: true,
-    twgEntityId,
-  });
+  await kvs.set(`baton:twg-ingested:${planId}`, twgEntityId);
 }
 
 export async function getHandoffPlanById(id: string): Promise<ExecutedHandoffPlan | undefined> {

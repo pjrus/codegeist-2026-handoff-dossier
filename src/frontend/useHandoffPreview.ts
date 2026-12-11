@@ -1,6 +1,7 @@
 import { Dispatch, SetStateAction, useCallback, useMemo, useRef, useState } from 'react';
-import { invoke } from '@forge/bridge';
+import { invoke } from './invoke';
 import { autoBalanceAssignments, computeProjectedWorkloads } from '../engine/scoring';
+import { normalizeProjectKey } from '../engine/queryUtils';
 import {
   AnalyzedTicket,
   ExecutedHandoffPlan,
@@ -35,6 +36,7 @@ export function buildBatchHandoffAssignments(
   );
   return selectedTickets.map((t) => ({
     issueKey: t.issue.key,
+    expectedAssigneeAccountId: t.issue.assignee?.accountId ?? null,
     newAssigneeAccountId: assignments[t.issue.key],
     newAssigneeDisplayName: teammateNameById.get(assignments[t.issue.key]),
   }));
@@ -61,6 +63,9 @@ export function useHandoffPreview({
 
   const [preview, setPreview] = useState<HandoffPreview | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
+  const [analysisReady, setAnalysisReady] = useState(false);
+  const canApply = analysisReady && !analyzing && preview?.outgoingUser.accountId === selectedUserId &&
+    normalizeProjectKey(preview?.projectKey) === normalizeProjectKey(selectedProjectKey);
 
   const [filterMode, setFilterMode] = useState<PreviewFilterMode>('all');
   const [selectedKeys, setSelectedKeys] = useState<Record<string, boolean>>({});
@@ -96,6 +101,7 @@ export function useHandoffPreview({
 
       const reqId = ++analysisRequestIdRef.current;
       setAnalyzing(true);
+      setAnalysisReady(false);
       setErrorMessage(null);
       if (!preserveExecutionBanner) {
         setExecutionResult(null);
@@ -108,6 +114,7 @@ export function useHandoffPreview({
         if (reqId !== analysisRequestIdRef.current) return;
         lastAnalyzedUserRef.current = result.outgoingUser.accountId;
         setPreview(result);
+        setAnalysisReady(true);
 
         const initialAssignments: Record<string, string> = {};
         const initialSelected: Record<string, boolean> = {};
@@ -214,7 +221,7 @@ export function useHandoffPreview({
   }, [preview, filterMode]);
 
   const handleExecuteHandoff = useCallback(async () => {
-    if (!preview) return;
+    if (!preview || !canApply) return;
     setConfirmOpen(false);
     setExecuting(true);
     setErrorMessage(null);
@@ -246,12 +253,15 @@ export function useHandoffPreview({
       ]);
       setHistory(refreshedHistory);
     } catch (err) {
+      setAnalysisReady(false);
       setErrorMessage(err instanceof Error ? err.message : 'Failed to execute handoff.');
+      await invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 }).then(setHistory).catch(() => undefined);
     } finally {
       setExecuting(false);
     }
   }, [
     preview,
+    canApply,
     selectedTickets,
     assignments,
     selectedSpaceId,
@@ -276,6 +286,7 @@ export function useHandoffPreview({
   return {
     preview,
     analyzing,
+    canApply,
     filterMode,
     setFilterMode,
     filteredTickets,

@@ -47,7 +47,7 @@ Focus: Maximize manager confidence, close the outgoing ↔ incoming teammate loo
   - Add optional **Leave Start** and **Return Date** inputs in Handoff Studio (included in Continuity Brief comments and the published Confluence Handoff Dossier).
   - Surface an **Active Handoffs / Returning Soon** banner at the top of Handoff Studio with a 1-click jump to **Welcome Back Catch-Up** & **Reclaim Tickets**.
 - [x] **1-Click Rollback / Undo Handoff**
-  - Add a **Rollback Reassignments** action on executed plans in Handoff History to safely revert Jira assignees back to the outgoing user (with confirmation modal) if leave is cancelled or run accidentally.
+  - Add a **Rollback Reassignments** action on executed plans in Handoff History to restore the recorded Jira assignees after checking for newer assignments (with confirmation modal) if leave is cancelled or run accidentally.
 
 **Exit Gate:** Managers can auto-balance handoffs without overloading a single backup, track incoming teammate acknowledgments, schedule return dates, and safely roll back a handoff in one click.
 
@@ -61,7 +61,7 @@ Focus: Complete the **consume + ingest** requirement for the **Best Apps with Te
   - Query the official Atlassian Forge MCP Server (`https://mcp.atlassian.com/v1/forge/mcp`) to confirm current `graph:connector` / Teamwork Graph object ingestion syntax, scopes, and tenant requirements.
 - [x] **Ingest Executed Handoff Plans into Teamwork Graph (`twgClient.ts`)**
   - Push each executed Handoff Plan (outgoing owner, backup owners, reassigned ticket keys, risk summary, Confluence Dossier link) as a searchable Teamwork Graph entity.
-  - Keep graceful degradation if TWG write/ingestion is unavailable on a given test tenant, and surface accurate ingestion status (`twgIngested`) in Handoff History and Rovo responses.
+  - Retry missed uploads with per-connection tracking and cursor-based backfill in the native connector task runner.
 - [ ] **Verify End-to-End TWG Visibility**
   - Confirm ingested Handoff Plans appear in Rovo Search / Teamwork Graph queries alongside the existing TWG read signals (after deploying, upgrading scopes, and clicking **Connect** in Atlassian Admin).
 
@@ -95,7 +95,7 @@ Focus: Extend Baton from an on-demand studio into an always-visible, proactive B
   - Sync `PLAN.md`, `ARCHITECTURE.md`, and `README.md` with all implemented modules, surfaces, and bonus tracks.
   - Verify least-privilege scopes in `manifest.yml` and clean error/empty states across all surfaces.
 - [ ] **Production Deploy & Fresh-Site QA (Target: 20 Dec 2026):**
-  - Run `forge deploy -e production` and test installation on a clean Atlassian site using the 1-click **Seed Sample Handoff Scenario** button.
+  - Run `forge deploy -e production`, install on a fresh Atlassian test site with a provisioned Jira project, and time **Seed Sample Scenario** through the first usable preview.
   - Verify all 4 bonus tracks end-to-end (Rovo Agent/Skill, TWG consume + ingest, Forge MCP, Marketplace readiness).
 - [ ] **Marketplace Submission & Judge Install Link (Target: 21 Dec 2026):**
   - Enable Forge app sharing and generate the **Judge Installation Link**.

@@ -101,11 +101,13 @@ describe('useHandoffPreview pure state & payload helpers', () => {
       {
         issueKey: 'REL-1',
         newAssigneeAccountId: 'acc-maya',
+        expectedAssigneeAccountId: null,
         newAssigneeDisplayName: 'Maya Chen',
       },
       {
         issueKey: 'REL-2',
         newAssigneeAccountId: 'acc-unknown',
+        expectedAssigneeAccountId: null,
         newAssigneeDisplayName: undefined,
       },
     ]);

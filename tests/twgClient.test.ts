@@ -44,6 +44,8 @@ const mockWhereConditions = vi.hoisted(() => ({
 
 const mockGraph = vi.hoisted(() => ({
   setObjects: vi.fn(),
+  scheduleOrUpdateTask: vi.fn(),
+  updateTaskStatus: vi.fn(),
   mapUsers: vi.fn(),
 }));
 
@@ -70,6 +72,7 @@ import {
   listTwgConnectionIds,
   onTwgConnectionChangeHandler,
   registerTwgConnection,
+  runTwgSyncTask,
   unregisterTwgConnection,
 } from '../src/engine/twgClient';
 
@@ -121,6 +124,8 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     mockHistory.queryHandoffPlans.mockResolvedValue({ plans: [], nextCursor: undefined });
     mockHistory.hydratePlans.mockImplementation(async (plans: ExecutedHandoffPlan[]) => plans);
     mockHistory.markPlanTwgIngested.mockResolvedValue(undefined);
+    mockGraph.scheduleOrUpdateTask.mockResolvedValue({ status: 'ACCEPTED' });
+    mockGraph.updateTaskStatus.mockResolvedValue({ status: 'ACCEPTED' });
   });
 
   it('maps an ExecutedHandoffPlan to a searchable atlassian:document without leaking private summaries or notes', () => {
@@ -219,7 +224,7 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
   });
 
   it('degrades gracefully when no active TWG connector connection is configured', async () => {
-    mockKvs.get.mockResolvedValue([]);
+    mockKvs.store.clear();
 
     const res = await ingestHandoffPlansToTeamworkGraph([makePlan()]);
     expect(res.ingested).toBe(false);
@@ -229,7 +234,7 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
   });
 
   it('ingests plans via graph.setObjects when an active connection exists', async () => {
-    mockKvs.get.mockResolvedValue(['conn-abc']);
+    mockKvs.store.set('baton:twg:connections:v1', ['conn-abc']);
     mockGraph.setObjects.mockResolvedValue({
       success: true,
       results: { accepted: [{ id: 'plan-100' }], rejected: [] },
@@ -254,7 +259,7 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
   });
 
   it('detects partial rejections even when setObjects returns success: true', async () => {
-    mockKvs.get.mockResolvedValue(['conn-abc']);
+    mockKvs.store.set('baton:twg:connections:v1', ['conn-abc']);
     mockGraph.setObjects.mockResolvedValue({
       success: true,
       results: {
@@ -275,97 +280,53 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     expect(res.errors.length).toBeGreaterThan(0);
   });
 
-  it('onTwgConnectionChangeHandler marks accepted plans even when backfill has partial rejections', async () => {
-    const planOk = makePlan({ id: 'plan-ok', twgIngested: false });
-    const planBad = makePlan({ id: 'plan-bad', twgIngested: false });
-    mockKvs.get.mockResolvedValue([]);
-    mockHistory.queryHandoffPlans.mockResolvedValue({ plans: [planOk, planBad] });
-    mockGraph.setObjects.mockResolvedValue({
-      success: true,
-      results: {
-        accepted: [{ entityType: 'atlassian:document', entityId: { id: 'plan-ok' } }],
-        rejected: [{ key: { entityType: 'atlassian:document', entityId: { id: 'plan-bad' } }, errors: [{ key: 'url', message: 'Invalid URL' }] }],
-      },
-    });
+  it('continues backfill from its cursor, retries rejected plans, and reuses the connection task', async () => {
+    const good = makePlan({ id: 'plan-ok' });
+    const bad = makePlan({ id: 'plan-bad' });
+    const next = makePlan({ id: 'plan-next' });
+    const now = vi.spyOn(Date, 'now');
+    const start = Date.parse('2026-12-11T00:00:00Z');
+    now.mockReturnValue(start);
+    try {
+      mockHistory.queryHandoffPlans
+        .mockResolvedValueOnce({ plans: [good, bad], nextCursor: 'page-two' })
+        .mockResolvedValueOnce({ plans: [next] })
+        .mockResolvedValueOnce({ plans: [good, bad] });
+      mockGraph.setObjects
+        .mockResolvedValueOnce({
+          success: true,
+          results: {
+            accepted: [{ entityId: { id: 'plan-ok' } }],
+            rejected: [{ key: { entityId: { id: 'plan-bad' } }, errors: [{ message: 'Temporarily unavailable' }] }],
+          },
+        })
+        .mockResolvedValueOnce({ success: true, results: { accepted: [{ id: next.id }], rejected: [] } })
+        .mockResolvedValueOnce({ success: true, results: { accepted: [{ id: bad.id }], rejected: [] } });
 
-    const res = await onTwgConnectionChangeHandler({
-      action: 'CREATED',
-      connectionId: 'conn-part',
-    });
-    expect(res.success).toBe(true);
-    expect(mockHistory.markPlanTwgIngested).toHaveBeenCalledTimes(1);
-    expect(mockHistory.markPlanTwgIngested).toHaveBeenCalledWith(
-      'plan-ok',
-      'twg:conn-part:plan-ok'
-    );
-  });
+      const connectionId = 'conn-part';
+      await expect(onTwgConnectionChangeHandler({ action: 'CREATED', connectionId })).resolves.toEqual({ success: true });
+      await onTwgConnectionChangeHandler({ action: 'UPDATED', connectionId });
+      expect(mockGraph.scheduleOrUpdateTask).toHaveBeenCalledOnce();
+      const [{ task }] = mockGraph.scheduleOrUpdateTask.mock.calls[0];
+      const request = { connectionId, taskId: task.taskId, scanId: 'scan-1', taskExecutionId: 'exec-1' };
+      expect(await runTwgSyncTask(request)).toEqual({ success: true });
+      expect(mockHistory.markPlanTwgIngested).toHaveBeenCalledWith(good.id, `twg:${connectionId}:${good.id}`);
+      await runTwgSyncTask({ ...request, taskExecutionId: 'duplicate' });
+      expect(mockGraph.setObjects).toHaveBeenCalledTimes(2);
+      expect(mockHistory.queryHandoffPlans).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'page-two' }));
+      now.mockReturnValue(start + 5 * 60_000);
+      await runTwgSyncTask({ ...request, scanId: 'scan-3' });
+      expect(mockGraph.setObjects).toHaveBeenLastCalledWith(expect.objectContaining({
+        connectionId, objects: [expect.objectContaining({ id: bad.id })],
+      }));
 
-  it('registers connection, backfills only unsynced plans on CREATED/UPDATED, and unregisters on DELETED or UNINSTALLED', async () => {
-    const unsyncedPlan = makePlan({ id: 'plan-hist-1', twgIngested: false });
-    const alreadySyncedPlan = makePlan({
-      id: 'plan-already-synced',
-      twgIngested: true,
-      twgEntityId: 'twg:conn-xyz:plan-already-synced',
-    });
-    mockKvs.get.mockResolvedValue([]);
-    mockHistory.queryHandoffPlans.mockResolvedValue({
-      plans: [unsyncedPlan, alreadySyncedPlan],
-    });
-    mockGraph.setObjects.mockResolvedValue({
-      success: true,
-      results: { accepted: [{ id: 'plan-hist-1' }], rejected: [] },
-    });
-
-    const createRes = await onTwgConnectionChangeHandler({
-      action: 'CREATED',
-      connectionId: 'conn-xyz',
-    });
-    expect(createRes.success).toBe(true);
-    expect(mockKvs.set).toHaveBeenCalledWith('baton:twg:conn:conn-xyz', 'conn-xyz');
-    expect(mockGraph.mapUsers).not.toHaveBeenCalled();
-    expect(mockGraph.setObjects).toHaveBeenCalledTimes(1);
-    expect(mockGraph.setObjects).toHaveBeenCalledWith(
-      expect.objectContaining({
-        connectionId: 'conn-xyz',
-        objects: [expect.objectContaining({ id: 'plan-hist-1' })],
-      })
-    );
-    expect(mockHistory.markPlanTwgIngested).toHaveBeenCalledTimes(1);
-    expect(mockHistory.markPlanTwgIngested).toHaveBeenCalledWith(
-      'plan-hist-1',
-      'twg:conn-xyz:plan-hist-1'
-    );
-
-    // UPDATED when all plans are already synced to conn-xyz skips setObjects and markPlanTwgIngested
-    vi.clearAllMocks();
-    mockKvs.store.set('baton:twg:conn:conn-xyz', 'conn-xyz');
-    mockHistory.queryHandoffPlans.mockResolvedValue({ plans: [alreadySyncedPlan] });
-    const updateRes = await onTwgConnectionChangeHandler({
-      action: 'UPDATED',
-      connectionId: 'conn-xyz',
-    });
-    expect(updateRes.success).toBe(true);
-    expect(mockGraph.setObjects).not.toHaveBeenCalled();
-    expect(mockHistory.markPlanTwgIngested).not.toHaveBeenCalled();
-
-    // DELETED unregisters connection
-    const deleteRes = await onTwgConnectionChangeHandler({
-      action: 'DELETED',
-      connectionId: 'conn-xyz',
-    });
-    expect(deleteRes.success).toBe(true);
-    expect(mockKvs.delete).toHaveBeenCalledWith('baton:twg:conn:conn-xyz');
-
-    // UNINSTALLED also unregisters connection without backfilling
-    vi.clearAllMocks();
-    mockKvs.store.set('baton:twg:conn:conn-xyz', 'conn-xyz');
-    const uninstallRes = await onTwgConnectionChangeHandler({
-      action: 'UNINSTALLED',
-      connectionId: 'conn-xyz',
-    });
-    expect(uninstallRes.success).toBe(true);
-    expect(mockKvs.delete).toHaveBeenCalledWith('baton:twg:conn:conn-xyz');
-    expect(mockGraph.setObjects).not.toHaveBeenCalled();
+      await onTwgConnectionChangeHandler({ action: 'DELETED', connectionId });
+      expect(await listTwgConnectionIds()).toEqual([]);
+      expect(await runTwgSyncTask({ ...request, scanId: 'deleted' })).toEqual({ success: false });
+      expect(mockGraph.updateTaskStatus).toHaveBeenLastCalledWith(expect.objectContaining({ failureReason: 'ENTITY_NOT_FOUND' }));
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('stores per-connection KVS keys so concurrent registrations never clobber each other', async () => {
@@ -381,26 +342,27 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
   });
 
   it('fetchTeamworkGraphContext aggregates multi-team collaborator weights and excludes self', async () => {
+    const httpGraphResponse = (data: unknown) => ({ ok: true, json: async () => data });
     const requestTeamworkGraph = vi
       .fn()
       // 1. atlassianUserAssignedJiraWorkItems
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(httpGraphResponse({
         data: {
           atlassianUserAssignedJiraWorkItems: {
             edges: [{ node: { id: 'w1' } }, { node: { id: 'w2' } }],
           },
         },
-      })
+      }))
       // 2. atlassianUserInTeams
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(httpGraphResponse({
         data: {
           atlassianUserInTeams: {
             edges: [{ node: { id: 'ari:team/1' } }, { node: { id: 'ari:team/2' } }],
           },
         },
-      })
+      }))
       // 3. Team 1 members
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(httpGraphResponse({
         data: {
           atlassianTeamMembers: {
             edges: [
@@ -409,9 +371,9 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
             ],
           },
         },
-      })
+      }))
       // 4. Team 2 members (Maya appears in both teams -> weight sums to 4)
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(httpGraphResponse({
         data: {
           atlassianTeamMembers: {
             edges: [
@@ -420,7 +382,7 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
             ],
           },
         },
-      });
+      }));
 
     mockApi.asUser.mockReturnValue({ requestTeamworkGraph });
 

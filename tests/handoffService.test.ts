@@ -9,11 +9,14 @@ import {
   isHighOrActiveIssue,
   STRONG_BACKUP_SCORE_THRESHOLD,
 } from '../src/engine/scoring';
-import { ExecutedHandoffPlan, JiraIssueSnapshot, JiraUser } from '../src/engine/types';
+import { ExecutedHandoffPlan, JiraIssueSnapshot, JiraUser, PendingHandoffTicket } from '../src/engine/types';
 
 const mockJira = vi.hoisted(() => ({
   getCurrentUser: vi.fn(),
   getSiteBaseUrl: vi.fn(async () => 'https://demo.atlassian.net'),
+  getStudioUrl: vi.fn(() => 'https://demo.atlassian.net/jira/apps/app-id/env-id'),
+  fetchIssueAssignment: vi.fn(),
+  hasHandoffComment: vi.fn(),
   listJiraProjects: vi.fn(),
   listAssignableUsers: vi.fn(),
   fetchOpenIssuesForUser: vi.fn(),
@@ -65,6 +68,13 @@ const mockHistory = vi.hoisted(() => ({
   queryHandoffPlans: vi.fn(),
   hydratePlans: vi.fn(async (plans: ExecutedHandoffPlan[]) => plans),
   saveHandoffPlan: vi.fn(),
+  savePendingHandoff: vi.fn(),
+  discardPendingHandoff: vi.fn(),
+  clearExecutionTickets: vi.fn(async () => undefined),
+  getExecutionTicket: vi.fn(),
+  saveExecutionTicket: vi.fn(),
+  saveRovoHandoffDraft: vi.fn(),
+  withHandoffLock: vi.fn((_key: string, operation: () => Promise<unknown>) => operation()),
   markPlanTwgIngested: vi.fn(async () => undefined),
   saveTicketAcknowledgment: vi.fn(),
   listAcknowledgmentsForPlan: vi.fn(
@@ -98,6 +108,7 @@ import {
   listHandoffHistory,
   reclaimHandoffTickets,
   rollbackHandoffPlan,
+  resumeBatchHandoff,
 } from '../src/engine/handoffService';
 import {
   executeTicketHandoffAction,
@@ -174,6 +185,9 @@ describe('Priority consistency between Risk Score and Tribal Gap detection', () 
 });
 
 describe('Handoff service orchestration', () => {
+  const storedPlans = new Map<string, ExecutedHandoffPlan>();
+  const executionTickets = new Map<string, PendingHandoffTicket>();
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockJira.getCurrentUser.mockResolvedValue(alex);
@@ -196,7 +210,34 @@ describe('Handoff service orchestration', () => {
       entityIds: [],
       errors: [],
     });
-    mockHistory.saveHandoffPlan.mockResolvedValue(undefined);
+    storedPlans.clear();
+    executionTickets.clear();
+    mockHistory.savePendingHandoff.mockImplementation(async (plan: ExecutedHandoffPlan) => {
+      storedPlans.set(plan.id, structuredClone(plan));
+    });
+    mockHistory.saveHandoffPlan.mockImplementation(async (plan: ExecutedHandoffPlan) => {
+      storedPlans.set(plan.id, structuredClone(plan));
+    });
+    mockHistory.discardPendingHandoff.mockImplementation(async (plan: ExecutedHandoffPlan) => {
+      storedPlans.delete(plan.id);
+    });
+    mockHistory.getExecutionTicket.mockImplementation(async (planId: string, issueKey: string) =>
+      structuredClone(executionTickets.get(`${planId}:${issueKey}`))
+    );
+    mockHistory.saveExecutionTicket.mockImplementation(async (planId: string, ticket: PendingHandoffTicket) => {
+      executionTickets.set(`${planId}:${ticket.issueKey}`, structuredClone(ticket));
+    });
+    mockJira.fetchIssueAssignment.mockImplementation(async (issueKey: string) => {
+      const pending = [...storedPlans.values()].flatMap((plan) => plan.pendingExecution?.tickets ?? [])
+        .find((ticket) => ticket.issueKey === issueKey);
+      if (pending) return { accountId: pending.previousAssigneeAccountId, done: false };
+      const active = await mockHistory.getHandoffPlanById.mock.results.at(-1)?.value as ExecutedHandoffPlan | undefined;
+      const current = active?.tickets.find((ticket) => ticket.issueKey.toUpperCase() === issueKey);
+      return { accountId: current?.newAssigneeAccountId ?? alex.accountId, done: false };
+    });
+    mockJira.hasHandoffComment.mockResolvedValue(false);
+    mockJira.reassignJiraIssue.mockReset().mockResolvedValue(undefined);
+    mockJira.postJiraComment.mockReset().mockResolvedValue(undefined);
     mockHistory.saveTicketAcknowledgment.mockResolvedValue(undefined);
     mockHistory.listAcknowledgmentsForPlan.mockImplementation(
       async (_planId: string, inline?: Record<string, unknown>) => ({ ...(inline ?? {}) })
@@ -206,7 +247,7 @@ describe('Handoff service orchestration', () => {
     mockHistory.findLatestActivePlanForIssue.mockResolvedValue(undefined);
     mockHistory.findLatestActivePlanForUser.mockResolvedValue(undefined);
     mockHistory.clearActiveIssuePointer.mockResolvedValue(undefined);
-    mockHistory.getRawHandoffPlanById.mockResolvedValue(undefined);
+    mockHistory.getRawHandoffPlanById.mockImplementation(async (planId: string) => structuredClone(storedPlans.get(planId)));
   });
 
   it('counts a teammate-authored linked Confluence page as documented (even when absent from user top-50 pages)', async () => {
@@ -248,7 +289,7 @@ describe('Handoff service orchestration', () => {
     });
     mockJira.reassignJiraIssue
       .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error('Permission denied'));
+      .mockRejectedValueOnce(Object.assign(new Error('Permission denied'), { status: 403 }));
     mockJira.postJiraComment.mockResolvedValue(undefined);
     mockConfluence.publishConfluenceHandoffDossier.mockResolvedValue({
       id: 'page-55',
@@ -278,7 +319,58 @@ describe('Handoff service orchestration', () => {
       [expect.objectContaining({ confluenceDossierUrl: 'https://demo.atlassian.net/wiki/spaces/ENG/pages/55' })],
       { siteBaseUrl: 'https://demo.atlassian.net' }
     );
-    expect(mockHistory.saveHandoffPlan).toHaveBeenCalledTimes(1);
+    expect(mockHistory.saveHandoffPlan).toHaveBeenCalledTimes(2);
+  });
+
+  it('resumes an uncertain Jira write from the pending plan and posts the brief once', async () => {
+    mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue()]);
+    let currentAssignee = alex.accountId;
+    mockJira.fetchIssueAssignment.mockImplementation(async () => ({ accountId: currentAssignee, done: false }));
+    mockJira.reassignJiraIssue.mockImplementationOnce(async () => {
+      expect(mockHistory.savePendingHandoff).toHaveBeenCalledOnce();
+      currentAssignee = maya.accountId;
+      throw new Error('Lost the Jira response');
+    });
+
+    await expect(executeBatchHandoff({
+      outgoingAccountId: alex.accountId,
+      assignments: [{ issueKey: 'REL-1', newAssigneeAccountId: maya.accountId }],
+    })).rejects.toThrow(/Handoff interrupted/);
+    const [planId] = storedPlans.keys();
+    expect(storedPlans.get(planId)?.pendingExecution).toBeDefined();
+
+    mockJira.postJiraComment.mockRejectedValueOnce(new Error('Lost the Jira comment response'));
+    await expect(resumeBatchHandoff(planId)).rejects.toThrow(/Handoff interrupted/);
+    mockJira.hasHandoffComment.mockResolvedValueOnce(true);
+    const resumed = await resumeBatchHandoff(planId);
+    expect(resumed.tickets[0]).toMatchObject({ reassigned: true, commentPosted: true, previousAssigneeAccountId: alex.accountId });
+    expect(mockJira.reassignJiraIssue).toHaveBeenCalledOnce();
+    expect(mockJira.postJiraComment).toHaveBeenCalledOnce();
+    expect(storedPlans.get(planId)?.pendingExecution).toBeUndefined();
+  });
+
+  it('skips a newer assignee and restores a previously unassigned issue during rollback', async () => {
+    const ticket = {
+      issueKey: 'REL-1', summary: 'Issue', riskLevel: 'Low', riskScore: 5,
+      newAssigneeAccountId: maya.accountId, newAssigneeDisplayName: maya.displayName,
+      previousAssigneeAccountId: null, reassigned: true, commentPosted: true,
+    } as const;
+    const plan: ExecutedHandoffPlan = {
+      id: 'plan-conflict', executedAt: new Date().toISOString(), executedByAccountId: alex.accountId,
+      outgoingAccountId: alex.accountId, outgoingDisplayName: alex.displayName, totalTickets: 2,
+      reassignedCount: 2, criticalOrHighRiskCount: 0, tribalKnowledgeGapCount: 0, twgIngested: false,
+      tickets: [ticket, { ...ticket, issueKey: 'REL-2' }],
+    };
+    mockHistory.getHandoffPlanById.mockResolvedValue(plan);
+    mockJira.fetchIssueAssignment.mockImplementation(async (issueKey: string) => ({
+      accountId: issueKey === 'REL-1' ? sam.accountId : maya.accountId,
+      done: false,
+    }));
+
+    const result = await rollbackHandoffPlan(plan.id);
+    expect(result.failedKeys).toEqual([{ issueKey: 'REL-1', error: expect.stringContaining('assignee changed') }]);
+    expect(result.revertedKeys).toEqual(['REL-2']);
+    expect(mockJira.reassignJiraIssue).toHaveBeenCalledExactlyOnceWith('REL-2', null);
   });
 
   it('prevents duplicate Continuity Gap Mitigation tasks when an open task already exists', async () => {
@@ -322,6 +414,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 60,
           newAssigneeAccountId: 'acc-maya',
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: 'Maya Chen',
           reassigned: true,
           commentPosted: true,
@@ -332,6 +425,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'Medium',
           riskScore: 30,
           newAssigneeAccountId: 'acc-maya',
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: 'Maya Chen',
           reassigned: true,
           commentPosted: true,
@@ -440,6 +534,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 60,
           newAssigneeAccountId: 'acc-maya',
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: 'Maya Chen',
           reassigned: true,
           commentPosted: true,
@@ -450,7 +545,7 @@ describe('Handoff service orchestration', () => {
     mockJira.fetchIssuesByKeys.mockResolvedValue([
       makeIssue({ key: 'REL-9', status: 'In Progress', statusCategory: 'indeterminate', assignee: maya }),
     ]);
-    mockJira.reassignJiraIssue.mockRejectedValue(new Error('403 Forbidden'));
+    mockJira.reassignJiraIssue.mockRejectedValue(Object.assign(new Error('403 Forbidden'), { status: 403 }));
 
     const res = await reclaimHandoffTickets({ planId: 'plan-fail' });
     expect(res.reclaimedKeys).toEqual([]);
@@ -623,7 +718,7 @@ describe('Handoff service orchestration', () => {
     expect(mockJira.getSiteBaseUrl).toHaveBeenCalledTimes(1);
   });
 
-  it('persists leaveStartDate and returnDate on executed plan, Jira brief comment, and Confluence dossier', async () => {
+  it('keeps leave dates in the plan and Jira brief rather than passing them to Confluence', async () => {
     mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue({ key: 'REL-1' })]);
     mockJira.reassignJiraIssue.mockResolvedValue(undefined);
     mockJira.postJiraComment.mockResolvedValue(undefined);
@@ -649,10 +744,7 @@ describe('Handoff service orchestration', () => {
       expect.stringContaining('Leave Window: 2026-12-15 to 2026-12-23')
     );
     expect(mockConfluence.publishConfluenceHandoffDossier).toHaveBeenCalledWith(
-      expect.objectContaining({
-        leaveStartDate: '2026-12-15',
-        returnDate: '2026-12-23',
-      })
+      { spaceId: 'space-1', titleSuffix: plan.id, studioUrl: 'https://demo.atlassian.net/jira/apps/app-id/env-id' }
     );
   });
 
@@ -677,6 +769,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 60,
           newAssigneeAccountId: maya.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: maya.displayName,
           reassigned: true,
           commentPosted: true,
@@ -687,6 +780,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'Medium',
           riskScore: 30,
           newAssigneeAccountId: sam.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: sam.displayName,
           reassigned: true,
           commentPosted: true,
@@ -747,6 +841,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 60,
           newAssigneeAccountId: maya.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: maya.displayName,
           reassigned: true,
           commentPosted: true,
@@ -778,6 +873,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 60,
           newAssigneeAccountId: maya.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: maya.displayName,
           reassigned: true,
           commentPosted: true,
@@ -788,6 +884,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'Medium',
           riskScore: 30,
           newAssigneeAccountId: sam.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: sam.displayName,
           reassigned: true,
           commentPosted: true,
@@ -820,6 +917,7 @@ describe('Handoff service orchestration', () => {
 
     // Partial failure persists rolledBackIssueKeys without setting rolledBackAt so retry only reverts remaining keys
     vi.clearAllMocks();
+    storedPlans.delete(plan.id);
     mockHistory.getHandoffPlanById.mockResolvedValue(plan);
     mockJira.getCurrentUser.mockResolvedValue(maya);
     mockJira.reassignJiraIssue
@@ -898,6 +996,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 60,
           newAssigneeAccountId: 'acc-hr-backup',
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: 'HR Backup',
           reassigned: true,
           commentPosted: true,
@@ -945,6 +1044,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'Low',
           riskScore: 10,
           newAssigneeAccountId: maya.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: maya.displayName,
           reassigned: true,
           commentPosted: true,
@@ -967,6 +1067,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 60,
           newAssigneeAccountId: maya.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: maya.displayName,
           reassigned: true,
           commentPosted: true,
@@ -977,6 +1078,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'Medium',
           riskScore: 30,
           newAssigneeAccountId: sam.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: sam.displayName,
           reassigned: true,
           commentPosted: true,
@@ -987,6 +1089,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'Low',
           riskScore: 10,
           newAssigneeAccountId: sam.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: sam.displayName,
           reassigned: false,
           commentPosted: false,
@@ -1056,6 +1159,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 70,
           newAssigneeAccountId: sam.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: sam.displayName,
           reassigned: true,
           commentPosted: true,
@@ -1102,6 +1206,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 72,
           newAssigneeAccountId: sam.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: sam.displayName,
           reassigned: true,
           commentPosted: true,
@@ -1146,7 +1251,7 @@ describe('Handoff service orchestration', () => {
 
   it('executeBatchHandoff skips Confluence, TWG, and KVS history when 0 tickets are reassigned', async () => {
     mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue({ key: 'REL-1' })]);
-    mockJira.reassignJiraIssue.mockRejectedValue(new Error('403 Forbidden'));
+    mockJira.reassignJiraIssue.mockRejectedValue(Object.assign(new Error('403 Forbidden'), { status: 403 }));
 
     const plan = await executeBatchHandoff({
       outgoingAccountId: 'acc-alex',
@@ -1180,6 +1285,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 60,
           newAssigneeAccountId: 'acc-maya',
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: 'Maya Chen',
           reassigned: true,
           commentPosted: true,
@@ -1190,6 +1296,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'Low',
           riskScore: 10,
           newAssigneeAccountId: 'acc-maya',
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: 'Maya Chen',
           reassigned: true,
           commentPosted: true,
@@ -1272,6 +1379,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 60,
           newAssigneeAccountId: maya.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: maya.displayName,
           reassigned: true,
           commentPosted: true,
@@ -1331,6 +1439,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 60,
           newAssigneeAccountId: maya.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: maya.displayName,
           reassigned: true,
           commentPosted: true,
@@ -1341,6 +1450,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'Medium',
           riskScore: 30,
           newAssigneeAccountId: maya.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: maya.displayName,
           reassigned: false,
           commentPosted: false,
@@ -1396,7 +1506,8 @@ describe('Handoff service orchestration', () => {
               riskLevel: 'High',
               riskScore: 60,
               newAssigneeAccountId: maya.accountId,
-              newAssigneeDisplayName: maya.displayName,
+              previousAssigneeAccountId: alex.accountId,
+          newAssigneeDisplayName: maya.displayName,
               reassigned: true,
               commentPosted: true,
             },
@@ -1450,6 +1561,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'Low',
           riskScore: 10,
           newAssigneeAccountId: maya.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: maya.displayName,
           reassigned: true,
           commentPosted: true,
@@ -1460,6 +1572,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 60,
           newAssigneeAccountId: maya.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: maya.displayName,
           reassigned: true,
           commentPosted: true,
@@ -1470,6 +1583,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'Medium',
           riskScore: 30,
           newAssigneeAccountId: sam.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: sam.displayName,
           reassigned: true,
           commentPosted: true,
@@ -1480,6 +1594,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'Medium',
           riskScore: 30,
           newAssigneeAccountId: sam.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: sam.displayName,
           reassigned: true,
           commentPosted: true,
@@ -1543,6 +1658,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 60,
           newAssigneeAccountId: maya.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: maya.displayName,
           reassigned: true,
           commentPosted: true,
@@ -1578,6 +1694,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 60,
           newAssigneeAccountId: maya.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: maya.displayName,
           reassigned: true,
           commentPosted: true,
@@ -1633,6 +1750,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 60,
           newAssigneeAccountId: 'acc-hr-backup',
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: 'HR Backup',
           reassigned: true,
           commentPosted: true,
@@ -1703,6 +1821,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 60,
           newAssigneeAccountId: maya.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: maya.displayName,
           reassigned: true,
           commentPosted: true,
@@ -1713,6 +1832,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'Medium',
           riskScore: 30,
           newAssigneeAccountId: sam.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: sam.displayName,
           reassigned: false,
           commentPosted: false,
@@ -1732,7 +1852,7 @@ describe('Handoff service orchestration', () => {
     expect(history[0].tickets[0].summary).toContain('Restricted');
   });
 
-  it('executeSingleTicketHandoff avoids duplicate getCurrentUser calls, normalizes keys, and clears stale active-issue pointer', async () => {
+  it('executeSingleTicketHandoff avoids duplicate getCurrentUser calls, normalizes keys, and persists a rollback record', async () => {
     mockJira.fetchSingleIssue.mockResolvedValue(
       makeIssue({ key: 'REL-88', assignee: alex, remoteConfluencePageIds: [] })
     );
@@ -1750,7 +1870,9 @@ describe('Handoff service orchestration', () => {
     expect(mockJira.fetchSingleIssue).toHaveBeenCalledWith('REL-88');
     expect(mockHistory.findLatestActivePlanForIssue).not.toHaveBeenCalled();
     expect(mockConfluence.fetchConfluencePagesForUser).not.toHaveBeenCalled();
-    expect(mockHistory.clearActiveIssuePointer).toHaveBeenCalledWith('REL-88');
+    expect(mockHistory.saveHandoffPlan).toHaveBeenCalledWith(expect.objectContaining({
+      tickets: [expect.objectContaining({ issueKey: 'REL-88', previousAssigneeAccountId: alex.accountId })],
+    }));
 
     // Does NOT clear pointer if reassignment fails
     vi.clearAllMocks();
@@ -1758,7 +1880,7 @@ describe('Handoff service orchestration', () => {
     mockJira.fetchSingleIssue.mockResolvedValue(
       makeIssue({ key: 'REL-89', assignee: alex, remoteConfluencePageIds: [] })
     );
-    mockJira.reassignJiraIssue.mockRejectedValue(new Error('403 Forbidden'));
+    mockJira.reassignJiraIssue.mockRejectedValue(Object.assign(new Error('403 Forbidden'), { status: 403 }));
 
     const failed = await executeSingleTicketHandoff({
       issueKey: 'REL-89',
@@ -1766,7 +1888,7 @@ describe('Handoff service orchestration', () => {
       newAssigneeDisplayName: maya.displayName,
     });
     expect(failed.reassigned).toBe(false);
-    expect(mockHistory.clearActiveIssuePointer).not.toHaveBeenCalled();
+    expect(mockHistory.discardPendingHandoff).toHaveBeenCalledOnce();
   });
 
   it('reclaimHandoffTickets and acknowledgeTicketHandoff reject already-reclaimed plans', async () => {
@@ -1791,6 +1913,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 60,
           newAssigneeAccountId: maya.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: maya.displayName,
           reassigned: true,
           commentPosted: true,
@@ -1930,6 +2053,7 @@ describe('Handoff service orchestration', () => {
           riskLevel: 'High',
           riskScore: 60,
           newAssigneeAccountId: maya.accountId,
+          previousAssigneeAccountId: alex.accountId,
           newAssigneeDisplayName: maya.displayName,
           reassigned: true,
           commentPosted: true,

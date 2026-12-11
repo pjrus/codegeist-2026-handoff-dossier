@@ -9,10 +9,10 @@
     "lint": "forge lint"
   },
   "dependencies": {
-    "@forge/api": "^6.0.0",
-    "@forge/bridge": "^5.0.0",
-    "@forge/kvs": "^1.0.0",
-    "@forge/react": "^11.0.0",
+    "@forge/api": "^8.6.0",
+    "@forge/bridge": "^7.5.0",
+    "@forge/kvs": "^2.1.4",
+    "@forge/react": "^12.6.1",
     "@forge/resolver": "^1.6.0",
     "@forge/teamwork-graph": "^5.4.2",
     "react": "^18.2.0"
@@ -21,6 +21,14 @@
     "@types/node": "^22.0.0",
     "@types/react": "^18.2.0",
     "typescript": "^5.7.0",
-    "vitest": "^3.0.0"
+    "vitest": "^4.1.12"
+  },
+  "overrides": {
+    "@atlaskit/breadcrumbs": "17.8.9",
+    "prosemirror-view": "1.42.3",
+    "css-what": "8.1.0",
+    "glob": "^15.0.3",
+    "minimatch": "^11.0.12",
+    "tinypool": "^2.1.2"
   }
 }

@@ -77,8 +77,8 @@ modules:
         3. Use `get-handoff-history` to check recently executed handoffs stored in Baton.
         4. Use `get-welcome-back-brief` when someone returns from leave and asks what changed while they were out.
         5. Use `get-team-bus-factor` to scan the whole team's proactive walk-away risk, single points of failure (SPOFs), and solo-maintained Confluence docs BEFORE anyone goes on leave.
-        6. Use `execute-ticket-handoff` ONLY when the user explicitly confirms reassigning a ticket and posting a continuity brief.
-        7. Use `publish-handoff-dossier` to publish a non-destructive draft Confluence Handoff Dossier page (it never reassigns Jira tickets; use `execute-ticket-handoff` per ticket only after explicit confirmation, or direct the user to Baton Handoff Studio for batch preview-and-apply).
+        6. Use `execute-ticket-handoff` to prepare an editable Studio preview. Give the user its review URL and explain that they apply the handoff in Studio.
+        7. Use `publish-handoff-dossier` to publish a Confluence landing page that sends readers to Baton for permission-checked Jira context.
 
         Be concise, highlight Critical/High risk items first, call out undocumented tribal knowledge explicitly,
         and always recommend concrete next steps.
@@ -102,6 +102,8 @@ modules:
     - key: baton-mcp-server
       name: Baton Continuity MCP
       tools:
+        - get_handoff_context
+        - get_ticket_continuity_brief
         - analyze-user-handoff
         - get-ticket-continuity-brief
         - get-handoff-history
@@ -120,11 +122,50 @@ modules:
         dark: resource:assets;logo.png
       objectTypes:
         - atlassian:document
+      orchestration:
+        taskRunner:
+          function: twg-sync-task
       datasource:
         onConnectionChange:
           function: twg-connection-change
 
   action:
+    - key: get_handoff_context
+      name: Analyze User Handoff Context
+      function: rovo-analyze-handoff
+      actionVerb: GET
+      description: >-
+        Analyzes a Jira user's open commitments, computes deterministic Handoff
+        Risk Scores (0-100), identifies Tribal Knowledge Gaps across Jira and
+        Confluence, and ranks Smart Replacement owners.
+      inputs:
+        accountId:
+          title: Outgoing User Account ID
+          type: string
+          required: true
+          description: Atlassian accountId of the outgoing team member (or "current" for
+            the active user).
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: false
+          description: Optional Jira project key to scope the handoff analysis.
+
+    - key: get_ticket_continuity_brief
+      name: Get Ticket Continuity Brief
+      function: rovo-ticket-brief
+      actionVerb: GET
+      description: >-
+        Returns a structured continuity brief for a single Jira issue, including
+        risk score breakdown, blockers, linked Confluence documentation, recent
+        collaborator context, and recommended backup owner.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: The Jira issue key (for example, BATON-12).
+
     - key: analyze-user-handoff
       name: Analyze User Handoff Context
       function: rovo-analyze-handoff
@@ -206,12 +247,12 @@ modules:
           description: Optional Jira project key to scope the Bus Factor scan.
 
     - key: execute-ticket-handoff
-      name: Execute Single Ticket Handoff
+      name: Prepare Single Ticket Handoff Preview
       function: rovo-exec-handoff
-      actionVerb: UPDATE
+      actionVerb: CREATE
       description: >-
-        Reassigns a Jira issue to a new backup owner and posts a structured
-        Baton Continuity Brief comment.
+        Prepares an editable preview in Baton Handoff Studio and returns its link.
+        A coordinator reviews the proposed assignee and applies the change in Studio.
       inputs:
         issueKey:
           title: Jira Issue Key
@@ -235,9 +276,8 @@ modules:
       function: rovo-publish-dossier
       actionVerb: CREATE
       description: >-
-        Publishes a structured, non-destructive draft Confluence Handoff Dossier
-        page summarizing an outgoing user's commitments, risk scores, doc gaps,
-        and recommended owners without modifying Jira ticket assignees.
+        Publishes a Confluence landing page for Baton Handoff Studio, where
+        readers can review work using their Jira permissions.
       inputs:
         accountId:
           title: Outgoing User Account ID
@@ -275,6 +315,9 @@ modules:
       handler: index.publishHandoffDossierAction
     - key: twg-connection-change
       handler: index.onTwgConnectionChangeHandler
+    - key: twg-sync-task
+      handler: index.runTwgSyncTask
+      timeoutSeconds: 300
 
 resources:
   - key: main

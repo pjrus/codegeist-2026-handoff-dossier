@@ -20,6 +20,7 @@ import {
   nudgeOwnerForTicketDoc,
   reclaimHandoffTickets,
   rollbackHandoffPlan,
+  resumeBatchHandoff,
 } from './engine/handoffService';
 import { CreateContinuityGapTaskInput, ExecuteHandoffInput } from './engine/types';
 import { seedSampleHandoffScenario } from './seeder/sampleScenario';
@@ -33,9 +34,17 @@ function requireString(value: unknown, fieldName: string): string {
   return value.trim();
 }
 
+function handoffNotes(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.length > 4000) {
+    throw new Error('Handoff notes must be 4,000 characters or fewer.');
+  }
+  return value.trim() || undefined;
+}
+
 resolver.define('getBootstrap', async (req) => {
-  const payload = (req.payload ?? {}) as { projectKey?: string };
-  return getStudioBootstrapData(payload.projectKey);
+  const payload = (req.payload ?? {}) as { projectKey?: string; draftId?: string };
+  return getStudioBootstrapData(payload.projectKey, payload.draftId);
 });
 
 resolver.define('listUsers', async (req) => {
@@ -53,25 +62,42 @@ resolver.define('executeHandoff', async (req) => {
   if (!Array.isArray(payload.assignments) || payload.assignments.length === 0) {
     throw new Error('assignments must be a non-empty list of ticket selections.');
   }
+  if (payload.assignments.length > 40) {
+    throw new Error('Select up to 40 issues per handoff.');
+  }
+  const assignments = payload.assignments.map((selection) => ({
+    issueKey: requireString(selection?.issueKey, 'issueKey'),
+    newAssigneeAccountId: requireString(selection?.newAssigneeAccountId, 'newAssigneeAccountId'),
+    expectedAssigneeAccountId: selection.expectedAssigneeAccountId === null
+      ? null
+      : requireString(selection.expectedAssigneeAccountId, 'expectedAssigneeAccountId'),
+  }));
   return executeBatchHandoff({
     ...payload,
     outgoingAccountId: payload.outgoingAccountId?.trim() || 'current',
-    assignments: payload.assignments,
+    assignments,
+    handoffNotes: handoffNotes(payload.handoffNotes),
   });
+});
+
+resolver.define('resumeHandoff', async (req) => {
+  return resumeBatchHandoff(requireString(req.payload?.planId, 'planId'));
 });
 
 resolver.define('executeSingleHandoff', async (req) => {
   const payload = (req.payload ?? {}) as {
     issueKey?: string;
     newAssigneeAccountId?: string;
-    newAssigneeDisplayName?: string;
+    expectedAssigneeAccountId?: string | null;
     handoffNotes?: string;
   };
   return executeSingleTicketHandoff({
     issueKey: requireString(payload.issueKey, 'issueKey'),
     newAssigneeAccountId: requireString(payload.newAssigneeAccountId, 'newAssigneeAccountId'),
-    newAssigneeDisplayName: payload.newAssigneeDisplayName,
-    handoffNotes: payload.handoffNotes,
+    expectedAssigneeAccountId: payload.expectedAssigneeAccountId === null
+      ? null
+      : requireString(payload.expectedAssigneeAccountId, 'expectedAssigneeAccountId'),
+    handoffNotes: handoffNotes(payload.handoffNotes),
   });
 });
 
@@ -227,4 +253,4 @@ export {
   publishHandoffDossierAction,
 } from './rovo/actions';
 
-export { onTwgConnectionChangeHandler } from './engine/twgClient';
+export { onTwgConnectionChangeHandler, runTwgSyncTask } from './engine/twgClient';

@@ -1,4 +1,4 @@
-import api, { route } from '@forge/api';
+import api, { getAppContext, route } from '@forge/api';
 import {
   assertSafeKey,
   escapeQueryLiteral,
@@ -379,41 +379,50 @@ export async function fetchIssuesByKeys(
   for (let i = 0; i < uniqueSafeKeys.length; i += 50) {
     const chunk = uniqueSafeKeys.slice(i, i + 50);
     const jql = `key in (${chunk.map((k) => `"${escapeQueryLiteral(k)}"`).join(', ')})`;
-    const res = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        jql,
-        maxResults: chunk.length,
-        fields,
-      }),
-    });
-    if (!res.ok) {
-      if (res.status === 400) {
-        // Jira Cloud rejects the entire `key in (...)` JQL when any single key is deleted
-        // or hidden by permissions; fall back per key so surviving issues still load.
-        const fieldsParam = fields.join(',');
-        const individual = await mapWithConcurrency(chunk, 6, async (key) => {
-          try {
-            const singleRes = await api
-              .asUser()
-              .requestJira(route`/rest/api/3/issue/${key}?fields=${fieldsParam}`);
-            if (!singleRes.ok) return null;
-            return (await singleRes.json()) as Record<string, unknown>;
-          } catch {
-            return null;
+    let nextPageToken: string | undefined;
+    do {
+      const res = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jql,
+          maxResults: chunk.length,
+          fields,
+          nextPageToken,
+        }),
+      });
+      if (!res.ok) {
+        if (res.status === 400) {
+          // Jira Cloud rejects the entire `key in (...)` JQL when any single key is deleted
+          // or hidden by permissions; fall back per key so surviving issues still load.
+          const fieldsParam = fields.join(',');
+          const individual = await mapWithConcurrency(chunk, 6, async (key) => {
+            try {
+              const singleRes = await api
+                .asUser()
+                .requestJira(route`/rest/api/3/issue/${key}?fields=${fieldsParam}`);
+              if (!singleRes.ok) return null;
+              return (await singleRes.json()) as Record<string, unknown>;
+            } catch {
+              return null;
+            }
+          });
+          for (const item of individual) {
+            if (item) rawIssues.push(item);
           }
-        });
-        for (const item of individual) {
-          if (item) rawIssues.push(item);
+          break;
         }
-        continue;
+        const errText = await res.text();
+        throw new Error(`Jira batch issue fetch failed (${res.status}): ${errText.slice(0, 200)}`);
       }
-      const errText = await res.text();
-      throw new Error(`Jira batch issue fetch failed (${res.status}): ${errText.slice(0, 200)}`);
-    }
-    const data = (await res.json()) as { issues?: Array<Record<string, unknown>> };
-    rawIssues.push(...(data.issues ?? []));
+      const data = (await res.json()) as {
+        issues?: Array<Record<string, unknown>>;
+        nextPageToken?: string;
+        isLast?: boolean;
+      };
+      rawIssues.push(...(data.issues ?? []));
+      nextPageToken = data.isLast ? undefined : data.nextPageToken;
+    } while (nextPageToken);
   }
 
   if (!includeRemoteLinks) {
@@ -440,6 +449,26 @@ export async function fetchSingleIssue(issueKey: string): Promise<JiraIssueSnaps
   const raw = (await res.json()) as Record<string, unknown>;
   const remote = await fetchRemoteConfluenceLinks(safeKey);
   return mapRawJiraIssue(raw, remote.links, remote.checked);
+}
+
+export async function fetchIssueAssignment(issueKey: string): Promise<{
+  accountId: string | null;
+  done: boolean;
+}> {
+  const key = assertSafeKey(issueKey, 'Jira issue key');
+  const res = await api.asUser().requestJira(route`/rest/api/3/issue/${key}?fields=assignee,status`);
+  if (!res.ok) {
+    throw Object.assign(new Error(`Could not verify the current assignment for ${key} (${res.status}).`), {
+      status: res.status,
+    });
+  }
+  const { fields } = (await res.json()) as {
+    fields: { assignee?: { accountId?: string } | null; status?: { statusCategory?: { key?: string } } };
+  };
+  return {
+    accountId: fields.assignee?.accountId ?? null,
+    done: fields.status?.statusCategory?.key?.toLowerCase() === 'done',
+  };
 }
 
 export async function countOpenWipByAssignee(projectKey?: string): Promise<Record<string, number>> {
@@ -485,7 +514,7 @@ export async function countOpenWipByAssignee(projectKey?: string): Promise<Recor
 
 export async function reassignJiraIssue(
   issueKey: string,
-  newAssigneeAccountId: string
+  newAssigneeAccountId: string | null
 ): Promise<void> {
   const safeKey = assertSafeKey(issueKey, 'Jira issue key');
   const res = await api.asUser().requestJira(route`/rest/api/3/issue/${safeKey}/assignee`, {
@@ -495,7 +524,26 @@ export async function reassignJiraIssue(
   });
   if (!res.ok) {
     const msg = await res.text();
-    throw new Error(`Failed to reassign ${safeKey} (${res.status}): ${msg.slice(0, 150)}`);
+    throw Object.assign(new Error(`Failed to reassign ${safeKey} (${res.status}): ${msg.slice(0, 150)}`), {
+      status: res.status,
+    });
+  }
+}
+
+export async function hasHandoffComment(issueKey: string, marker: string, since: string): Promise<boolean> {
+  const key = assertSafeKey(issueKey, 'Jira issue key');
+  let startAt = 0;
+  while (true) {
+    const res = await api.asUser().requestJira(
+      route`/rest/api/3/issue/${key}/comment?orderBy=-created&startAt=${startAt}&maxResults=50`
+    );
+    if (!res.ok) throw new Error(`Could not verify the previous Jira comment for ${key} (${res.status}).`);
+    const page = (await res.json()) as { total: number; comments: Array<{ body: unknown; created: string }> };
+    if (page.comments.some((comment) => extractTextFromAdf(comment.body).includes(marker))) return true;
+    startAt += page.comments.length;
+    if (!page.comments.length || startAt >= page.total) return false;
+    const oldest = page.comments[page.comments.length - 1];
+    if (Date.parse(oldest.created) < Date.parse(since)) return false;
   }
 }
 
@@ -508,7 +556,9 @@ export async function postJiraComment(issueKey: string, text: string): Promise<v
   });
   if (!res.ok) {
     const msg = await res.text();
-    throw new Error(`Failed to comment on ${safeKey} (${res.status}): ${msg.slice(0, 150)}`);
+    throw Object.assign(new Error(`Failed to comment on ${safeKey} (${res.status}): ${msg.slice(0, 150)}`), {
+      status: res.status,
+    });
   }
 }
 
@@ -675,6 +725,16 @@ export async function getSiteBaseUrl(): Promise<string | undefined> {
     // Fall through
   }
   return undefined;
+}
+
+export function getStudioUrl(siteBaseUrl?: string): string | undefined {
+  if (!siteBaseUrl) return undefined;
+  try {
+    const { appAri, environmentAri } = getAppContext();
+    return `${siteBaseUrl}/jira/apps/${appAri.appId}/${environmentAri.environmentId}`;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function resolveAbsoluteSiteUrl(

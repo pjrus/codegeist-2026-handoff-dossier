@@ -1,7 +1,7 @@
 import {
   analyzeTeamBusFactor,
   analyzeUserHandoff,
-  executeSingleTicketHandoff,
+  prepareTicketHandoffInStudio,
   getTicketContinuityBrief,
   getWelcomeBackDiff,
   listHandoffHistory,
@@ -26,6 +26,7 @@ export async function analyzeUserHandoffAction(payload?: {
         tribalKnowledgeGapCount: preview.tribalKnowledgeGapCount,
         soloMaintainedDocCount: preview.soloMaintainedDocCount,
         twgSignalCount: preview.twgSignalCount,
+        twgPartial: Boolean(preview.twgPartial),
         truncated: Boolean(preview.truncated),
       },
       tickets: preview.tickets.map((t) => ({
@@ -138,20 +139,20 @@ export async function executeTicketHandoffAction(payload?: {
   newAssigneeAccountId?: string;
   handoffNotes?: string;
 }) {
-  if (!payload?.issueKey?.trim()) {
+  if (typeof payload?.issueKey !== 'string' || !payload.issueKey.trim()) {
     return { error: 'issueKey is required to execute a ticket handoff.' };
   }
-  if (!payload?.newAssigneeAccountId?.trim()) {
+  if (typeof payload?.newAssigneeAccountId !== 'string' || !payload.newAssigneeAccountId.trim()) {
     return { error: 'newAssigneeAccountId is required to reassign the ticket.' };
   }
   try {
-    return await executeSingleTicketHandoff({
+    return await prepareTicketHandoffInStudio({
       issueKey: payload.issueKey.trim(),
       newAssigneeAccountId: payload.newAssigneeAccountId.trim(),
-      handoffNotes: payload.handoffNotes,
+      handoffNotes: typeof payload.handoffNotes === 'string' ? payload.handoffNotes.slice(0, 4000) : undefined,
     });
   } catch (err) {
-    return { error: err instanceof Error ? err.message : 'Ticket handoff failed.' };
+    return { error: err instanceof Error ? err.message : 'Could not open a handoff preview.' };
   }
 }
 
@@ -169,8 +170,6 @@ export async function publishHandoffDossierAction(payload?: {
       payload.projectKey || undefined
     );
 
-    // Strictly non-destructive draft dossier: Jira reassignments must go through
-    // explicit per-ticket `execute-ticket-handoff` or the editable Studio preview.
     return await publishDraftHandoffDossier({
       preview,
       spaceId: payload.spaceId.trim(),

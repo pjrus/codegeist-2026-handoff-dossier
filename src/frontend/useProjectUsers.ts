@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { invoke } from '@forge/bridge';
+import { invoke } from './invoke';
 import { JiraUser } from '../engine/types';
 
 /**

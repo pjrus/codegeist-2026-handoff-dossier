@@ -35,6 +35,8 @@ interface HandoffHistoryTabProps {
   rollbackBanner: StatusBanner | null;
   onOpenWelcomeBack: (planId: string) => void;
   onSelectRollback: (plan: ExecutedHandoffPlan) => void;
+  resumingPlanId: string | null;
+  onResume: (planId: string) => void;
 }
 
 function isPlanCoordinator(plan: ExecutedHandoffPlan, currentUserAccountId?: string): boolean {
@@ -64,6 +66,8 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
   rollbackBanner,
   onOpenWelcomeBack,
   onSelectRollback,
+  resumingPlanId,
+  onResume,
 }) => (
   <Box xcss={tabPanelContentStyle}>
     <Stack space="space.200">
@@ -103,6 +107,18 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
       ) : (
         <Stack space="space.150">
           {history.map((plan) => {
+            if (plan.executionPending) {
+              return (
+                <SectionMessage key={plan.id} appearance="warning" title="Handoff needs to be resumed">
+                  <Stack space="space.100">
+                    <Text>{plan.outgoingDisplayName} · {plan.totalTickets} ticket(s) · {plan.executedAt.slice(0, 16).replace('T', ' ')}</Text>
+                    <Button isDisabled={Boolean(resumingPlanId)} onClick={() => onResume(plan.id)}>
+                      {resumingPlanId === plan.id ? 'Resuming handoff…' : 'Resume handoff'}
+                    </Button>
+                  </Stack>
+                </SectionMessage>
+              );
+            }
             const reassignedKeys = new Set(
               plan.tickets.filter((t) => t.reassigned).map((t) => normalizeIssueKey(t.issueKey))
             );
@@ -186,6 +202,9 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
                   <Text>
                     {`Scope: ${plan.projectKey ?? 'All Projects'} · High/Critical Risk: ${plan.criticalOrHighRiskCount} · Tribal Gaps: ${plan.tribalKnowledgeGapCount}${plan.leaveStartDate || plan.returnDate ? ` · Leave: ${plan.leaveStartDate ?? 'TBD'} → ${plan.returnDate ?? 'TBD'}` : ''}`}
                   </Text>
+                  {canManagePlan && plan.tickets.some((ticket) => ticket.assignmentUnverified) ? (
+                    <Text>Verify these assignments in Jira: {plan.tickets.filter((ticket) => ticket.assignmentUnverified).map((ticket) => ticket.issueKey).join(', ')}.</Text>
+                  ) : null}
                   {isRolledBack && plan.rolledBackAt ? (
                     <Text>
                       {`Rolled back on ${plan.rolledBackAt.slice(0, 16).replace('T', ' ')}${plan.rolledBackByDisplayName ? ` by ${plan.rolledBackByDisplayName}` : ''}.`}

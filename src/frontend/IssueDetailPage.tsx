@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { invoke } from '@forge/bridge';
+import { invoke } from './invoke';
 import {
   Box,
   Button,
@@ -26,6 +26,7 @@ import {
   ExecutedTicketResult,
   GapRemediationResult,
   JiraUser,
+  RovoHandoffDraft,
 } from '../engine/types';
 import { buildContinuityBriefText } from '../engine/scoring';
 import { openBatonRovoAgent } from './rovoHelper';
@@ -49,6 +50,7 @@ interface IssueDetailPageProps {
   issueKey: string;
   selectedSpaceId: string;
   users: JiraUser[];
+  rovoDraft?: RovoHandoffDraft;
   onBack: () => void;
   onSelectIssue: (issueKey: string) => void;
   onMutated: () => void;
@@ -58,6 +60,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
   issueKey,
   selectedSpaceId,
   users,
+  rovoDraft,
   onBack,
   onSelectIssue,
   onMutated,
@@ -79,6 +82,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
   } | null>(null);
   const [rovoFallbackOpen, setRovoFallbackOpen] = useState(false);
   const reqIdRef = useRef(0);
+  const draftApplied = useRef(false);
 
   const loadDetail = async () => {
     const reqId = ++reqIdRef.current;
@@ -89,11 +93,15 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
       if (reqId !== reqIdRef.current) return;
       setData(res);
       setSelectedBackupId(
-        res.analyzed.defaultReplacementAccountId ||
+        (!draftApplied.current && rovoDraft?.newAssigneeAccountId) || res.analyzed.defaultReplacementAccountId ||
           users.find((u) => u.accountId !== res.analyzed.issue.assignee?.accountId)?.accountId ||
           users[0]?.accountId ||
           ''
       );
+      if (!draftApplied.current && rovoDraft) {
+        draftApplied.current = true;
+        setHandoffNotes(rovoDraft.handoffNotes ?? '');
+      }
     } catch (err) {
       if (reqId !== reqIdRef.current) return;
       setError(err instanceof Error ? err.message : `Unable to load continuity details for ${issueKey}.`);
@@ -106,6 +114,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
 
   useEffect(() => {
     setData(null);
+    draftApplied.current = false;
     setSelectedBackupId('');
     setBanner(null);
     setHandoffNotes('');
@@ -160,13 +169,10 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
     setHandingOff(true);
     setBanner(null);
     try {
-      const targetDisplayName =
-        data?.analyzed.recommendedReplacements.find((c) => c.accountId === selectedBackupId)
-          ?.displayName ?? users.find((u) => u.accountId === selectedBackupId)?.displayName;
       const res = await invoke<ExecutedTicketResult>('executeSingleHandoff', {
         issueKey,
         newAssigneeAccountId: selectedBackupId,
-        newAssigneeDisplayName: targetDisplayName,
+        expectedAssigneeAccountId: data?.analyzed.issue.assignee?.accountId ?? null,
         handoffNotes: handoffNotes || undefined,
       });
       if (!res.reassigned) {
@@ -223,7 +229,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
       users.find((u) => u.accountId === selectedBackupId)?.displayName ??
       data.analyzed.recommendedReplacements[0]?.displayName ??
       'Incoming Owner';
-    return buildContinuityBriefText(data.analyzed, outgoingUser, incomingName, handoffNotes);
+    return buildContinuityBriefText(data.analyzed, outgoingUser, incomingName, handoffNotes, { forJiraComment: true });
   }, [data, selectedBackupId, handoffNotes, users]);
 
   if (!error && (loading || !data)) {
@@ -551,17 +557,28 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
               </Text>
             )}
 
-            <Stack space="space.100">
-              <Label labelFor="detail-backup-owner">Hand Off {issue.key} To</Label>
-              <Select
-                inputId="detail-backup-owner"
-                options={backupOptions}
-                value={backupOptions.find((o) => o.value === selectedBackupId)}
-                onChange={(opt) => {
-                  if (opt && typeof opt.value === 'string') setSelectedBackupId(opt.value);
-                }}
-              />
-            </Stack>
+            <DynamicTable
+              head={{ cells: [{ key: 'issue', content: 'Issue' }, { key: 'backup', content: 'Backup owner' }] }}
+              rows={[{
+                key: issue.key,
+                cells: [
+                  { key: 'issue', content: <Text>{issue.key} · {issue.summary}</Text> },
+                  { key: 'backup', content: (
+                    <Stack space="space.050">
+                      <Label labelFor="detail-backup-owner">Hand off {issue.key} to</Label>
+                      <Select
+                        inputId="detail-backup-owner"
+                        options={backupOptions}
+                        value={backupOptions.find((o) => o.value === selectedBackupId)}
+                        onChange={(opt) => {
+                          if (opt && typeof opt.value === 'string') setSelectedBackupId(opt.value);
+                        }}
+                      />
+                    </Stack>
+                  ) },
+                ],
+              }]}
+            />
             <Stack space="space.050">
               <Label labelFor="detail-handoff-notes">Optional Handoff Notes</Label>
               <TextArea
@@ -577,7 +594,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
               </Text>
               <Button
                 appearance="primary"
-                isDisabled={handingOff || !selectedBackupId}
+                isDisabled={handingOff || !backupOptions.some((option) => option.value === selectedBackupId)}
                 onClick={handleSingleHandoff}
               >
                 {handingOff ? 'Handing Off...' : `Hand Off ${issue.key} Now`}

@@ -5,9 +5,16 @@ import {
   publishConfluenceHandoffDossier,
 } from './confluenceClient';
 import {
-  clearActiveIssuePointer,
+  clearExecutionTickets,
+  discardPendingHandoff,
+  getExecutionTicket,
+  getRawHandoffPlanById,
+  readRovoHandoffDraft,
+  saveExecutionTicket,
+  savePendingHandoff,
+  saveRovoHandoffDraft,
+  withHandoffLock,
   findLatestActivePlanForIssue,
-  markPlanTwgIngested,
   queryHandoffPlans,
   saveHandoffPlan,
 } from './historyStore';
@@ -17,11 +24,14 @@ import {
 } from './handoffLifecycleService';
 import {
   countOpenWipByAssignee,
+  fetchIssueAssignment,
   fetchIssuesByKeys,
   fetchOpenIssuesForUser,
   fetchSingleIssue,
   getCurrentUser,
   getSiteBaseUrl,
+  getStudioUrl,
+  hasHandoffComment,
   listAssignableUsers,
   listJiraProjects,
   postJiraComment,
@@ -48,6 +58,9 @@ import {
   HandoffPreview,
   JiraIssueSnapshot,
   JiraUser,
+  PendingHandoffTicket,
+  RovoHandoffDraft,
+  TicketAssignmentSelection,
   TwgCollaborationEdge,
 } from './types';
 
@@ -122,7 +135,7 @@ function resolveLinkedConfluencePages(
 
 const MAX_RECOMMENDED_REPLACEMENTS = 20;
 
-export async function getStudioBootstrapData(scopedProjectKey?: string) {
+export async function getStudioBootstrapData(scopedProjectKey?: string, draftId?: string) {
   const [currentUser, projects, users, confluenceSpaces, firstHistoryPage] =
     await Promise.all([
       getCurrentUser(),
@@ -153,6 +166,7 @@ export async function getStudioBootstrapData(scopedProjectKey?: string) {
     confluenceAvailable: confluenceSpaces.available,
     confluenceSpaces: confluenceSpaces.spaces,
     history,
+    rovoDraft: draftId ? await readRovoHandoffDraft(draftId, currentUser.accountId) : undefined,
   };
 }
 
@@ -249,6 +263,7 @@ export async function analyzeUserHandoff(
     tribalKnowledgeGapCount: gaps.filter((g) => g.kind === 'undocumented_ticket').length,
     soloMaintainedDocCount: soloDocs.length,
     twgSignalCount: twgEdges.length + twgContext.connectedWorkItemCount,
+    twgPartial: !twgContext.connected || twgContext.partial,
     confluenceAvailable: confluenceResult.available,
     singleUserMode,
     truncated,
@@ -384,91 +399,63 @@ export async function getTicketContinuityBrief(
   return { analyzed, briefText, activeHandoff };
 }
 
-export async function executeSingleTicketHandoff(params: {
-  issueKey: string;
-  newAssigneeAccountId: string;
-  newAssigneeDisplayName?: string;
+export async function prepareTicketHandoffInStudio(draft: RovoHandoffDraft) {
+  const [issue, currentUser, siteBaseUrl] = await Promise.all([
+    fetchSingleIssue(normalizeIssueKey(draft.issueKey)),
+    getCurrentUser(),
+    getSiteBaseUrl(),
+  ]);
+  const studioUrl = getStudioUrl(siteBaseUrl);
+  if (!studioUrl) {
+    throw new Error('Open Baton Handoff Studio from Jira Apps and review the ticket there.');
+  }
+  const id = randomUUID();
+  await saveRovoHandoffDraft(id, currentUser.accountId, { ...draft, issueKey: issue.key });
+  return {
+    issueKey: issue.key,
+    reviewUrl: `${studioUrl}?handoff=${id}`,
+    message: 'Open this preview in Baton Handoff Studio, confirm or change the backup owner, then apply.',
+  };
+}
+
+export async function executeSingleTicketHandoff(params: TicketAssignmentSelection & {
   handoffNotes?: string;
   leaveStartDate?: string;
   returnDate?: string;
 }): Promise<ExecutedTicketResult> {
-  const normalizedKey = normalizeIssueKey(params.issueKey);
-  const [issue, currentUser] = await Promise.all([
-    fetchSingleIssue(normalizedKey),
+  const [issue, executor, siteBaseUrl] = await Promise.all([
+    fetchSingleIssue(normalizeIssueKey(params.issueKey)),
     getCurrentUser(),
+    getSiteBaseUrl(),
   ]);
-  const outgoingUser = issue.assignee ?? {
-    accountId: '',
-    displayName: 'Unassigned',
-  };
-  const canonicalKey = normalizeIssueKey(issue.key || normalizedKey);
-
-  const confluenceResult =
-    issue.remoteConfluencePageIds.length > 0 && outgoingUser.accountId
-      ? await fetchConfluencePagesForUser(outgoingUser.accountId)
-      : { available: true, pages: [] as ConfluencePageSnapshot[] };
-
-  const pageById = new Map(confluenceResult.pages.map((p) => [p.id, p]));
-  const linkedPages = resolveLinkedConfluencePages(issue, pageById);
-  const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, linkedPages.length);
-  const analyzed: AnalyzedTicket = {
+  if (issue.statusCategory.toLowerCase() === 'done') {
+    throw new Error('This ticket is closed. Refresh the preview before executing a handoff.');
+  }
+  const outgoingUser = issue.assignee ?? { accountId: '', displayName: 'Unassigned' };
+  const previousAssignee = issue.assignee?.accountId ?? null;
+  if (params.expectedAssigneeAccountId !== undefined && previousAssignee !== params.expectedAssigneeAccountId) {
+    throw new Error('The Jira assignee changed. Refresh the preview before executing a handoff.');
+  }
+  const teammates = params.newAssigneeDisplayName ? [] : await listAssignableUsers(issue.projectKey).catch(() => []);
+  const targetName = params.newAssigneeDisplayName?.trim()
+    || (teammates.find((user) => user.accountId === params.newAssigneeAccountId)?.displayName
+    ?? (params.newAssigneeAccountId === executor.accountId ? executor.displayName : params.newAssigneeAccountId));
+  const linkedPages = resolveLinkedConfluencePages(issue, new Map());
+  const analyzed = {
     issue,
-    riskScore,
-    riskLevel,
-    riskFactors,
+    ...computeRiskScore(issue, linkedPages.length),
     linkedPages,
     hasTribalKnowledgeGap: hasTribalKnowledgeGap(issue, linkedPages.length),
     recommendedReplacements: [],
   };
-
-  let newAssigneeDisplayName = params.newAssigneeDisplayName?.trim();
-  if (!newAssigneeDisplayName) {
-    if (params.newAssigneeAccountId === currentUser.accountId) {
-      newAssigneeDisplayName = currentUser.displayName;
-    } else {
-      const teammates = await listAssignableUsers(issue.projectKey).catch(() => []);
-      newAssigneeDisplayName =
-        teammates.find((u) => u.accountId === params.newAssigneeAccountId)?.displayName ??
-        params.newAssigneeAccountId;
-    }
-  }
-
-  const briefText = buildContinuityBriefText(
-    analyzed,
-    outgoingUser,
-    newAssigneeDisplayName,
-    params.handoffNotes,
-    {
-      leaveStartDate: params.leaveStartDate,
-      returnDate: params.returnDate,
-    }
-  );
-
-  let reassigned = false;
-  let commentPosted = false;
-  let error: string | undefined;
-
-  try {
-    await reassignJiraIssue(canonicalKey, params.newAssigneeAccountId);
-    reassigned = true;
-    await clearActiveIssuePointer(canonicalKey).catch(() => undefined);
-    await postJiraComment(canonicalKey, briefText);
-    commentPosted = true;
-  } catch (err) {
-    error = err instanceof Error ? err.message : String(err);
-  }
-
-  return {
-    issueKey: analyzed.issue.key,
-    summary: analyzed.issue.summary,
-    riskLevel: analyzed.riskLevel,
-    riskScore: analyzed.riskScore,
-    newAssigneeAccountId: params.newAssigneeAccountId,
-    newAssigneeDisplayName,
-    reassigned,
-    commentPosted,
-    error,
-  };
+  const ticket = planTicket(analyzed, outgoingUser, params, targetName, params);
+  const plan = createPendingPlan({
+    executor, outgoingUser, siteBaseUrl, projectKey: issue.projectKey, planned: [ticket],
+    input: { ...params, outgoingAccountId: outgoingUser.accountId, assignments: [params] },
+  });
+  await savePendingHandoff(plan);
+  const result = await resumeBatchHandoff(plan.id, executor);
+  return result.tickets[0];
 }
 
 /**
@@ -478,7 +465,6 @@ export async function executeSingleTicketHandoff(params: {
 export async function publishDraftHandoffDossier(params: {
   preview: HandoffPreview;
   spaceId: string;
-  handoffNotes?: string;
 }): Promise<{
   mode: 'draft';
   outgoingUser: string;
@@ -487,29 +473,13 @@ export async function publishDraftHandoffDossier(params: {
   confluenceDossierTitle?: string;
   message: string;
 }> {
-  const { preview, spaceId, handoffNotes } = params;
-  const draftTickets: ExecutedTicketResult[] = preview.tickets.map((t) => ({
-    issueKey: t.issue.key,
-    summary: t.issue.summary,
-    riskLevel: t.riskLevel,
-    riskScore: t.riskScore,
-    newAssigneeAccountId: t.defaultReplacementAccountId ?? '',
-    newAssigneeDisplayName:
-      t.recommendedReplacements[0]?.displayName ?? 'Pending manager selection',
-    reassigned: false,
-    commentPosted: false,
-    error: 'Draft only (not reassigned)',
-  }));
-
-  const [dossier, siteBaseUrl] = await Promise.all([
-    publishConfluenceHandoffDossier({
-      spaceId,
-      preview,
-      executedTickets: draftTickets,
-      handoffNotes,
-    }),
-    getSiteBaseUrl(),
-  ]);
+  const { preview, spaceId } = params;
+  const siteBaseUrl = await getSiteBaseUrl();
+  const dossier = await publishConfluenceHandoffDossier({
+    spaceId,
+    titleSuffix: randomUUID().slice(0, 8),
+    studioUrl: getStudioUrl(siteBaseUrl),
+  });
   const absoluteDossierUrl = dossier?.url
     ? await resolveAbsoluteSiteUrl(dossier.url, siteBaseUrl)
     : undefined;
@@ -529,7 +499,7 @@ export async function publishDraftHandoffDossier(params: {
 /**
  * Lightweight context builder for `executeBatchHandoff`:
  * fetches ONLY the selected issue keys (skipping team WIP counts, Teamwork Graph queries,
- * and replacement ranking) so large batch executions stay safely under Forge's 25s timeout.
+ * and replacement ranking) to reserve the invocation budget for Jira writes.
  */
 async function buildLightweightExecutionPreview(
   input: ExecuteHandoffInput,
@@ -616,166 +586,230 @@ export async function executeBatchHandoff(
   const [executor, siteBaseUrl] = await Promise.all([getCurrentUser(), getSiteBaseUrl()]);
   const preview = await buildLightweightExecutionPreview(input, executor);
 
-  const ticketByKey = new Map(
-    preview.tickets.map((t) => [normalizeIssueKey(t.issue.key), t])
-  );
-  const teammateById = new Map(preview.availableTeammates.map((u) => [u.accountId, u]));
-  const deduplicatedSelections = new Map<string, (typeof input.assignments)[number]>();
-  for (const s of input.assignments) {
-    const normalizedKey = normalizeIssueKey(s.issueKey ?? '');
-    if (s.newAssigneeAccountId && ticketByKey.has(normalizedKey)) {
-      deduplicatedSelections.set(normalizedKey, { ...s, issueKey: normalizedKey });
-    }
-  }
-  const validSelections = Array.from(deduplicatedSelections.values());
-  if (validSelections.length === 0) {
-    throw new Error(
-      'No selected open tickets remain to hand off. Refresh the preview and try again.'
-    );
-  }
-
-  const leaveStartDate = input.leaveStartDate?.trim() || undefined;
-  const returnDate = input.returnDate?.trim() || undefined;
-
-  // Bounded concurrency (4 in-flight) keeps large 30+ ticket handoffs well inside Forge's 25s timeout
-  const executedTickets: ExecutedTicketResult[] = await mapWithConcurrency(
-    validSelections,
-    4,
-    async (selection) => {
-      const analyzed = ticketByKey.get(selection.issueKey)!;
-      const canonicalKey = analyzed.issue.key;
-      const targetName =
-        selection.newAssigneeDisplayName ??
-        teammateById.get(selection.newAssigneeAccountId)?.displayName ??
-        selection.newAssigneeAccountId;
-
-      const briefText = buildContinuityBriefText(
-        analyzed,
-        preview.outgoingUser,
-        targetName,
-        input.handoffNotes,
-        { leaveStartDate, returnDate }
-      );
-
-      let reassigned = false;
-      let commentPosted = false;
-      let error: string | undefined;
-
-      try {
-        await reassignJiraIssue(canonicalKey, selection.newAssigneeAccountId);
-        reassigned = true;
-        await postJiraComment(canonicalKey, briefText);
-        commentPosted = true;
-      } catch (err) {
-        error = err instanceof Error ? err.message : String(err);
-      }
-
+  const ticketByKey = new Map(preview.tickets.map((ticket) => [normalizeIssueKey(ticket.issue.key), ticket]));
+  const teammateById = new Map(preview.availableTeammates.map((user) => [user.accountId, user]));
+  const distinct = new Map(input.assignments.map((selection) => [normalizeIssueKey(selection.issueKey), selection]));
+  const planned = Array.from(distinct, ([issueKey, selection]) => {
+    const ticket = ticketByKey.get(issueKey);
+    const assignee = ticket?.issue.assignee?.accountId ?? null;
+    if (!ticket || (selection.expectedAssigneeAccountId !== undefined && selection.expectedAssigneeAccountId !== assignee)) {
       return {
-        issueKey: canonicalKey,
-        summary: analyzed.issue.summary,
-        riskLevel: analyzed.riskLevel,
-        riskScore: analyzed.riskScore,
-        newAssigneeAccountId: selection.newAssigneeAccountId,
-        newAssigneeDisplayName: targetName,
-        reassigned,
-        commentPosted,
-        error,
+        ...selection, issueKey, summary: 'Issue unavailable or changed',
+        riskLevel: 'Low' as const, riskScore: 0,
+        newAssigneeDisplayName: selection.newAssigneeAccountId,
+        reassigned: false, commentPosted: false, brief: '', finished: true,
+        error: 'Issue unavailable, closed, or assigned to someone else. Refresh the preview.',
       };
     }
-  );
-
-  const reassignedCount = executedTickets.filter((t) => t.reassigned).length;
-  const selectedAnalyzed = validSelections.map((s) => ticketByKey.get(s.issueKey)!);
-  const selectedCriticalOrHigh = selectedAnalyzed.filter(
-    (t) => t.riskLevel === 'Critical' || t.riskLevel === 'High'
-  ).length;
-  const selectedTribalGaps = selectedAnalyzed.filter((t) => t.hasTribalKnowledgeGap).length;
-
-  const planId = `plan-${Date.now()}-${randomUUID().slice(0, 8)}`;
-
-  // If zero tickets were reassigned, skip Confluence publishing, Teamwork Graph ingestion,
-  // and KVS history saving so failed permission attempts don't pollute workspaces.
-  if (reassignedCount === 0) {
-    return {
-      id: planId,
-      executedAt: new Date().toISOString(),
-      executedByAccountId: executor.accountId,
-      outgoingAccountId: preview.outgoingUser.accountId,
-      outgoingDisplayName: preview.outgoingUser.displayName,
-      projectKey: preview.projectKey,
-      totalTickets: executedTickets.length,
-      reassignedCount: 0,
-      criticalOrHighRiskCount: selectedCriticalOrHigh,
-      tribalKnowledgeGapCount: selectedTribalGaps,
-      siteBaseUrl,
-      twgIngested: false,
-      twgEntityId: undefined,
-      leaveStartDate,
-      returnDate,
-      notes: input.handoffNotes,
-      tickets: executedTickets,
-    };
+    const targetName = teammateById.get(selection.newAssigneeAccountId)?.displayName ?? selection.newAssigneeAccountId;
+    return planTicket(ticket, preview.outgoingUser, selection, targetName, input);
+  });
+  if (!planned.some((ticket) => !ticket.finished)) {
+    throw new Error('No selected open tickets remain to hand off. Refresh the preview and try again.');
   }
 
-  let dossier: { id: string; title: string; url: string } | undefined;
-  let confluenceDossierUrl: string | undefined;
-  let confluenceDossierError: string | undefined;
-  if (input.spaceId) {
-    dossier = await publishConfluenceHandoffDossier({
-      spaceId: input.spaceId,
-      preview,
-      executedTickets,
-      handoffNotes: input.handoffNotes,
-      leaveStartDate,
-      returnDate,
-    });
-    if (dossier?.url) {
-      confluenceDossierUrl = await resolveAbsoluteSiteUrl(dossier.url, siteBaseUrl);
-    } else {
-      confluenceDossierError =
-        'Confluence Handoff Dossier could not be published — check Confluence space permissions.';
-    }
-  }
+  const plan = createPendingPlan({
+    executor, outgoingUser: preview.outgoingUser, projectKey: preview.projectKey, siteBaseUrl, planned, input,
+  });
+  await savePendingHandoff(plan);
+  return resumeBatchHandoff(plan.id, executor);
+}
 
-  const plan: ExecutedHandoffPlan = {
-    id: planId,
+function planTicket(
+  ticket: AnalyzedTicket,
+  outgoing: JiraUser,
+  selection: TicketAssignmentSelection,
+  newAssigneeDisplayName: string,
+  input: Pick<ExecuteHandoffInput, 'handoffNotes' | 'leaveStartDate' | 'returnDate'>
+): PendingHandoffTicket {
+  return {
+    issueKey: normalizeIssueKey(ticket.issue.key),
+    summary: ticket.issue.summary,
+    riskScore: ticket.riskScore,
+    riskLevel: ticket.riskLevel,
+    newAssigneeAccountId: selection.newAssigneeAccountId,
+    newAssigneeDisplayName,
+    previousAssigneeAccountId: ticket.issue.assignee?.accountId ?? null,
+    reassigned: false,
+    commentPosted: false,
+    hasTribalKnowledgeGap: ticket.hasTribalKnowledgeGap,
+    brief: buildContinuityBriefText(ticket, outgoing, newAssigneeDisplayName, undefined, {
+      leaveStartDate: input.leaveStartDate,
+      returnDate: input.returnDate,
+      forJiraComment: true,
+    }),
+  };
+}
+
+function ticketResult(ticket: PendingHandoffTicket): ExecutedTicketResult {
+  const { brief, assignmentStarted, commentStarted, finished, hasTribalKnowledgeGap, ...result } = ticket;
+  return result;
+}
+
+function createPendingPlan(params: {
+  executor: JiraUser;
+  outgoingUser: JiraUser;
+  projectKey?: string;
+  siteBaseUrl?: string;
+  planned: PendingHandoffTicket[];
+  input: ExecuteHandoffInput;
+}): ExecutedHandoffPlan {
+  const { executor, outgoingUser, projectKey, siteBaseUrl, planned, input } = params;
+  return {
+    id: `plan-${Date.now()}-${randomUUID().slice(0, 8)}`,
     executedAt: new Date().toISOString(),
     executedByAccountId: executor.accountId,
-    outgoingAccountId: preview.outgoingUser.accountId,
-    outgoingDisplayName: preview.outgoingUser.displayName,
-    projectKey: preview.projectKey,
-    totalTickets: executedTickets.length,
-    reassignedCount,
-    criticalOrHighRiskCount: selectedCriticalOrHigh,
-    tribalKnowledgeGapCount: selectedTribalGaps,
-    confluenceDossierUrl,
-    confluenceDossierTitle: dossier?.title,
-    confluenceDossierError,
+    outgoingAccountId: outgoingUser.accountId,
+    outgoingDisplayName: outgoingUser.displayName,
+    projectKey,
     siteBaseUrl,
+    totalTickets: planned.length,
+    reassignedCount: 0,
+    criticalOrHighRiskCount: planned.filter((ticket) => ticket.riskLevel === 'Critical' || ticket.riskLevel === 'High').length,
+    tribalKnowledgeGapCount: planned.filter((ticket) => ticket.hasTribalKnowledgeGap).length,
     twgIngested: false,
-    twgEntityId: undefined,
-    leaveStartDate,
-    returnDate,
     notes: input.handoffNotes,
-    tickets: executedTickets,
+    leaveStartDate: input.leaveStartDate?.trim() || undefined,
+    returnDate: input.returnDate?.trim() || undefined,
+    pendingExecution: { spaceId: input.spaceId, tickets: planned },
+    tickets: planned.map(ticketResult),
   };
+}
 
-  // Persist to KVS before Teamwork Graph ingestion so a slow/timed-out TWG call
-  // never leaves already-reassigned Jira tickets without a History/Rollback record.
-  await saveHandoffPlan(plan);
+function jiraRejectedWrite(error: unknown): boolean {
+  const status = (error as { status?: number } | undefined)?.status;
+  return status !== undefined && [400, 401, 403, 404, 422].includes(status);
+}
 
-  try {
-    const ingestion = await ingestHandoffPlansToTeamworkGraph([plan], { siteBaseUrl });
-    if (ingestion.ingested) {
-      plan.twgIngested = true;
-      plan.twgEntityId = ingestion.entityIds[0];
-      if (plan.twgEntityId) {
-        await markPlanTwgIngested(plan.id, plan.twgEntityId).catch(() => undefined);
+async function executePendingTicket(plan: ExecutedHandoffPlan, initial: PendingHandoffTicket) {
+  if (initial.finished) return initial;
+  return withHandoffLock(`issue:${initial.issueKey}`, async () => {
+    const ticket = (await getExecutionTicket(plan.id, initial.issueKey)) ?? { ...initial };
+    if (ticket.finished) return ticket;
+    const live = await fetchIssueAssignment(ticket.issueKey).catch((error: unknown) => {
+      if (!jiraRejectedWrite(error)) throw error;
+      return undefined;
+    });
+    if (!live) {
+      ticket.assignmentUnverified = Boolean(ticket.assignmentStarted && !ticket.reassigned);
+      ticket.error = ticket.assignmentUnverified
+        ? 'Jira access changed before Baton could confirm the assignment. Verify this issue in Jira.'
+        : 'This issue is no longer accessible. Review its Jira permissions.';
+      ticket.finished = true;
+      await saveExecutionTicket(plan.id, ticket);
+      return ticket;
+    }
+    let assignedNow = false;
+    if (!ticket.reassigned) {
+      const alreadyApplied = ticket.assignmentStarted && live.accountId === ticket.newAssigneeAccountId;
+      if (alreadyApplied) {
+        ticket.reassigned = true;
+      } else if (live.done || live.accountId !== ticket.previousAssigneeAccountId) {
+        ticket.error = 'Jira status or assignee changed. Review the issue before handing it off.';
+      } else {
+        ticket.assignmentStarted = true;
+        await saveExecutionTicket(plan.id, ticket);
+        try {
+          await reassignJiraIssue(ticket.issueKey, ticket.newAssigneeAccountId);
+          ticket.reassigned = true;
+          assignedNow = true;
+        } catch (err) {
+          if (!jiraRejectedWrite(err)) throw err;
+          ticket.error = err instanceof Error ? err.message : 'Jira rejected the assignee.';
+        }
+      }
+      await saveExecutionTicket(plan.id, ticket);
+    }
+
+    if (ticket.reassigned && !ticket.commentPosted && !assignedNow && live.accountId !== ticket.newAssigneeAccountId) {
+      ticket.error = 'The Jira assignee changed before Baton could post the brief.';
+    } else if (ticket.reassigned && !ticket.commentPosted) {
+      const marker = `[Baton plan ${plan.id}]`;
+      if (ticket.commentStarted && await hasHandoffComment(ticket.issueKey, marker, plan.executedAt)) {
+        ticket.commentPosted = true;
+      } else {
+        ticket.commentStarted = true;
+        await saveExecutionTicket(plan.id, ticket);
+        try {
+          const notes = plan.notes?.trim();
+          const text = [ticket.brief, ...(notes ? [`Manager Notes: ${notes}`] : []), marker].join('\n\n');
+          await postJiraComment(ticket.issueKey, text);
+          ticket.commentPosted = true;
+        } catch (err) {
+          if (!jiraRejectedWrite(err)) throw err;
+          ticket.error = err instanceof Error ? err.message : 'Jira rejected the continuity comment.';
+        }
       }
     }
-  } catch (err) {
-    console.warn('Baton: Teamwork Graph plan ingestion skipped', err);
-  }
+    ticket.finished = true;
+    await saveExecutionTicket(plan.id, ticket);
+    return ticket;
+  });
+}
 
-  return plan;
+export async function resumeBatchHandoff(planId: string, authenticatedExecutor?: JiraUser): Promise<ExecutedHandoffPlan> {
+  const executor = authenticatedExecutor ?? await getCurrentUser();
+  return withHandoffLock(`plan:${planId}`, async () => {
+    const plan = await getRawHandoffPlanById(planId);
+    if (!plan || plan.executedByAccountId !== executor.accountId) {
+      throw new Error('This handoff is unavailable to the current user.');
+    }
+    if (!plan.pendingExecution) return plan;
+
+    const { spaceId, tickets } = plan.pendingExecution;
+    const outcomes = await mapWithConcurrency(tickets, 4, async (ticket) => {
+      try {
+        return { ticket: await executePendingTicket(plan, ticket) };
+      } catch (error) {
+        return { error };
+      }
+    });
+    const interrupted = outcomes.find((outcome) => 'error' in outcome);
+    if (interrupted) {
+      throw new Error('Handoff interrupted. Open Handoff History and select Resume to reconcile Jira and continue.', {
+        cause: interrupted.error,
+      });
+    }
+
+    const result: ExecutedHandoffPlan = {
+      ...plan,
+      pendingExecution: undefined,
+      tickets: outcomes.flatMap((outcome) => outcome.ticket ? [ticketResult(outcome.ticket)] : []),
+    };
+    result.reassignedCount = result.tickets.filter((ticket) => ticket.reassigned).length;
+    if (!result.reassignedCount && !result.tickets.some((ticket) => ticket.assignmentUnverified)) {
+      await discardPendingHandoff(plan);
+      await clearExecutionTickets(plan.id, tickets).catch(() => undefined);
+      return result;
+    }
+
+    await saveHandoffPlan(result);
+    await clearExecutionTickets(plan.id, tickets).catch(() => undefined);
+    if (spaceId && result.reassignedCount > 0) {
+      const dossier = await publishConfluenceHandoffDossier({
+        spaceId,
+        titleSuffix: plan.id,
+        studioUrl: getStudioUrl(plan.siteBaseUrl),
+      });
+      if (dossier?.url) {
+        result.confluenceDossierUrl = await resolveAbsoluteSiteUrl(dossier.url, plan.siteBaseUrl);
+        result.confluenceDossierTitle = dossier.title;
+      } else {
+        result.confluenceDossierError = 'Confluence dossier could not be published. Check the space permissions.';
+      }
+      result.updatedAt = new Date().toISOString();
+      await saveHandoffPlan(result);
+    }
+
+    try {
+      const ingestion = await ingestHandoffPlansToTeamworkGraph([result], { siteBaseUrl: result.siteBaseUrl });
+      if (ingestion.ingested) {
+        result.twgIngested = true;
+        result.twgEntityId = ingestion.entityIds[0];
+      }
+    } catch (err) {
+      console.warn('Baton: Teamwork Graph plan ingestion skipped', err);
+    }
+    return result;
+  });
 }

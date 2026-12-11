@@ -1,5 +1,5 @@
 import { Dispatch, SetStateAction, useMemo, useState } from 'react';
-import { invoke } from '@forge/bridge';
+import { invoke } from './invoke';
 import {
   ExecutedHandoffPlan,
   ReclaimResult,

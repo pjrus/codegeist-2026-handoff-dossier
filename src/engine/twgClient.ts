@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto';
 import api from '@forge/api';
 import { kvs, WhereConditions } from '@forge/kvs';
 import { graph, types as twgTypes } from '@forge/teamwork-graph';
@@ -31,11 +32,9 @@ export function getPlanParticipantAccountIds(plan: ExecutedHandoffPlan): string[
   return Array.from(ids);
 }
 
-interface TeamworkGraphCapableUser {
-  requestTeamworkGraph?: (
-    query: string,
-    variables?: Record<string, unknown>
-  ) => Promise<{ data?: Record<string, unknown> | null; errors?: unknown[] }>;
+interface TwgQueryResult {
+  data?: Record<string, unknown> | null;
+  errors?: unknown[];
 }
 
 function toUserAri(accountId: string): string {
@@ -51,6 +50,7 @@ export interface TwgContextSignals {
   edges: TwgCollaborationEdge[];
   connectedWorkItemCount: number;
   connected: boolean;
+  partial?: boolean;
 }
 
 /**
@@ -63,13 +63,16 @@ export async function fetchTeamworkGraphContext(
   outgoingAccountId: string
 ): Promise<TwgContextSignals> {
   try {
-    const asUser = api.asUser() as unknown as TeamworkGraphCapableUser;
-    if (typeof asUser.requestTeamworkGraph !== 'function') {
-      return { edges: [], connectedWorkItemCount: 0, connected: false };
-    }
+    const asUser = api.asUser();
+    const queryGraph = async (query: string, variables: Record<string, string>): Promise<TwgQueryResult> => {
+      const response = await asUser.requestTeamworkGraph(query, variables);
+      if (!response.ok) throw new Error(`Teamwork Graph returned ${response.status}.`);
+      return (await response.json()) as TwgQueryResult;
+    };
 
     const userAri = toUserAri(outgoingAccountId);
     let connected = false;
+    let partial = false;
     let connectedWorkItemCount = 0;
     const edgesByTarget = new Map<string, TwgCollaborationEdge>();
 
@@ -90,16 +93,18 @@ export async function fetchTeamworkGraphContext(
     `;
 
     try {
-      const workRes = await asUser.requestTeamworkGraph(assignedWorkQuery, { userId: userAri });
+      const workRes = await queryGraph(assignedWorkQuery, { userId: userAri });
       if (!workRes.errors?.length && workRes.data) {
         connected = true;
         const conn = workRes.data.atlassianUserAssignedJiraWorkItems as
           | { edges?: Array<Record<string, unknown>> }
           | undefined;
         connectedWorkItemCount = conn?.edges?.length ?? 0;
+      } else {
+        partial = true;
       }
     } catch {
-      // Continue to team collaboration query if work-item query is unavailable
+      partial = true;
     }
 
     // 2. Official curated queries: teams the user belongs to -> teammates in those teams
@@ -119,7 +124,7 @@ export async function fetchTeamworkGraphContext(
     `;
 
     try {
-      const teamsRes = await asUser.requestTeamworkGraph(userTeamsQuery, { userId: userAri });
+      const teamsRes = await queryGraph(userTeamsQuery, { userId: userAri });
       if (!teamsRes.errors?.length && teamsRes.data) {
         connected = true;
         const teamsConn = teamsRes.data.atlassianUserInTeams as
@@ -147,12 +152,15 @@ export async function fetchTeamworkGraphContext(
 
         const memberResponses = await Promise.all(
           teamIds.map((teamAri) =>
-            asUser.requestTeamworkGraph!(teamMembersQuery, { teamAri }).catch(() => null)
+            queryGraph(teamMembersQuery, { teamAri }).catch(() => null)
           )
         );
 
         for (const res of memberResponses) {
-          if (!res || res.errors?.length || !res.data) continue;
+          if (!res || res.errors?.length || !res.data) {
+            partial = true;
+            continue;
+          }
           const membersConn = res.data.atlassianTeamMembers as
             | { edges?: Array<{ node?: { id?: string; name?: string } }> }
             | undefined;
@@ -177,15 +185,18 @@ export async function fetchTeamworkGraphContext(
             }
           }
         }
+      } else {
+        partial = true;
       }
     } catch {
-      // Gracefully degrade if team graph scope is unavailable on the tenant
+      partial = true;
     }
 
     return {
       edges: Array.from(edgesByTarget.values()),
       connectedWorkItemCount,
       connected,
+      partial,
     };
   } catch (err) {
     console.warn('Baton: Teamwork Graph read unavailable, falling back to Jira/Confluence signals', err);
@@ -321,9 +332,10 @@ function buildSearchablePlanContent(plan: ExecutedHandoffPlan): string {
 
   // Objects are restricted to plan participants, but still omit Jira ticket summaries and raw
   // manager notes so issue-level security and free-text notes never leave Jira/Baton.
-  if (plan.tickets.length > 0) {
+  const reassigned = plan.tickets.filter((ticket) => ticket.reassigned);
+  if (reassigned.length > 0) {
     lines.push('Tickets:');
-    for (const t of plan.tickets) {
+    for (const t of reassigned) {
       const ack = plan.acknowledgments?.[t.issueKey];
       const ackNote = ack ? ` [Acknowledged by ${ack.acknowledgedByDisplayName}]` : '';
       lines.push(
@@ -347,11 +359,12 @@ export function buildHandoffPlanGraphObject(
   const statusTag =
     status === 'rolled-back' ? ' [Rolled Back]' : status === 'reclaimed' ? ' [Reclaimed]' : '';
   const projectTag = plan.projectKey ? ` (${plan.projectKey})` : '';
-  const lastUpdatedAt = plan.rolledBackAt ?? plan.reclaimedAt ?? plan.executedAt;
-  const parsedUpdateMs = new Date(lastUpdatedAt).getTime();
-  const ackCount = Object.keys(plan.acknowledgments ?? {}).length;
-  // Incorporate acknowledgment count so acknowledgment updates advance updateSequenceNumber monotonically.
-  const updateSequenceNumber = (Number.isNaN(parsedUpdateMs) ? Date.now() : parsedUpdateMs) + ackCount;
+  const acks = Object.values(plan.acknowledgments ?? {});
+  const dates = [plan.executedAt, plan.updatedAt, plan.rolledBackAt, plan.reclaimedAt, ...acks.map((ack) => ack.acknowledgedAt)];
+  const updateMs = Math.max(0, ...dates.map((date) => date ? Date.parse(date) : 0).filter(Number.isFinite));
+  const lastUpdatedAt = new Date(updateMs).toISOString();
+  const ackCount = acks.length;
+  const updateSequenceNumber = updateMs * 1000 + ackCount;
 
   const cleanBase = (siteBaseUrl ?? plan.siteBaseUrl)?.trim().replace(/\/+$/, '');
   const fallbackUrl = cleanBase ? `${cleanBase}/jira` : 'https://www.atlassian.com/software/jira';
@@ -486,58 +499,61 @@ export async function ingestHandoffPlansToTeamworkGraph(
     };
   }
 
-  const objects = plans.map((plan) => buildHandoffPlanGraphObject(plan, options?.siteBaseUrl));
+  const objects = plans
+    .filter((plan) => !plan.pendingExecution && plan.reassignedCount > 0)
+    .map((plan) => buildHandoffPlanGraphObject(plan, options?.siteBaseUrl));
   let acceptedCount = 0;
   let rejectedCount = 0;
   const errors: string[] = [];
   const entityIds: string[] = [];
 
   for (const connectionId of connectionIds) {
-    for (let i = 0; i < objects.length; i += TWG_INGEST_BATCH_SIZE) {
-      const batch = objects.slice(i, i + TWG_INGEST_BATCH_SIZE);
+    if (!options?.connectionIds) await ensureSyncTask(connectionId).catch(() => undefined);
+    const candidates = await mapWithConcurrency(objects, 6, async (object) => ({
+      object,
+      state: await kvs.get<TwgObjectState>(twgObjectStateKey(connectionId, object.id)),
+    }));
+    const due = candidates.filter(({ object, state }) =>
+      !state || state.version < object.updateSequenceNumber || (state.retryAt !== undefined && state.retryAt <= Date.now())
+    );
+
+    for (let i = 0; i < due.length; i += TWG_INGEST_BATCH_SIZE) {
+      const batch = due.slice(i, i + TWG_INGEST_BATCH_SIZE);
+      const acceptedIds = new Set<string>();
       try {
-        const result = await graph.setObjects({
-          connectionId,
-          objects: batch,
-        });
-
-        const accepted = result.results?.accepted ?? [];
-        const rejected = result.results?.rejected ?? [];
-        acceptedCount += accepted.length;
-        rejectedCount += rejected.length;
-
-        if (!result.success || rejected.length > 0) {
-          for (const item of accepted) {
-            const acceptedId = extractAcceptedObjectId(item);
-            if (acceptedId) {
-              entityIds.push(`twg:${connectionId}:${acceptedId}`);
-            }
-          }
-          const detail = result.error
-            ? String(result.error)
-            : `${rejected.length} object(s) rejected`;
-          console.error('Baton: Teamwork Graph setObjects reported failure/rejections', {
-            connectionId,
-            acceptedCount: accepted.length,
-            rejectedCount: rejected.length,
-            rejectedSummary: summarizeRejectedItems(rejected),
-            error: result.error ? String(result.error).slice(0, 160) : undefined,
-          });
-          errors.push(`connection ${connectionId}: ${detail}`);
-        } else {
-          for (const obj of batch) {
-            entityIds.push(`twg:${connectionId}:${obj.id}`);
-          }
+        const result = await graph.setObjects({ connectionId, objects: batch.map(({ object }) => object) });
+        for (const item of result.results?.accepted ?? []) {
+          const id = extractAcceptedObjectId(item);
+          if (id) acceptedIds.add(id);
         }
-      } catch (err) {
-        rejectedCount += batch.length;
-        const message = err instanceof Error ? err.message : String(err);
-        console.warn('Baton: Teamwork Graph setObjects threw an error', {
-          connectionId,
-          error: message,
-        });
-        errors.push(`connection ${connectionId}: ${message}`);
+        const rejected = result.results?.rejected ?? [];
+        if (!result.success || rejected.length > 0 || acceptedIds.size !== batch.length) {
+          const detail = summarizeRejectedItems(rejected);
+          console.warn('Baton: Teamwork Graph upload incomplete', { rejectedCount: rejected.length, detail });
+          errors.push('Teamwork Graph did not accept every object in the batch.');
+        }
+      } catch {
+        errors.push('Teamwork Graph upload failed. The connector will retry.');
       }
+
+      await mapWithConcurrency(batch, 6, async ({ object, state }) => {
+        const key = twgObjectStateKey(connectionId, object.id);
+        const version = object.updateSequenceNumber;
+        const latest = await kvs.get<TwgObjectState>(key);
+        if (latest && (latest.version > version || (latest.version === version && latest.retryAt === undefined))) return;
+        if (acceptedIds.has(object.id)) {
+          acceptedCount += 1;
+          const entityId = `twg:${connectionId}:${object.id}`;
+          entityIds.push(entityId);
+          await kvs.set(key, { version }, { ttl: { value: 90, unit: 'DAYS' } });
+          await markPlanTwgIngested(object.id, entityId).catch(() => undefined);
+        } else {
+          rejectedCount += 1;
+          const attempts = state?.version === version ? (state.attempts ?? 0) + 1 : 1;
+          const delay = Math.min(6 * 60 * 60_000, 60_000 * 2 ** Math.min(attempts, 9));
+          await kvs.set(key, { version, attempts, retryAt: Date.now() + delay }, { ttl: { value: 90, unit: 'DAYS' } });
+        }
+      });
     }
   }
 
@@ -548,64 +564,103 @@ export async function ingestHandoffPlansToTeamworkGraph(
     rejectedCount,
     connectionCount: connectionIds.length,
     entityIds,
-    reason: ingested ? undefined : acceptedCount > 0 ? 'partial_failure' : 'error',
+    reason: ingested || (!errors.length && !rejectedCount) ? undefined : acceptedCount > 0 ? 'partial_failure' : 'error',
     errors,
   };
 }
 
-/**
- * Forge `graph:connector` `onConnectionChange` handler.
- * Note: Forge passes the request object directly as the first argument (not wrapped in event.payload).
- */
+interface TwgObjectState {
+  version: number;
+  attempts?: number;
+  retryAt?: number;
+}
+
+interface TwgSyncTask {
+  taskId: string;
+  scheduled?: boolean;
+  completedScanId?: string;
+}
+
+function connectionSyncKey(connectionId: string) {
+  const hash = createHash('sha256').update(connectionId).digest('hex');
+  return `baton:twg:sync:${hash}`;
+}
+
+function twgObjectStateKey(connectionId: string, planId: string) {
+  return `${connectionSyncKey(connectionId)}:plan:${planId}`;
+}
+
+async function ensureSyncTask(connectionId: string) {
+  const key = connectionSyncKey(connectionId);
+  const task = await kvs.get<TwgSyncTask>(key);
+  if (task?.scheduled) return;
+  const taskId = task?.taskId ?? randomUUID();
+  await kvs.set(key, { ...task, taskId });
+  const result = await graph.scheduleOrUpdateTask({
+    connectionId,
+    scheduleInterval: { value: 5, timeUnit: 'minutes' },
+    task: { taskId, taskType: 'entity_ingestion_incremental' },
+  });
+  if (result.error) throw new Error('Could not schedule Teamwork Graph sync.');
+  // The first tick can arrive immediately, before this call returns.
+  const latest = await kvs.get<TwgSyncTask>(key);
+  if (latest?.taskId === taskId) await kvs.set(key, { ...latest, scheduled: true });
+}
+
+interface TwgTaskRequest {
+  connectionId: string;
+  taskId: string;
+  scanId: string;
+  taskExecutionId: string;
+}
+
+export async function runTwgSyncTask(request: TwgTaskRequest): Promise<{ success: boolean }> {
+  const { connectionId, taskId, scanId, taskExecutionId } = request;
+  const key = connectionSyncKey(connectionId);
+  const status = { connectionId, scanId, taskExecutionId, task: { taskId } };
+  try {
+    const task = await kvs.get<TwgSyncTask>(key);
+    if (!task || task.taskId !== taskId) {
+      await graph.updateTaskStatus({ ...status, status: 'failure', failureReason: 'ENTITY_NOT_FOUND' });
+      return { success: false };
+    }
+    if (task.completedScanId !== scanId) {
+      // Forge cursors are only stable within a scan. Per-object state survives across runs.
+      let cursor: string | undefined;
+      do {
+        const page = await queryHandoffPlans({ limit: 50, cursor, requireStorage: true });
+        const eligible = page.plans.filter((plan) => !plan.pendingExecution && plan.reassignedCount > 0);
+        const completedPlans = await hydratePlans(eligible, { includeRolledBack: true });
+        await ingestHandoffPlansToTeamworkGraph(completedPlans, { connectionIds: [connectionId] });
+        cursor = page.nextCursor;
+      } while (cursor);
+      const latest = await kvs.get<TwgSyncTask>(key);
+      if (latest?.taskId === taskId) await kvs.set(key, { ...latest, completedScanId: scanId });
+    }
+    await graph.updateTaskStatus({ ...status, status: 'success' });
+    return { success: true };
+  } catch {
+    await graph.updateTaskStatus({ ...status, status: 'failure', failureReason: 'RETRYABLE_ERROR' });
+    return { success: false };
+  }
+}
+
 export async function onTwgConnectionChangeHandler(
   request: TwgConnectionChangeRequest
 ): Promise<{ success: boolean; message?: string }> {
   const action = request?.action?.toUpperCase();
   const connectionId = request?.connectionId?.trim();
-
-  if (!connectionId) {
-    console.warn('Baton: onTwgConnectionChangeHandler invoked without connectionId');
-    return { success: false, message: 'Missing connectionId in connection change request.' };
-  }
+  if (!connectionId) return { success: false, message: 'Missing connectionId in connection change request.' };
 
   if (action === 'DELETED' || action === 'UNINSTALLED') {
     await unregisterTwgConnection(connectionId);
-    console.log(`Baton: TWG connector disconnected (${action}, ${connectionId})`);
+    const syncKey = connectionSyncKey(connectionId);
+    await kvs.delete(syncKey);
+    // Disconnected connection IDs are never reused. Expiring markers need no bulk delete.
     return { success: true };
   }
 
   await registerTwgConnection(connectionId);
-
-  // Backfill only Handoff Plans that have not yet been synced to this connection
-  const { plans: storedPlans } = await queryHandoffPlans({ limit: 50 });
-  const acceptedPrefix = `twg:${connectionId}:`;
-  const unsyncedPlans = storedPlans.filter(
-    (plan) => !plan.twgEntityId?.startsWith(acceptedPrefix)
-  );
-  if (unsyncedPlans.length > 0) {
-    const hydratedPlans = await hydratePlans(unsyncedPlans);
-    const ingestion = await ingestHandoffPlansToTeamworkGraph(hydratedPlans, {
-      connectionIds: [connectionId],
-    });
-    const acceptedEntityByPlanId = new Map<string, string>();
-    for (const entityId of ingestion.entityIds) {
-      if (entityId.startsWith(acceptedPrefix)) {
-        acceptedEntityByPlanId.set(entityId.slice(acceptedPrefix.length), entityId);
-      }
-    }
-    if (acceptedEntityByPlanId.size > 0) {
-      await mapWithConcurrency(Array.from(acceptedEntityByPlanId.entries()), 6, ([planId, entityId]) =>
-        markPlanTwgIngested(planId, entityId).catch(() => undefined)
-      );
-    }
-    console.log(
-      `Baton: TWG connector ${action ?? 'CREATED'} backfill complete (${ingestion.acceptedCount} accepted, ${ingestion.rejectedCount} rejected)`
-    );
-  } else {
-    console.log(
-      `Baton: TWG connector ${action ?? 'CREATED'} registered (${connectionId}); all recent plans already synced.`
-    );
-  }
-
+  await ensureSyncTask(connectionId);
   return { success: true };
 }

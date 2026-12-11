@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { invoke } from '@forge/bridge';
+import { view } from '@forge/bridge';
+import { invoke } from './invoke';
 import {
   Badge,
   Box,
@@ -8,6 +9,7 @@ import {
   Heading,
   Inline,
   Label,
+  Link,
   Modal,
   ModalBody,
   ModalFooter,
@@ -32,6 +34,7 @@ import {
   ExecutedHandoffPlan,
   JiraProjectSummary,
   JiraUser,
+  RovoHandoffDraft,
   SeedScenarioResult,
 } from '../engine/types';
 import { BusFactorTab } from './BusFactorTab';
@@ -58,6 +61,7 @@ interface BootstrapData {
   confluenceAvailable: boolean;
   confluenceSpaces: ConfluenceSpaceSummary[];
   history: ExecutedHandoffPlan[];
+  rovoDraft?: RovoHandoffDraft;
 }
 
 interface SelectOption {
@@ -104,6 +108,8 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
 
   const [bootstrap, setBootstrap] = useState<BootstrapData | null>(null);
   const [loadingBootstrap, setLoadingBootstrap] = useState(true);
+  const [resumingPlanId, setResumingPlanId] = useState<string | null>(null);
+  const hasOpenedRovoDraft = useRef(false);
 
   const [selectedUserId, setSelectedUserId] = useState<string>('');
   const [selectedProjectKey, setSelectedProjectKey] = useState<string>('');
@@ -129,6 +135,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
   const {
     preview,
     analyzing,
+    canApply,
     filterMode,
     setFilterMode,
     filteredTickets,
@@ -162,6 +169,10 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
     setErrorMessage,
   });
 
+  useEffect(() => {
+    if (!canApply) setConfirmOpen(false);
+  }, [canApply, setConfirmOpen]);
+
   const refreshProjectUsers = async (projectScope: string) => {
     const reqId = ++usersRequestIdRef.current;
     try {
@@ -192,13 +203,20 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
     setLoadingBootstrap(true);
     setErrorMessage(null);
     try {
+      const page = await view.createHistory().catch(() => undefined);
+      const draftId = new URLSearchParams(page?.location.search).get('handoff');
       const data = await invoke<BootstrapData>('getBootstrap', {
         projectKey: projectScope || undefined,
+        draftId: draftId ?? undefined,
       });
       if (reqId !== bootstrapRequestIdRef.current) return;
       currentUserIdRef.current = data.currentUser.accountId;
       setBootstrap(data);
       setHistory(data.history ?? []);
+      if (data.rovoDraft && !hasOpenedRovoDraft.current) {
+        hasOpenedRovoDraft.current = true;
+        setSelectedIssueKey(data.rovoDraft.issueKey);
+      }
       setSelectedUserId((prev) => prev || data.currentUser.accountId);
       setSelectedProjectKey((prev) => prev || projectScope || '');
       if (data.confluenceSpaces.length > 0) {
@@ -245,6 +263,19 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
       }
     },
   });
+
+  const handleResumeHandoff = async (planId: string) => {
+    setResumingPlanId(planId);
+    setErrorMessage(null);
+    try {
+      await invoke<ExecutedHandoffPlan>('resumeHandoff', { planId });
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to resume the handoff.');
+    } finally {
+      await invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 }).then(setHistory).catch(() => undefined);
+      setResumingPlanId(null);
+    }
+  };
 
   const handleSeedScenario = async () => {
     const projectForSeed = selectedProjectKey || bootstrap?.projects[0]?.key;
@@ -306,7 +337,11 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
         issueKey={selectedIssueKey}
         selectedSpaceId={selectedSpaceId}
         users={bootstrap?.users ?? []}
-        onBack={() => setSelectedIssueKey(null)}
+        rovoDraft={bootstrap?.rovoDraft?.issueKey === selectedIssueKey ? bootstrap.rovoDraft : undefined}
+        onBack={() => {
+          setSelectedIssueKey(null);
+          void invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 }).then(setHistory).catch(() => undefined);
+        }}
         onSelectIssue={(key) => setSelectedIssueKey(key)}
         onMutated={() => {
           void runAnalysis(
@@ -350,7 +385,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
             </Text>
           </Stack>
           <ButtonGroup>
-            <Button appearance="subtle" isDisabled={seeding} onClick={handleSeedScenario}>
+            <Button appearance="subtle" isDisabled={seeding || !bootstrap?.projects.length} onClick={handleSeedScenario}>
               {seeding ? 'Seeding Sample Data...' : 'Seed Sample Scenario'}
             </Button>
             <Button appearance="primary" onClick={handleOpenRovoAgent}>
@@ -362,6 +397,15 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
         {errorMessage ? (
           <SectionMessage appearance="error" title="Action could not be completed">
             <Text>{errorMessage}</Text>
+          </SectionMessage>
+        ) : null}
+
+        {bootstrap && bootstrap.projects.length === 0 ? (
+          <SectionMessage appearance="information" title="Create a Jira project to try the sample handoff">
+            <Stack space="space.100">
+              <Text><Link href="/jira/projects" openNewTab>Open Jira projects</Link> and create a project, or ask a Jira admin to grant access to one.</Text>
+              <Button onClick={() => loadBootstrap(contextProjectKey)}>Check for projects</Button>
+            </Stack>
           </SectionMessage>
         ) : null}
 
@@ -493,6 +537,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
           <TabPanel>
             <HandoffPreviewTab
               analyzing={analyzing}
+              canApply={canApply}
               preview={preview}
               filterMode={filterMode}
               filteredTickets={filteredTickets}
@@ -567,6 +612,8 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
               rollbackBanner={rollbackBanner}
               onOpenWelcomeBack={handleOpenWelcomeBack}
               onSelectRollback={setRollbackTargetPlan}
+              resumingPlanId={resumingPlanId}
+              onResume={handleResumeHandoff}
             />
           </TabPanel>
         </Tabs>
@@ -608,7 +655,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
 
         {/* Preview Confirmation Modal */}
         <ModalTransition>
-          {confirmOpen && preview ? (
+          {confirmOpen && preview && canApply ? (
             <Modal onClose={() => setConfirmOpen(false)}>
               <ModalHeader>
                 <ModalTitle>Confirm Work Handoff Execution</ModalTitle>
