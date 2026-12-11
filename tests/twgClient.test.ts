@@ -1,10 +1,45 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExecutedHandoffPlan } from '../src/engine/types';
 
-const mockKvs = vi.hoisted(() => ({
-  get: vi.fn(),
-  set: vi.fn(),
-  delete: vi.fn(),
+const mockKvs = vi.hoisted(() => {
+  const store = new Map<string, unknown>();
+  return {
+    store,
+    get: vi.fn(async (key: string) => store.get(key)),
+    set: vi.fn(async (key: string, value: unknown) => {
+      store.set(key, value);
+    }),
+    delete: vi.fn(async (key: string) => {
+      store.delete(key);
+    }),
+    query: vi.fn(() => {
+      let prefix = '';
+      let limitVal = 50;
+      const builder = {
+        where: (_field: string, cond: { value?: string }) => {
+          prefix = cond?.value ?? '';
+          return builder;
+        },
+        limit: (n: number) => {
+          limitVal = n;
+          return builder;
+        },
+        cursor: () => builder,
+        getMany: async () => {
+          const results = Array.from(store.entries())
+            .filter(([k]) => k.startsWith(prefix))
+            .slice(0, limitVal)
+            .map(([key, value]) => ({ key, value }));
+          return { results, nextCursor: undefined };
+        },
+      };
+      return builder;
+    }),
+  };
+});
+
+const mockWhereConditions = vi.hoisted(() => ({
+  beginsWith: (value: string) => ({ op: 'BEGINS_WITH', value }),
 }));
 
 const mockGraph = vi.hoisted(() => ({
@@ -22,7 +57,7 @@ const mockApi = vi.hoisted(() => ({
   asUser: vi.fn(),
 }));
 
-vi.mock('@forge/kvs', () => ({ kvs: mockKvs }));
+vi.mock('@forge/kvs', () => ({ kvs: mockKvs, WhereConditions: mockWhereConditions }));
 vi.mock('@forge/teamwork-graph', () => ({ graph: mockGraph, types: {} }));
 vi.mock('../src/engine/historyStore', () => mockHistory);
 vi.mock('@forge/api', () => ({ default: mockApi }));
@@ -32,7 +67,10 @@ import {
   fetchTeamworkGraphContext,
   getPlanParticipantAccountIds,
   ingestHandoffPlansToTeamworkGraph,
+  listTwgConnectionIds,
   onTwgConnectionChangeHandler,
+  registerTwgConnection,
+  unregisterTwgConnection,
 } from '../src/engine/twgClient';
 
 function makePlan(overrides: Partial<ExecutedHandoffPlan> = {}): ExecutedHandoffPlan {
@@ -72,8 +110,14 @@ function makePlan(overrides: Partial<ExecutedHandoffPlan> = {}): ExecutedHandoff
 describe('twgClient — Teamwork Graph Read & Ingestion', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockKvs.get.mockResolvedValue([]);
-    mockKvs.set.mockResolvedValue(undefined);
+    mockKvs.store.clear();
+    mockKvs.get.mockImplementation(async (key: string) => mockKvs.store.get(key));
+    mockKvs.set.mockImplementation(async (key: string, value: unknown) => {
+      mockKvs.store.set(key, value);
+    });
+    mockKvs.delete.mockImplementation(async (key: string) => {
+      mockKvs.store.delete(key);
+    });
     mockHistory.queryHandoffPlans.mockResolvedValue({ plans: [], nextCursor: undefined });
     mockHistory.hydratePlans.mockImplementation(async (plans: ExecutedHandoffPlan[]) => plans);
     mockHistory.markPlanTwgIngested.mockResolvedValue(undefined);
@@ -277,7 +321,7 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
       connectionId: 'conn-xyz',
     });
     expect(createRes.success).toBe(true);
-    expect(mockKvs.set).toHaveBeenCalledWith('baton:twg:connections:v1', ['conn-xyz']);
+    expect(mockKvs.set).toHaveBeenCalledWith('baton:twg:conn:conn-xyz', 'conn-xyz');
     expect(mockGraph.mapUsers).not.toHaveBeenCalled();
     expect(mockGraph.setObjects).toHaveBeenCalledTimes(1);
     expect(mockGraph.setObjects).toHaveBeenCalledWith(
@@ -294,7 +338,7 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
 
     // UPDATED when all plans are already synced to conn-xyz skips setObjects and markPlanTwgIngested
     vi.clearAllMocks();
-    mockKvs.get.mockResolvedValue(['conn-xyz']);
+    mockKvs.store.set('baton:twg:conn:conn-xyz', 'conn-xyz');
     mockHistory.queryHandoffPlans.mockResolvedValue({ plans: [alreadySyncedPlan] });
     const updateRes = await onTwgConnectionChangeHandler({
       action: 'UPDATED',
@@ -305,24 +349,35 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     expect(mockHistory.markPlanTwgIngested).not.toHaveBeenCalled();
 
     // DELETED unregisters connection
-    mockKvs.get.mockResolvedValue(['conn-xyz']);
     const deleteRes = await onTwgConnectionChangeHandler({
       action: 'DELETED',
       connectionId: 'conn-xyz',
     });
     expect(deleteRes.success).toBe(true);
-    expect(mockKvs.set).toHaveBeenCalledWith('baton:twg:connections:v1', []);
+    expect(mockKvs.delete).toHaveBeenCalledWith('baton:twg:conn:conn-xyz');
 
     // UNINSTALLED also unregisters connection without backfilling
     vi.clearAllMocks();
-    mockKvs.get.mockResolvedValue(['conn-xyz']);
+    mockKvs.store.set('baton:twg:conn:conn-xyz', 'conn-xyz');
     const uninstallRes = await onTwgConnectionChangeHandler({
       action: 'UNINSTALLED',
       connectionId: 'conn-xyz',
     });
     expect(uninstallRes.success).toBe(true);
-    expect(mockKvs.set).toHaveBeenCalledWith('baton:twg:connections:v1', []);
+    expect(mockKvs.delete).toHaveBeenCalledWith('baton:twg:conn:conn-xyz');
     expect(mockGraph.setObjects).not.toHaveBeenCalled();
+  });
+
+  it('stores per-connection KVS keys so concurrent registrations never clobber each other', async () => {
+    mockKvs.store.set('baton:twg:connections:v1', ['conn-legacy']);
+    await Promise.all([registerTwgConnection('conn-a'), registerTwgConnection('conn-b')]);
+
+    const ids = await listTwgConnectionIds();
+    expect(ids.sort()).toEqual(['conn-a', 'conn-b', 'conn-legacy']);
+
+    await unregisterTwgConnection('conn-legacy');
+    const remaining = await listTwgConnectionIds();
+    expect(remaining.sort()).toEqual(['conn-a', 'conn-b']);
   });
 
   it('fetchTeamworkGraphContext aggregates multi-team collaborator weights and excludes self', async () => {

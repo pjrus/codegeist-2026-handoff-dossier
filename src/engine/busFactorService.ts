@@ -6,7 +6,7 @@ import {
   getCurrentUser,
   listAssignableUsers,
 } from './jiraClient';
-import { mapWithConcurrency } from './queryUtils';
+import { mapWithConcurrency, normalizeProjectKey } from './queryUtils';
 import {
   computeRiskScore,
   computeTeamResilienceScore,
@@ -14,6 +14,7 @@ import {
   hasTribalKnowledgeGap,
   isSoloMaintainedBy,
   rankTeamMemberBackup,
+  STRONG_BACKUP_SCORE_THRESHOLD,
 } from './scoring';
 import {
   BusFactorMemberRow,
@@ -30,10 +31,11 @@ import {
  * and computes deterministic Walk-Away Risk Scores per teammate + Unassigned bucket.
  */
 export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBusFactorReport> {
+  const normalizedProjectKey = normalizeProjectKey(projectKey);
   const [currentUser, teammates, projectScan] = await Promise.all([
     getCurrentUser(),
-    listAssignableUsers(projectKey),
-    fetchOpenIssuesForProject(projectKey, 80),
+    listAssignableUsers(normalizedProjectKey),
+    fetchOpenIssuesForProject(normalizedProjectKey, 80),
   ]);
   const {
     issues: projectIssues,
@@ -135,7 +137,7 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
       user.accountId
     );
 
-    const hasStrongBackup = Boolean(topBackup && topBackup.score >= 8);
+    const hasStrongBackup = Boolean(topBackup && topBackup.score >= STRONG_BACKUP_SCORE_THRESHOLD);
     const shareOfProjectTickets =
       totalProjectTickets > 0 ? ownedIssues.length / totalProjectTickets : 0;
 
@@ -227,7 +229,7 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
 
   return {
     generatedAt: new Date().toISOString(),
-    projectKey,
+    projectKey: normalizedProjectKey,
     teamResilienceScore,
     scannedMemberCount: nonUnassignedMembers.length,
     criticalSpofCount: members.filter((m) => m.status === 'Critical SPOF').length,

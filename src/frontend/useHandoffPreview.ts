@@ -1,8 +1,44 @@
 import { Dispatch, SetStateAction, useCallback, useMemo, useRef, useState } from 'react';
 import { invoke } from '@forge/bridge';
 import { autoBalanceAssignments, computeProjectedWorkloads } from '../engine/scoring';
-import { ExecutedHandoffPlan, HandoffPreview } from '../engine/types';
+import {
+  AnalyzedTicket,
+  ExecutedHandoffPlan,
+  HandoffPreview,
+  JiraUser,
+  TicketAssignmentSelection,
+} from '../engine/types';
 import { PreviewFilterMode } from './HandoffPreviewTab';
+
+/**
+ * Returns true when switching analysis to a different outgoing teammate so stale
+ * manager notes and leave dates never leak into another employee's handoff.
+ */
+export function shouldClearHandoffMetadata(
+  previousUserId: string | null,
+  nextUserId: string
+): boolean {
+  return Boolean(previousUserId && nextUserId && previousUserId !== nextUserId);
+}
+
+/**
+ * Builds the assignment selection payload sent to `executeHandoff`, resolving each
+ * backup owner's display name from the preview's available teammates list.
+ */
+export function buildBatchHandoffAssignments(
+  selectedTickets: AnalyzedTicket[],
+  assignments: Record<string, string>,
+  availableTeammates: JiraUser[]
+): TicketAssignmentSelection[] {
+  const teammateNameById = new Map(
+    availableTeammates.map((u) => [u.accountId, u.displayName])
+  );
+  return selectedTickets.map((t) => ({
+    issueKey: t.issue.key,
+    newAssigneeAccountId: assignments[t.issue.key],
+    newAssigneeDisplayName: teammateNameById.get(assignments[t.issue.key]),
+  }));
+}
 
 interface UseHandoffPreviewOptions {
   selectedUserId: string;
@@ -36,6 +72,13 @@ export function useHandoffPreview({
   const [executionResult, setExecutionResult] = useState<ExecutedHandoffPlan | null>(null);
 
   const analysisRequestIdRef = useRef(0);
+  const lastAnalyzedUserRef = useRef<string | null>(null);
+
+  const clearHandoffMetadata = useCallback(() => {
+    setHandoffNotes('');
+    setLeaveStartDate('');
+    setReturnDate('');
+  }, []);
 
   const runAnalysis = useCallback(
     async (
@@ -46,6 +89,10 @@ export function useHandoffPreview({
       const targetUser = accountIdOverride ?? selectedUserId;
       const targetProject = projectKeyOverride ?? selectedProjectKey;
       if (!targetUser) return;
+
+      if (shouldClearHandoffMetadata(lastAnalyzedUserRef.current, targetUser)) {
+        clearHandoffMetadata();
+      }
 
       const reqId = ++analysisRequestIdRef.current;
       setAnalyzing(true);
@@ -59,6 +106,7 @@ export function useHandoffPreview({
           projectKey: targetProject || undefined,
         });
         if (reqId !== analysisRequestIdRef.current) return;
+        lastAnalyzedUserRef.current = result.outgoingUser.accountId;
         setPreview(result);
 
         const initialAssignments: Record<string, string> = {};
@@ -82,7 +130,7 @@ export function useHandoffPreview({
         }
       }
     },
-    [selectedUserId, selectedProjectKey, setErrorMessage]
+    [selectedUserId, selectedProjectKey, setErrorMessage, clearHandoffMetadata]
   );
 
   const selectedTickets = useMemo(() => {
@@ -171,14 +219,11 @@ export function useHandoffPreview({
     setExecuting(true);
     setErrorMessage(null);
     try {
-      const teammateNameById = new Map(
-        preview.availableTeammates.map((u) => [u.accountId, u.displayName])
+      const chosen = buildBatchHandoffAssignments(
+        selectedTickets,
+        assignments,
+        preview.availableTeammates
       );
-      const chosen = selectedTickets.map((t) => ({
-        issueKey: t.issue.key,
-        newAssigneeAccountId: assignments[t.issue.key],
-        newAssigneeDisplayName: teammateNameById.get(assignments[t.issue.key]),
-      }));
 
       const plan = await invoke<ExecutedHandoffPlan>('executeHandoff', {
         outgoingAccountId: preview.outgoingUser.accountId,
@@ -192,6 +237,9 @@ export function useHandoffPreview({
 
       setExecutionResult(plan);
       setSelectedKeys({});
+      if (plan.reassignedCount > 0) {
+        clearHandoffMetadata();
+      }
       const [refreshedHistory] = await Promise.all([
         invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 }),
         runAnalysis(preview.outgoingUser.accountId, preview.projectKey ?? '', true),
@@ -211,6 +259,7 @@ export function useHandoffPreview({
     leaveStartDate,
     returnDate,
     runAnalysis,
+    clearHandoffMetadata,
     setHistory,
     setErrorMessage,
   ]);

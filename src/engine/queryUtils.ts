@@ -6,6 +6,30 @@ export function normalizeIssueKey(issueKey: string): string {
 }
 
 /**
+ * Normalizes an optional Jira project key for case-insensitive comparisons and storage.
+ */
+export function normalizeProjectKey(projectKey?: string): string | undefined {
+  const trimmed = projectKey?.trim();
+  return trimmed ? trimmed.toUpperCase() : undefined;
+}
+
+/**
+ * Safely coerces an untrusted pagination limit into [min, max], falling back to defaultLimit
+ * when the value is missing, non-numeric, or non-finite (e.g. NaN / Infinity).
+ */
+export function clampLimit(
+  value: unknown,
+  defaultLimit: number,
+  min = 1,
+  max = 50
+): number {
+  if (value === undefined || value === null || value === '') return defaultLimit;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return defaultLimit;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+/**
  * Escapes backslashes and double quotes for safe interpolation inside quoted JQL/CQL literals.
  */
 export function escapeQueryLiteral(value: string): string {

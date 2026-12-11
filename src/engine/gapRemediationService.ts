@@ -11,7 +11,7 @@ import {
   postJiraComment,
   resolveAbsoluteSiteUrl,
 } from './jiraClient';
-import { mapWithConcurrency } from './queryUtils';
+import { mapWithConcurrency, normalizeIssueKey } from './queryUtils';
 import {
   BulkDraftRunbooksResult,
   ConfluencePageContinuity,
@@ -85,8 +85,11 @@ export async function bulkDraftAndLinkRunbooks(params: {
   spaceId: string;
 }): Promise<BulkDraftRunbooksResult> {
   const MAX_BULK_RUNBOOKS = 10;
-  const batchKeys = params.issueKeys.slice(0, MAX_BULK_RUNBOOKS);
-  const skippedCount = Math.max(0, params.issueKeys.length - batchKeys.length);
+  const uniqueKeys = Array.from(
+    new Set(params.issueKeys.map(normalizeIssueKey).filter(Boolean))
+  );
+  const batchKeys = uniqueKeys.slice(0, MAX_BULK_RUNBOOKS);
+  const skippedCount = Math.max(0, uniqueKeys.length - batchKeys.length);
   const succeeded: Array<{ issueKey: string; pageTitle: string; pageUrl: string }> = [];
   const failed: Array<{ issueKey: string; error: string }> = [];
   const siteBaseUrl = await getSiteBaseUrl();

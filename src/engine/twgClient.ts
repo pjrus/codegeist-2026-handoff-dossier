@@ -1,12 +1,18 @@
 import api from '@forge/api';
-import { kvs } from '@forge/kvs';
+import { kvs, WhereConditions } from '@forge/kvs';
 import { graph, types as twgTypes } from '@forge/teamwork-graph';
 import { hydratePlans, markPlanTwgIngested, queryHandoffPlans } from './historyStore';
 import { mapWithConcurrency } from './queryUtils';
 import { ExecutedHandoffPlan, TwgCollaborationEdge } from './types';
 
-const TWG_CONNECTIONS_KEY = 'baton:twg:connections:v1';
+const TWG_CONNECTION_PREFIX = 'baton:twg:conn:';
+const LEGACY_TWG_CONNECTIONS_KEY = 'baton:twg:connections:v1';
 const TWG_INGEST_BATCH_SIZE = 100;
+
+function buildTwgConnectionKey(connectionId: string): string {
+  const safeId = connectionId.trim().replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, 128);
+  return `${TWG_CONNECTION_PREFIX}${safeId}`;
+}
 
 /**
  * Everyone who is allowed to see a handoff plan in Baton: outgoing owner, executor,
@@ -204,31 +210,76 @@ export interface TwgConnectionChangeRequest {
 }
 
 export async function listTwgConnectionIds(): Promise<string[]> {
+  const ids = new Set<string>();
   try {
-    const stored = (await kvs.get(TWG_CONNECTIONS_KEY)) as string[] | undefined;
-    if (!Array.isArray(stored)) return [];
-    return stored.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+    let cursor: string | undefined;
+    for (let page = 0; page < 5; page++) {
+      let query = kvs
+        .query()
+        .where('key', WhereConditions.beginsWith(TWG_CONNECTION_PREFIX))
+        .limit(50);
+      if (cursor) {
+        query = query.cursor(cursor);
+      }
+      const res = await query.getMany();
+      for (const entry of res.results ?? []) {
+        const val = entry.value;
+        if (typeof val === 'string' && val.trim().length > 0) {
+          ids.add(val.trim());
+        }
+      }
+      if (!res.nextCursor) break;
+      cursor = res.nextCursor;
+    }
   } catch (err) {
-    console.warn('Baton: unable to read TWG connector connections from KVS', err);
-    return [];
+    console.warn('Baton: unable to query per-connection TWG keys from KVS', err);
   }
+
+  // Backwards-compatible read of legacy single-key connection array
+  try {
+    const legacy = (await kvs.get(LEGACY_TWG_CONNECTIONS_KEY)) as string[] | undefined;
+    if (Array.isArray(legacy)) {
+      for (const id of legacy) {
+        if (typeof id === 'string' && id.trim().length > 0) {
+          ids.add(id.trim());
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Baton: unable to read legacy TWG connector connections from KVS', err);
+  }
+
+  return Array.from(ids);
 }
 
 export async function registerTwgConnection(connectionId: string): Promise<string[]> {
   const trimmed = connectionId.trim();
   if (!trimmed) return listTwgConnectionIds();
-  const existing = await listTwgConnectionIds();
-  const next = existing.includes(trimmed) ? existing : [...existing, trimmed];
-  await kvs.set(TWG_CONNECTIONS_KEY, next);
-  return next;
+  // Write per-connection key so concurrent onConnectionChange events never overwrite each other
+  await kvs.set(buildTwgConnectionKey(trimmed), trimmed);
+  return listTwgConnectionIds();
 }
 
 export async function unregisterTwgConnection(connectionId: string): Promise<string[]> {
   const trimmed = connectionId.trim();
-  const existing = await listTwgConnectionIds();
-  const next = existing.filter((id) => id !== trimmed);
-  await kvs.set(TWG_CONNECTIONS_KEY, next);
-  return next;
+  if (trimmed) {
+    await kvs.delete(buildTwgConnectionKey(trimmed));
+    // Clean up legacy single-key array if present
+    try {
+      const legacy = (await kvs.get(LEGACY_TWG_CONNECTIONS_KEY)) as string[] | undefined;
+      if (Array.isArray(legacy) && legacy.includes(trimmed)) {
+        const remaining = legacy.filter((id) => id !== trimmed);
+        if (remaining.length > 0) {
+          await kvs.set(LEGACY_TWG_CONNECTIONS_KEY, remaining);
+        } else {
+          await kvs.delete(LEGACY_TWG_CONNECTIONS_KEY);
+        }
+      }
+    } catch {
+      // Non-fatal legacy cleanup
+    }
+  }
+  return listTwgConnectionIds();
 }
 
 function resolvePlanStatusLabel(plan: ExecutedHandoffPlan): 'rolled-back' | 'reclaimed' | 'active' {

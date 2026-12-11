@@ -19,6 +19,11 @@ import {
   TagGroup,
   Text,
 } from '@forge/react';
+import {
+  aggregateBackupCandidates,
+  computeWalkAwayRiskScore,
+  STRONG_BACKUP_SCORE_THRESHOLD,
+} from '../engine/scoring';
 import { BusFactorMemberRow, HandoffPreview } from '../engine/types';
 import { openBatonRovoAgent } from './rovoHelper';
 import { RovoFallbackModal } from './RovoFallbackModal';
@@ -102,48 +107,10 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
   // Aggregate ranked backup owners across all of the teammate's analyzed tickets
   const rankedBackups = useMemo(() => {
     if (!detail || detail.singleUserMode) return [];
-    const byId = new Map<
-      string,
-      {
-        accountId: string;
-        displayName: string;
-        totalScore: number;
-        ticketMatches: number;
-        currentWip: number;
-        reasons: Set<string>;
-      }
-    >();
-
-    for (const ticket of detail.tickets) {
-      for (const cand of ticket.recommendedReplacements) {
-        const existing = byId.get(cand.accountId);
-        if (existing) {
-          existing.totalScore += cand.score;
-          existing.ticketMatches += 1;
-          for (const r of cand.reasons) existing.reasons.add(r);
-        } else {
-          byId.set(cand.accountId, {
-            accountId: cand.accountId,
-            displayName: cand.displayName,
-            totalScore: cand.score,
-            ticketMatches: 1,
-            currentWip: cand.currentWip,
-            reasons: new Set(cand.reasons),
-          });
-        }
-      }
-    }
-
-    return Array.from(byId.values())
-      .map((entry) => ({
-        accountId: entry.accountId,
-        displayName: entry.displayName,
-        avgScore: Math.round(entry.totalScore / Math.max(1, entry.ticketMatches)),
-        currentWip: entry.currentWip,
-        reasons: Array.from(entry.reasons).slice(0, 4),
-      }))
-      .sort((a, b) => b.avgScore - a.avgScore || a.currentWip - b.currentWip)
-      .slice(0, 5);
+    return aggregateBackupCandidates(
+      detail.tickets.map((t) => t.recommendedReplacements),
+      5
+    );
   }, [detail]);
 
   const effectiveMember = useMemo<BusFactorMemberRow>(() => {
@@ -152,16 +119,45 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
       .filter((t) => t.hasTribalKnowledgeGap)
       .map((t) => t.issue.key);
     const soloDocTitles = detail.soloDocs.map((d) => d.title);
-    return {
-      ...member,
+    const blockedOrBlockingCount = detail.tickets.filter((t) =>
+      t.issue.links.some((l) => l.isBlocker)
+    ).length;
+    const hasStrongBackup = Boolean(
+      rankedBackups[0] && rankedBackups[0].avgScore >= STRONG_BACKUP_SCORE_THRESHOLD
+    );
+    // Preserve the project workload-share signal from the Radar scan if it was present
+    const shareMatch = member.riskBreakdown
+      .map((f) => f.label.match(/^Owns (\d+)% of project workload$/))
+      .find(Boolean);
+    const shareOfProjectTickets = shareMatch ? Number(shareMatch[1]) / 100 : 0;
+    const totalProjectTickets = shareMatch ? 3 : 0;
+
+    const { walkAwayRiskScore, status, riskDrivers, riskBreakdown } = computeWalkAwayRiskScore({
       openTicketCount: detail.totalOpenTickets,
       criticalOrHighCount: detail.criticalOrHighRiskCount,
+      blockedOrBlockingCount,
+      undocumentedTicketCount: undocumentedTicketKeys.length,
+      soloMaintainedDocCount: soloDocTitles.length,
+      hasStrongBackup,
+      shareOfProjectTickets,
+      totalProjectTickets,
+    });
+
+    return {
+      ...member,
+      walkAwayRiskScore,
+      status,
+      riskDrivers,
+      riskBreakdown,
+      openTicketCount: detail.totalOpenTickets,
+      criticalOrHighCount: detail.criticalOrHighRiskCount,
+      blockedOrBlockingCount,
       undocumentedTicketCount: undocumentedTicketKeys.length,
       soloMaintainedDocCount: soloDocTitles.length,
       undocumentedTicketKeys,
       soloDocTitles,
     };
-  }, [detail, member]);
+  }, [detail, member, rankedBackups]);
 
   const openTicketCount = effectiveMember.openTicketCount;
   const criticalOrHighCount = effectiveMember.criticalOrHighCount;
@@ -367,9 +363,9 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
             <Inline spread="space-between" alignBlock="center">
               <Stack space="space.050">
                 <Inline space="space.100" alignBlock="center">
-                  <Heading as="h2">{member.displayName}</Heading>
-                  <Lozenge appearance={statusAppearance(member.status)} isBold>
-                    {member.status}
+                  <Heading as="h2">{effectiveMember.displayName}</Heading>
+                  <Lozenge appearance={statusAppearance(effectiveMember.status)} isBold>
+                    {effectiveMember.status}
                   </Lozenge>
                 </Inline>
                 <Text>
@@ -378,12 +374,12 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
               </Stack>
               <Stack space="space.050">
                 <Text>Walk-Away Risk</Text>
-                <Heading as="h2">{`${member.walkAwayRiskScore}/100`}</Heading>
+                <Heading as="h2">{`${effectiveMember.walkAwayRiskScore}/100`}</Heading>
               </Stack>
             </Inline>
             <ProgressBar
-              value={member.walkAwayRiskScore / 100}
-              appearance={member.walkAwayRiskScore >= 70 ? 'default' : 'success'}
+              value={effectiveMember.walkAwayRiskScore / 100}
+              appearance={effectiveMember.walkAwayRiskScore >= 70 ? 'default' : 'success'}
             />
           </Stack>
         </Box>
@@ -420,11 +416,11 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
         <Box xcss={cardRowStyle}>
           <Stack space="space.150">
             <Heading as="h3">Walk-Away Risk Score Breakdown</Heading>
-            {member.riskBreakdown.length === 0 ? (
+            {effectiveMember.riskBreakdown.length === 0 ? (
               <Text>No elevated continuity risk factors detected for this teammate.</Text>
             ) : (
               <TagGroup>
-                {member.riskBreakdown.map((factor) => (
+                {effectiveMember.riskBreakdown.map((factor) => (
                   <Tag
                     key={factor.label}
                     text={
@@ -433,9 +429,9 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
                         : factor.label
                     }
                     color={
-                      member.walkAwayRiskScore >= 70
+                      effectiveMember.walkAwayRiskScore >= 70
                         ? 'redLight'
-                        : member.walkAwayRiskScore >= 40
+                        : effectiveMember.walkAwayRiskScore >= 40
                           ? 'yellowLight'
                           : 'standard'
                     }

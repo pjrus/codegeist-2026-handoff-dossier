@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@forge/bridge';
 import {
   Box,
@@ -62,9 +62,10 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
   const [ackError, setAckError] = useState<string | null>(null);
   const [recommendationsLoaded, setRecommendationsLoaded] = useState(false);
   const [loadingRecommendations, setLoadingRecommendations] = useState(false);
+  const requestIdRef = useRef(0);
 
   useEffect(() => {
-    let active = true;
+    const reqId = ++requestIdRef.current;
     const load = async () => {
       setLoading(true);
       setError(null);
@@ -78,35 +79,40 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
           issueKey,
           includeRecommendations: false,
         });
-        if (active) setData(res);
+        if (reqId === requestIdRef.current) setData(res);
       } catch (err) {
-        if (active) {
+        if (reqId === requestIdRef.current) {
           setError(err instanceof Error ? err.message : 'Unable to load continuity card.');
         }
       } finally {
-        if (active) setLoading(false);
+        if (reqId === requestIdRef.current) setLoading(false);
       }
     };
     void load();
     return () => {
-      active = false;
+      requestIdRef.current += 1;
     };
   }, [issueKey]);
 
   const handleLoadRecommendations = async () => {
     if (loadingRecommendations) return;
+    const reqId = ++requestIdRef.current;
     setLoadingRecommendations(true);
     try {
       const res = await invoke<TicketBriefResponse>('getTicketBrief', {
         issueKey,
         includeRecommendations: true,
       });
+      if (reqId !== requestIdRef.current) return;
       setData(res);
       setRecommendationsLoaded(true);
     } catch (err) {
+      if (reqId !== requestIdRef.current) return;
       setError(err instanceof Error ? err.message : 'Unable to rank backup owners.');
     } finally {
-      setLoadingRecommendations(false);
+      if (reqId === requestIdRef.current) {
+        setLoadingRecommendations(false);
+      }
     }
   };
 
@@ -118,6 +124,7 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
 
   const handleAcknowledgeHandoff = async () => {
     if (!data?.activeHandoff || acknowledging) return;
+    const reqId = requestIdRef.current;
     setAcknowledging(true);
     setAckError(null);
     try {
@@ -125,6 +132,7 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
         issueKey,
         planId: data.activeHandoff.planId,
       });
+      if (reqId !== requestIdRef.current) return;
       setData((prev) =>
         prev && prev.activeHandoff
           ? {
@@ -138,11 +146,14 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
           : prev
       );
     } catch (err) {
+      if (reqId !== requestIdRef.current) return;
       setAckError(
         err instanceof Error ? err.message : 'Unable to acknowledge handoff. Please try again.'
       );
     } finally {
-      setAcknowledging(false);
+      if (reqId === requestIdRef.current) {
+        setAcknowledging(false);
+      }
     }
   };
 

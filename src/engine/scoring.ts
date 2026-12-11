@@ -484,9 +484,72 @@ export function computeWalkAwayRiskScore(params: {
   return { walkAwayRiskScore: clamped, status, riskDrivers, riskBreakdown };
 }
 
+export const STRONG_BACKUP_SCORE_THRESHOLD = 6;
+
+export interface AggregatedBackupCandidate {
+  accountId: string;
+  displayName: string;
+  avgScore: number;
+  currentWip: number;
+  reasons: string[];
+}
+
+/**
+ * Aggregates per-ticket ReplacementCandidate rankings across multiple issues into a single
+ * ranked backup list using average familiarity score, WIP tie-breaking, and deduplicated reasons.
+ */
+export function aggregateBackupCandidates(
+  perTicketCandidates: ReplacementCandidate[][],
+  maxResults = 5
+): AggregatedBackupCandidate[] {
+  const byId = new Map<
+    string,
+    {
+      accountId: string;
+      displayName: string;
+      totalScore: number;
+      ticketMatches: number;
+      currentWip: number;
+      reasons: Set<string>;
+    }
+  >();
+
+  for (const candidates of perTicketCandidates) {
+    for (const cand of candidates) {
+      const existing = byId.get(cand.accountId);
+      if (existing) {
+        existing.totalScore += cand.score;
+        existing.ticketMatches += 1;
+        for (const r of cand.reasons) existing.reasons.add(r);
+      } else {
+        byId.set(cand.accountId, {
+          accountId: cand.accountId,
+          displayName: cand.displayName,
+          totalScore: cand.score,
+          ticketMatches: 1,
+          currentWip: cand.currentWip,
+          reasons: new Set(cand.reasons),
+        });
+      }
+    }
+  }
+
+  return Array.from(byId.values())
+    .map((entry) => ({
+      accountId: entry.accountId,
+      displayName: entry.displayName,
+      avgScore: Math.round(entry.totalScore / Math.max(1, entry.ticketMatches)),
+      currentWip: entry.currentWip,
+      reasons: Array.from(entry.reasons).slice(0, 4),
+    }))
+    .sort((a, b) => b.avgScore - a.avgScore || a.currentWip - b.currentWip)
+    .slice(0, maxResults);
+}
+
 /**
  * Ranks backup candidates across ALL of a teammate's open issues (for Bus Factor Radar),
- * aggregating comment collaboration across their entire workload plus WIP balance.
+ * reusing `rankReplacementCandidates` + `aggregateBackupCandidates` so Radar and
+ * Member Continuity Profile share one consistent scoring scale.
  */
 export function rankTeamMemberBackup(
   ownedIssues: JiraIssueSnapshot[],
@@ -497,47 +560,23 @@ export function rankTeamMemberBackup(
   const candidates = teamMembers.filter((m) => m.accountId !== ownerAccountId);
   if (candidates.length === 0 || ownedIssues.length === 0) return undefined;
 
-  const commentsByAccount = new Map<string, number>();
-  const issuesByAccount = new Map<string, number>();
-
-  for (const issue of ownedIssues) {
-    const issueCollaborators = new Set<string>();
-    if (issue.reporter?.accountId) {
-      issueCollaborators.add(issue.reporter.accountId);
-    }
-    for (const c of issue.comments) {
-      if (!c.authorAccountId) continue;
-      commentsByAccount.set(
-        c.authorAccountId,
-        (commentsByAccount.get(c.authorAccountId) ?? 0) + 1
-      );
-      issueCollaborators.add(c.authorAccountId);
-    }
-    for (const accountId of issueCollaborators) {
-      issuesByAccount.set(accountId, (issuesByAccount.get(accountId) ?? 0) + 1);
-    }
-  }
-
-  const scored = candidates.map((member) => {
-    const totalComments = commentsByAccount.get(member.accountId) ?? 0;
-    const issuesCollaboratedOn = issuesByAccount.get(member.accountId) ?? 0;
-    const currentWip = wipByAccountId[member.accountId] ?? 0;
-    const wipPenalty = Math.min(10, Math.floor(currentWip / 2));
-    const rawScore = totalComments * 4 + issuesCollaboratedOn * 3;
-    const score = Math.max(0, rawScore - wipPenalty);
-    return {
-      accountId: member.accountId,
-      displayName: member.displayName,
-      score,
-      currentWip,
-    };
-  });
-
-  scored.sort((a, b) => b.score - a.score || a.currentWip - b.currentWip);
-  const top = scored[0];
+  const collaboratorIndex = buildProjectCollaboratorIndex(ownedIssues);
+  const perTicket = ownedIssues.map((issue) =>
+    rankReplacementCandidates(
+      issue,
+      [],
+      ownedIssues,
+      candidates,
+      [],
+      wipByAccountId,
+      ownerAccountId,
+      { collaboratorIndex }
+    )
+  );
+  const top = aggregateBackupCandidates(perTicket, 1)[0];
   // Require at least one positive collaboration signal (> 0) before recommending as a matched backup
-  if (!top || top.score <= 0) return undefined;
-  return { accountId: top.accountId, displayName: top.displayName, score: top.score };
+  if (!top || top.avgScore <= 0) return undefined;
+  return { accountId: top.accountId, displayName: top.displayName, score: top.avgScore };
 }
 
 /**

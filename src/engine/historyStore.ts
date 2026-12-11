@@ -1,5 +1,5 @@
 import { kvs, WhereConditions } from '@forge/kvs';
-import { mapWithConcurrency, normalizeIssueKey } from './queryUtils';
+import { clampLimit, mapWithConcurrency, normalizeIssueKey } from './queryUtils';
 import { ExecutedHandoffPlan, HandoffAcknowledgment } from './types';
 
 const PLAN_KEY_PREFIX = 'baton:plan:';
@@ -136,7 +136,7 @@ export async function queryHandoffPlans(options?: {
   limit?: number;
   cursor?: string;
 }): Promise<HandoffPlanPage> {
-  const pageSize = Math.max(1, Math.min(50, options?.limit ?? 50));
+  const pageSize = clampLimit(options?.limit, 50, 1, 50);
   const plansById = new Map<string, ExecutedHandoffPlan>();
   let nextCursor: string | undefined;
 

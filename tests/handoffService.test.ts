@@ -4,7 +4,11 @@ import {
   buildConfluenceUrl,
   escapeQueryLiteral,
 } from '../src/engine/queryUtils';
-import { computeRiskScore, isHighOrActiveIssue } from '../src/engine/scoring';
+import {
+  computeRiskScore,
+  isHighOrActiveIssue,
+  STRONG_BACKUP_SCORE_THRESHOLD,
+} from '../src/engine/scoring';
 import { ExecutedHandoffPlan, JiraIssueSnapshot, JiraUser } from '../src/engine/types';
 
 const mockJira = vi.hoisted(() => ({
@@ -399,7 +403,7 @@ describe('Handoff service orchestration', () => {
     expect(alexRow).toBeDefined();
     expect(alexRow?.undocumentedTicketKeys).toEqual(['REL-1']);
     expect(alexRow?.topBackup?.accountId).toBe('acc-maya');
-    expect(alexRow?.topBackup?.score).toBeGreaterThanOrEqual(8);
+    expect(alexRow?.topBackup?.score).toBeGreaterThanOrEqual(STRONG_BACKUP_SCORE_THRESHOLD);
   });
 
   it('reports selective handoff totalTickets as executedTickets.length instead of totalOpenTickets', async () => {
@@ -2058,5 +2062,63 @@ describe('Handoff service orchestration', () => {
       'REL-88',
       expect.stringContaining('Reassigned from Unassigned to Maya Chen')
     );
+  });
+
+  it('normalizes lowercase projectKey during batch handoff and visibility checks', async () => {
+    const issue = makeIssue({ key: 'REL-99', projectKey: 'REL', assignee: alex });
+    mockJira.getCurrentUser.mockResolvedValue(alex);
+    mockJira.fetchIssuesByKeys.mockResolvedValue([issue]);
+    mockJira.listAssignableUsers.mockResolvedValue([alex, maya]);
+    mockJira.reassignJiraIssue.mockResolvedValue(undefined);
+    mockJira.postJiraComment.mockResolvedValue(undefined);
+
+    const plan = await executeBatchHandoff({
+      outgoingAccountId: alex.accountId,
+      projectKey: 'rel',
+      assignments: [{ issueKey: 'REL-99', newAssigneeAccountId: maya.accountId }],
+    });
+
+    expect(plan.projectKey).toBe('REL');
+    expect(plan.reassignedCount).toBe(1);
+
+    // Non-participant with access to REL can still view a plan stored with lowercase projectKey
+    const bystander: JiraUser = { accountId: 'acc-bystander', displayName: 'Jordan Lee' };
+    mockJira.getCurrentUser.mockResolvedValue(bystander);
+    mockJira.listJiraProjects.mockResolvedValue([{ id: '1', key: 'REL', name: 'Baton' }]);
+    mockHistory.queryHandoffPlans.mockResolvedValue({
+      plans: [{ ...plan, projectKey: 'rel' }],
+      nextCursor: undefined,
+    });
+    const visible = await listHandoffHistory(10);
+    expect(visible).toHaveLength(1);
+    expect(visible[0].id).toBe(plan.id);
+  });
+
+  it('clamps NaN and non-numeric history limits safely without scanning all pages', async () => {
+    mockJira.getCurrentUser.mockResolvedValue(alex);
+    mockJira.listJiraProjects.mockResolvedValue([{ id: '1', key: 'REL', name: 'Baton' }]);
+    const manyPlans = Array.from({ length: 15 }, (_, idx) => ({
+      id: `plan-${idx}`,
+      executedAt: `2026-12-10T10:${String(idx).padStart(2, '0')}:00.000Z`,
+      executedByAccountId: alex.accountId,
+      outgoingAccountId: alex.accountId,
+      outgoingDisplayName: alex.displayName,
+      projectKey: 'REL',
+      totalTickets: 1,
+      reassignedCount: 1,
+      criticalOrHighRiskCount: 0,
+      tribalKnowledgeGapCount: 0,
+      twgIngested: false,
+      tickets: [],
+    }));
+    mockHistory.queryHandoffPlans.mockResolvedValue({
+      plans: manyPlans,
+      nextCursor: 'cursor-page-2',
+    });
+
+    const result = await listHandoffHistory(Number.NaN);
+    expect(result).toHaveLength(10);
+    // Stopped on page 1 instead of looping through all 8 scan pages
+    expect(mockHistory.queryHandoffPlans).toHaveBeenCalledTimes(1);
   });
 });

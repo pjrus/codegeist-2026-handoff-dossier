@@ -19,7 +19,12 @@ import {
   postJiraComment,
   reassignJiraIssue,
 } from './jiraClient';
-import { mapWithConcurrency, normalizeIssueKey } from './queryUtils';
+import {
+  clampLimit,
+  mapWithConcurrency,
+  normalizeIssueKey,
+  normalizeProjectKey,
+} from './queryUtils';
 import {
   getPlanParticipantAccountIds,
   ingestHandoffPlansToTeamworkGraph,
@@ -50,13 +55,14 @@ export function canUserViewPlan(
   if (isPlanParticipant(plan, userAccountId)) {
     return true;
   }
-  if (plan.projectKey) {
-    return visibleProjectKeys.has(plan.projectKey);
+  const normalizedPlanProject = normalizeProjectKey(plan.projectKey);
+  if (normalizedPlanProject) {
+    return visibleProjectKeys.has(normalizedPlanProject);
   }
   const ticketProjects = Array.from(
     new Set(
       plan.tickets
-        .map((t) => t.issueKey.split('-')[0])
+        .map((t) => normalizeProjectKey(t.issueKey.split('-')[0]))
         .filter((k): k is string => Boolean(k))
     )
   );
@@ -98,7 +104,7 @@ export async function listVisibleHandoffHistory(
   visibleProjectKeys: Set<string>,
   firstPage?: HandoffPlanPage
 ): Promise<ExecutedHandoffPlan[]> {
-  const capped = Math.max(1, Math.min(50, limit));
+  const capped = clampLimit(limit, 10, 1, 50);
   const visible: ExecutedHandoffPlan[] = [];
   const seenIds = new Set<string>();
   let cursor: string | undefined;
@@ -137,7 +143,9 @@ export async function listHandoffHistory(limit = 10): Promise<ExecutedHandoffPla
     listJiraProjects().catch(() => []),
     queryHandoffPlans({ limit: HISTORY_SCAN_PAGE_SIZE }),
   ]);
-  const visibleProjectKeys = new Set(visibleProjects.map((p) => p.key));
+  const visibleProjectKeys = new Set(
+    visibleProjects.map((p) => normalizeProjectKey(p.key)).filter((k): k is string => Boolean(k))
+  );
   return listVisibleHandoffHistory(limit, currentUser.accountId, visibleProjectKeys, firstPage);
 }
 
@@ -371,7 +379,9 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
       getCurrentUser(),
       listJiraProjects().catch(() => []),
     ]);
-    const visibleProjectKeys = new Set(visibleProjects.map((p) => p.key));
+    const visibleProjectKeys = new Set(
+      visibleProjects.map((p) => normalizeProjectKey(p.key)).filter((k): k is string => Boolean(k))
+    );
     if (!canUserViewPlan(plan, currentUser.accountId, visibleProjectKeys)) {
       throw new Error(`You do not have permission to view handoff plan ${plan.id}.`);
     }

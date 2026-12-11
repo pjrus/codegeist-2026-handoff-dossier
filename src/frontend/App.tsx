@@ -523,6 +523,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
           {/* Tab 2: Proactive Bus Factor Radar */}
           <TabPanel>
             <BusFactorTab
+              isActive={activeTab === 1}
               projectKey={selectedProjectKey}
               projects={bootstrap?.projects ?? []}
               selectedMember={selectedBusFactorMember}

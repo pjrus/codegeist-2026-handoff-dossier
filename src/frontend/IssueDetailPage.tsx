@@ -226,7 +226,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
     return buildContinuityBriefText(data.analyzed, outgoingUser, incomingName, handoffNotes);
   }, [data, selectedBackupId, handoffNotes, users]);
 
-  if (!error && (loading || !data || data.analyzed.issue.key !== issueKey)) {
+  if (!error && (loading || !data)) {
     return (
       <Box xcss={studioContainerStyle}>
         <Stack space="space.200">

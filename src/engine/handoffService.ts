@@ -36,7 +36,7 @@ import {
   hasTribalKnowledgeGap,
   rankReplacementCandidates,
 } from './scoring';
-import { mapWithConcurrency, normalizeIssueKey } from './queryUtils';
+import { mapWithConcurrency, normalizeIssueKey, normalizeProjectKey } from './queryUtils';
 import { fetchTeamworkGraphContext, ingestHandoffPlansToTeamworkGraph } from './twgClient';
 import {
   ActiveTicketHandoff,
@@ -166,10 +166,11 @@ export async function analyzeUserHandoff(
       ? currentUser.accountId
       : requestedAccountId;
 
+  const normalizedProjectKey = normalizeProjectKey(projectKey);
   const [issueSearch, teammates, wipByAccountId, confluenceResult, twgContext] = await Promise.all([
-    fetchOpenIssuesForUser(outgoingAccountId, projectKey),
-    listAssignableUsers(projectKey),
-    countOpenWipByAssignee(projectKey),
+    fetchOpenIssuesForUser(outgoingAccountId, normalizedProjectKey),
+    listAssignableUsers(normalizedProjectKey),
+    countOpenWipByAssignee(normalizedProjectKey),
     fetchConfluencePagesForUser(outgoingAccountId),
     fetchTeamworkGraphContext(outgoingAccountId),
   ]);
@@ -242,7 +243,7 @@ export async function analyzeUserHandoff(
   return {
     generatedAt: new Date().toISOString(),
     outgoingUser,
-    projectKey,
+    projectKey: normalizedProjectKey,
     totalOpenTickets: analyzedTickets.length,
     criticalOrHighRiskCount,
     tribalKnowledgeGapCount: gaps.filter((g) => g.kind === 'undocumented_ticket').length,
@@ -542,9 +543,10 @@ async function buildLightweightExecutionPreview(
     .filter((s) => Boolean(s.newAssigneeAccountId) && Boolean(s.issueKey?.trim()))
     .map((s) => normalizeIssueKey(s.issueKey));
 
+  const normalizedProjectKey = normalizeProjectKey(input.projectKey);
   const [fetchedIssues, teammates, confluenceResult] = await Promise.all([
     fetchIssuesByKeys(requestedKeys, { includeRemoteLinks: true }),
-    listAssignableUsers(input.projectKey),
+    listAssignableUsers(normalizedProjectKey),
     input.spaceId
       ? fetchConfluencePagesForUser(outgoingAccountId)
       : Promise.resolve({ available: false, pages: [] as ConfluencePageSnapshot[] }),
@@ -554,7 +556,7 @@ async function buildLightweightExecutionPreview(
     (issue) =>
       issue.statusCategory.toLowerCase() !== 'done' &&
       (!issue.assignee?.accountId || issue.assignee.accountId === outgoingAccountId) &&
-      (!input.projectKey || issue.projectKey === input.projectKey)
+      (!normalizedProjectKey || normalizeProjectKey(issue.projectKey) === normalizedProjectKey)
   );
 
   const outgoingUser =
@@ -591,7 +593,7 @@ async function buildLightweightExecutionPreview(
   return {
     generatedAt: new Date().toISOString(),
     outgoingUser,
-    projectKey: input.projectKey,
+    projectKey: normalizedProjectKey,
     totalOpenTickets: analyzedTickets.length,
     criticalOrHighRiskCount: analyzedTickets.filter(
       (t) => t.riskLevel === 'Critical' || t.riskLevel === 'High'
@@ -700,7 +702,7 @@ export async function executeBatchHandoff(
       executedByAccountId: executor.accountId,
       outgoingAccountId: preview.outgoingUser.accountId,
       outgoingDisplayName: preview.outgoingUser.displayName,
-      projectKey: input.projectKey,
+      projectKey: preview.projectKey,
       totalTickets: executedTickets.length,
       reassignedCount: 0,
       criticalOrHighRiskCount: selectedCriticalOrHigh,
@@ -741,7 +743,7 @@ export async function executeBatchHandoff(
     executedByAccountId: executor.accountId,
     outgoingAccountId: preview.outgoingUser.accountId,
     outgoingDisplayName: preview.outgoingUser.displayName,
-    projectKey: input.projectKey,
+    projectKey: preview.projectKey,
     totalTickets: executedTickets.length,
     reassignedCount,
     criticalOrHighRiskCount: selectedCriticalOrHigh,

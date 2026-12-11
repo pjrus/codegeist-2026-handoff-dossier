@@ -49,6 +49,7 @@ import {
 } from './styles';
 
 interface BusFactorTabProps {
+  isActive: boolean;
   projectKey: string;
   projects: JiraProjectSummary[];
   selectedMember: BusFactorMemberRow | null;
@@ -58,6 +59,7 @@ interface BusFactorTabProps {
 }
 
 export const BusFactorTab: React.FC<BusFactorTabProps> = ({
+  isActive,
   projectKey,
   projects,
   selectedMember,
@@ -122,10 +124,10 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
   };
 
   useEffect(() => {
-    if (!selectedMember && lastScannedProjectRef.current !== projectKey) {
+    if (isActive && !selectedMember && lastScannedProjectRef.current !== projectKey) {
       void runScan();
     }
-  }, [projectKey, selectedMember]);
+  }, [isActive, projectKey, selectedMember]);
 
   const closeGapTaskModal = () => {
     setGapTarget(null);

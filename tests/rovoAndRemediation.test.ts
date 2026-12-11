@@ -47,6 +47,7 @@ import {
 } from '../src/engine/jiraClient';
 import {
   assignBackupDocReview,
+  bulkDraftAndLinkRunbooks,
   linkExistingDocToTicket,
   nudgeOwnerForTicketDoc,
 } from '../src/engine/gapRemediationService';
@@ -1073,5 +1074,60 @@ describe('gapRemediationService helpers (src/engine/gapRemediationService.ts)', 
     const issueBody = JSON.parse(issueInit.body) as { fields: { labels: string[] } };
     expect(issueBody.fields.labels).toEqual(['baton-doc-backup-review']);
     expect(mockRequestJira.mock.calls[3][0]).toBe('/rest/api/3/issue/REL-305/remotelink');
+  });
+
+  it('bulkDraftAndLinkRunbooks deduplicates duplicate and mixed-case issue keys', async () => {
+    // 1. getSiteBaseUrl
+    mockRequestJira.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ baseUrl: 'https://demo.atlassian.net' }),
+    });
+    // 2. fetchSingleIssue(REL-10)
+    mockRequestJira.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        id: '10',
+        key: 'REL-10',
+        fields: {
+          summary: 'Gateway hotfix',
+          status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } },
+          priority: { name: 'High' },
+          project: { key: 'REL' },
+          comment: { comments: [] },
+          issuelinks: [],
+          watches: { watchCount: 1 },
+        },
+      }),
+    });
+    // 3. fetchRemoteConfluenceLinks(REL-10)
+    mockRequestJira.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => [],
+    });
+    // 4. createConfluenceRunbookStub
+    mockRequestConfluence.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        id: '777',
+        title: 'Runbook: REL-10 — Gateway hotfix',
+        _links: { base: 'https://demo.atlassian.net/wiki', webui: '/spaces/ENG/pages/777' },
+      }),
+    });
+    // 5. linkConfluencePageToJiraIssue + 6. postJiraComment
+    mockRequestJira.mockResolvedValueOnce({ ok: true, status: 201, text: async () => '' });
+    mockRequestJira.mockResolvedValueOnce({ ok: true, status: 201, text: async () => '' });
+
+    const res = await bulkDraftAndLinkRunbooks({
+      issueKeys: ['rel-10', 'REL-10', ' REL-10 '],
+      spaceId: 'space-1',
+    });
+
+    expect(res.succeeded).toHaveLength(1);
+    expect(res.failed).toHaveLength(0);
+    expect(mockRequestConfluence).toHaveBeenCalledTimes(1);
   });
 });
