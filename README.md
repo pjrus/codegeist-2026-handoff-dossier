@@ -31,7 +31,7 @@ When a team member goes on planned leave, takes an unexpected absence, or transi
 ### Bonus Prize Tracks Targeted (4 × $1,500)
 - **Best Agents — Rovo / Assignable Agents:** `rovo:agent` ("Baton Handoff Concierge") + `rovo:skill` (`work-handoff-continuity`) + 7 reusable `action` modules.
 - **Best Apps with Teamwork Graph Integration:** Consumes TWG collaboration context **and** ingests executed Handoff Plans as `atlassian:document` objects via `graph:connector` (`@forge/teamwork-graph`).
-- **Best App with Atlassian MCP:** Exposes 5 read-only continuity tools (`analyze-user-handoff`, `get-ticket-continuity-brief`, `get-handoff-history`, `get-welcome-back-brief`, `get-team-bus-factor`) via `rovo:mcp`.
+- **Best App with Atlassian MCP:** Exposes `get_handoff_context`, `get_ticket_continuity_brief`, handoff history, Welcome Back, and Bus Factor via `rovo:mcp`. The two hyphenated analysis and ticket brief tool names remain available for existing callers.
 - **Best Marketplace Published App:** Least-privilege `manifest.yml` scopes, bundled branding assets, and 1-click sample scenario seeder for blank evaluation sites.
 
 ## Local Development, Verification & Deployment

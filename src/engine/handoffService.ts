@@ -403,7 +403,7 @@ export async function getTicketContinuityBrief(
     const ticketEntry = activePlan.tickets.find(
       (t) => normalizeIssueKey(t.issueKey) === normalizedKey && t.reassigned
     );
-    if (ticketEntry) {
+    if (ticketEntry && ticketEntry.newAssigneeAccountId === issue.assignee?.accountId) {
       const ack =
         activePlan.acknowledgments?.[normalizedKey] ??
         activePlan.acknowledgments?.[ticketEntry.issueKey];

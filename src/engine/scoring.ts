@@ -343,7 +343,9 @@ export function buildContinuityBriefText(
 ): string {
   const lines: string[] = [
     `[Baton Work Handoff Brief]`,
-    `Reassigned from ${outgoingUser.displayName} to ${incomingDisplayName}`,
+    leaveWindow?.forJiraComment
+      ? `Reassigned from ${outgoingUser.displayName} to ${incomingDisplayName}`
+      : `Current owner: ${outgoingUser.displayName}. Suggested backup: ${incomingDisplayName}.`,
   ];
 
   const start = leaveWindow?.leaveStartDate?.trim();
@@ -377,7 +379,9 @@ export function buildContinuityBriefText(
     lines.push(
       `Linked Confluence Context: ${ticket.linkedPages.map((p) => `${p.title} (${p.url})`).join(' | ')}`
     );
-  } else {
+  } else if (ticket.issue.docsChecked === false) {
+    lines.push('Baton could not verify Confluence links. Check the Jira issue for linked documentation.');
+  } else if (ticket.hasTribalKnowledgeGap) {
     lines.push(
       `Tribal Knowledge Alert: No linked Confluence doc detected — confirm context with ${outgoingUser.displayName} or recent commenters.`
     );

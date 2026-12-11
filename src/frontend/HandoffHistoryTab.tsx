@@ -365,10 +365,8 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
               <Stack space="space.150">
                 <SectionMessage appearance="warning" title="Revert Jira Reassignments?">
                   <Text>
-                    This will reassign{' '}
-                    <Strong>{remainingRollbackKeys.length} ticket(s)</Strong> back to{' '}
-                    <Strong>{rollbackTargetPlan.outgoingDisplayName}</Strong> and post a rollback
-                    audit comment on each reverted issue.
+                    Baton will try to restore the previous Jira assignee for{' '}
+                    <Strong>{remainingRollbackKeys.length} ticket(s)</Strong>.
                   </Text>
                 </SectionMessage>
                 <Text>

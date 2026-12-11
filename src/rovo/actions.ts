@@ -124,6 +124,7 @@ export async function getTeamBusFactorAction(payload?: { projectKey?: string }, 
       singleUserConcentration: report.singleUserConcentration,
       truncated: Boolean(report.truncated),
       docsTruncated: Boolean(report.docsTruncated),
+      confluencePartial: Boolean(report.confluencePartial),
       membersTruncated: Boolean(report.membersTruncated),
       members: report.members.map((m) => ({
         displayName: m.displayName,

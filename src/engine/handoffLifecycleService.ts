@@ -225,19 +225,27 @@ async function performAcknowledgment(issueKey: string, planId: string): Promise<
     currentUser.accountId === plan.outgoingAccountId;
   if (!isAuthorizedParticipant) {
     throw new Error(
-      `Only the assigned backup owner (${ticketEntry.newAssigneeDisplayName}) or handoff coordinator can acknowledge ${issueKey}.`
+      'Only the assigned backup owner, outgoing owner, or handoff coordinator can acknowledge this ticket.'
     );
   }
-  await fetchSingleIssue(issueKey);
-
-  const acknowledgment: HandoffAcknowledgment = {
-    issueKey,
-    acknowledgedByAccountId: currentUser.accountId,
-    acknowledgedByDisplayName: currentUser.displayName,
-    acknowledgedAt: new Date().toISOString(),
-  };
-
-  const twgRevision = await saveTicketAcknowledgment(plan.id, acknowledgment);
+  const { acknowledgment, twgRevision } = await withHandoffLock(`issue:${issueKey}`, async () => {
+    const [activePlanId, issue] = await Promise.all([
+      getActiveIssuePlanId(issueKey),
+      fetchSingleIssue(issueKey),
+    ]);
+    // Older plans may predate the per-issue pointer. They still require a matching live assignee.
+    if ((activePlanId && activePlanId !== plan.id) || issue.assignee?.accountId !== ticketEntry.newAssigneeAccountId) {
+      throw new Error('This handoff is no longer current for the issue. Refresh the continuity card.');
+    }
+    const acknowledgment: HandoffAcknowledgment = {
+      issueKey,
+      acknowledgedByAccountId: currentUser.accountId,
+      acknowledgedByDisplayName: currentUser.displayName,
+      acknowledgedAt: new Date().toISOString(),
+    };
+    const twgRevision = await saveTicketAcknowledgment(plan.id, acknowledgment);
+    return { acknowledgment, twgRevision };
+  });
   const acknowledgments = {
     ...plan.acknowledgments,
     [issueKey]: acknowledgment,
@@ -567,7 +575,7 @@ async function performReclaim(params: { planId: string; issueKeys?: string[] }):
   }
 
   // Only reclaim live, non-Done tickets that have not already been reclaimed or rolled back;
-  // deleted or unavailable tickets are skipped so they cannot trap the plan forever.
+  // unavailable tickets remain open until their status can be verified.
   const remainingKeys = handedOffKeys.filter((key) => !alreadyReclaimedOrRolledBack.has(key));
   const missingKeys = remainingKeys.filter((key) => !liveByKey.has(key));
   const checkedMissing = await mapWithConcurrency(missingKeys, 4, async (key) =>

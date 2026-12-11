@@ -49,7 +49,7 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
     if (t.accountId) userMap.set(t.accountId, t);
   }
   // Only active assignable teammates are eligible as backup recommendations
-  const assignableTeammates = Array.from(userMap.values());
+  const assignableTeammates = teammates;
   for (const issue of projectIssues) {
     if (issue.assignee?.accountId && !userMap.has(issue.assignee.accountId)) {
       userMap.set(issue.assignee.accountId, issue.assignee);
@@ -104,6 +104,7 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
         soloDocTitles: soloDocs.map((d) => d.title),
       });
     } catch {
+      confluenceUnavailable = true;
       confluenceResults.set(accountId, { soloDocTitles: [] });
     }
   });
@@ -239,6 +240,7 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
     singleUserConcentration,
     truncated: issuesTruncated || undefined,
     docsTruncated: docsTruncated || undefined,
+    confluencePartial: confluenceUnavailable || undefined,
     membersTruncated: membersTruncated || undefined,
     members,
   };

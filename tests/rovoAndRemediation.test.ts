@@ -410,6 +410,7 @@ describe('Rovo & MCP action handlers (src/rovo/actions.ts)', () => {
         singleUserConcentration: false,
         truncated: true,
         docsTruncated: false,
+        confluencePartial: true,
         membersTruncated: true,
         members: [
           {
@@ -462,6 +463,7 @@ describe('Rovo & MCP action handlers (src/rovo/actions.ts)', () => {
         singleUserConcentration: false,
         truncated: true,
         docsTruncated: false,
+        confluencePartial: true,
         membersTruncated: true,
         members: [
           {

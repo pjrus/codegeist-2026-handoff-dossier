@@ -72,7 +72,7 @@ For each Jira issue, ranks eligible teammates by:
 - Forge KVS stores the plan before Jira writes and records each ticket's assignment and comment progress separately. Resume verifies Jira state before replaying an uncertain write. Rollback and reclaim restore the recorded assignee only when the current assignment still belongs to the handoff.
 - Confluence dossiers link directly to their permission-checked Studio plan. Rovo draft dossiers reopen the requesting user’s analysis for 30 days, using fresh Jira and Confluence permission checks. Runbooks provide a generic checklist.
 - Studio pauses batch execution when the remaining Forge runtime is low. The coordinator can continue from the existing plan and per-ticket receipts in Handoff History.
-- Acknowledgments and lifecycle changes share a plan lock and advance a stored Teamwork Graph revision. Plan and outgoing-owner index updates are atomic.
+- Acknowledgments and lifecycle changes share a plan lock and advance a stored Teamwork Graph revision. Acknowledging a ticket also takes its issue lock and checks the current Jira assignee and active handoff pointer. Plan and outgoing-owner index updates are atomic.
 - Teamwork Graph ingestion tracks accepted revisions and pending retries by connection and plan. Native connector tasks backfill completed plans when indexed fields change and retry missed uploads. Graph stores a participant-visible plan summary and sends readers to Baton for Jira details.
 - Jira remediation tasks use generic document links and counts so readers fetch source titles and ticket details under their own permissions.
 

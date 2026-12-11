@@ -345,6 +345,20 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     }
   });
 
+  it('retries a rejected status update without repeating the completed scan', async () => {
+    const connectionId = 'conn-status';
+    await onTwgConnectionChangeHandler({ action: 'CREATED', connectionId });
+    const [{ task }] = mockGraph.scheduleOrUpdateTask.mock.calls[0];
+    mockHistory.queryHandoffPlans.mockResolvedValue({ plans: [] });
+    mockGraph.updateTaskStatus.mockResolvedValueOnce({ error: 'Temporarily unavailable' });
+    const request = { connectionId, taskId: task.taskId, scanId: 'scan', taskExecutionId: 'exec' };
+
+    await expect(runTwgSyncTask(request)).resolves.toEqual({ success: false });
+    await expect(runTwgSyncTask(request)).resolves.toEqual({ success: true });
+    expect(mockHistory.queryHandoffPlans).toHaveBeenCalledOnce();
+    expect(mockGraph.updateTaskStatus.mock.calls.map(([update]) => update.status)).toEqual(['success', 'success']);
+  });
+
   it('backfills legacy connections and queues unreadable plans without blocking the readable ones', async () => {
     const plan = makePlan();
     const connectionId = 'conn-migrated';

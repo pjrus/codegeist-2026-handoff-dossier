@@ -375,6 +375,12 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
               </SectionMessage>
             ) : null}
 
+            {report.confluencePartial ? (
+              <SectionMessage appearance="warning" title="Confluence coverage is incomplete">
+                <Text>Baton could not check every scanned teammate’s Confluence pages. Solo-maintained page counts may be incomplete.</Text>
+              </SectionMessage>
+            ) : null}
+
             {report.singleUserConcentration ? (
               <SectionMessage
                 appearance="warning"

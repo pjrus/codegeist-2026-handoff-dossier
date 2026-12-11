@@ -347,6 +347,7 @@ export interface TeamBusFactorReport {
   singleUserConcentration: boolean;
   truncated?: boolean;
   docsTruncated?: boolean;
+  confluencePartial?: boolean;
   membersTruncated?: boolean;
   members: BusFactorMemberRow[];
 }

@@ -161,9 +161,16 @@ describe('Baton deterministic scoring engine', () => {
       'Escalate blockers to Legal immediately.'
     );
     expect(text).toContain('[Baton Work Handoff Brief]');
-    expect(text).toContain('Reassigned from Alex Rivera to Maya Chen');
+    expect(text).toContain('Current owner: Alex Rivera. Suggested backup: Maya Chen.');
     expect(text).toContain('CRITICAL (100/100)');
     expect(text).toContain('Escalate blockers to Legal immediately.');
+    const unchecked = buildContinuityBriefText(
+      { ...analyzed, issue: { ...analyzed.issue, docsChecked: false }, hasTribalKnowledgeGap: false },
+      outgoingUser,
+      'Maya Chen',
+    );
+    expect(unchecked).toContain('Baton could not verify Confluence links');
+    expect(unchecked).not.toContain('Tribal Knowledge Alert');
   });
 
   it('flags a teammate with critical undocumented work, solo docs, and no backup as Critical SPOF', () => {

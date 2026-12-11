@@ -867,6 +867,20 @@ describe('Handoff service orchestration', () => {
     await expect(
       acknowledgeTicketHandoff({ issueKey: 'REL-1', planId: 'plan-ack-1' })
     ).rejects.toThrow(/Only the assigned backup owner/i);
+
+    mockJira.getCurrentUser.mockResolvedValue(maya);
+    mockHistory.getHandoffPlanById.mockResolvedValue(activePlan);
+    mockHistory.getActiveIssuePlanId.mockResolvedValueOnce('plan-newer');
+    await expect(
+      acknowledgeTicketHandoff({ issueKey: 'REL-1', planId: activePlan.id })
+    ).rejects.toThrow(/no longer current/);
+
+    mockJira.fetchSingleIssue.mockResolvedValue(makeIssue({ key: 'REL-1', assignee: sam }));
+    await expect(
+      acknowledgeTicketHandoff({ issueKey: 'REL-1', planId: activePlan.id })
+    ).rejects.toThrow(/no longer current/);
+    expect((await getTicketContinuityBrief('REL-1')).activeHandoff).toBeUndefined();
+    expect(mockHistory.saveTicketAcknowledgment).toHaveBeenCalledOnce();
   });
 
   it('rejects acknowledgeTicketHandoff when the plan was rolled back', async () => {
@@ -2099,6 +2113,7 @@ describe('Handoff service orchestration', () => {
 
     const report = await analyzeTeamBusFactor('REL');
     expect(report.totalSoloDocs).toBe(0);
+    expect(report.confluencePartial).toBe(true);
     // Concurrency is 4, so at most the first in-flight batch (<= 4 calls) runs before short-circuiting
     expect(mockConfluence.fetchConfluencePagesForUser.mock.calls.length).toBeLessThanOrEqual(4);
   });
@@ -2128,6 +2143,17 @@ describe('Handoff service orchestration', () => {
     const report = await analyzeTeamBusFactor('REL');
     expect(report.truncated).toBeUndefined();
     expect(report.docsTruncated).toBe(true);
+  });
+
+  it('does not recommend the current user as a Bus Factor backup when Jira excludes them', async () => {
+    mockJira.listAssignableUsers.mockResolvedValue([maya]);
+    mockJira.fetchOpenIssuesForProject.mockResolvedValue({
+      issues: [makeIssue({ key: 'REL-2', assignee: maya })],
+      truncated: false,
+    });
+
+    const report = await analyzeTeamBusFactor('REL');
+    expect(report.members.find((member) => member.accountId === maya.accountId)?.topBackup).toBeUndefined();
   });
 
   it('rollbackHandoffPlan and reclaimHandoffTickets re-read raw KVS plan so concurrent TWG metadata is preserved and acks are not inlined', async () => {
@@ -2276,7 +2302,7 @@ describe('Handoff service orchestration', () => {
     );
     expect(mockConfluence.fetchConfluencePagesForUser).not.toHaveBeenCalled();
     expect(mockTwg.fetchTeamworkGraphContext).not.toHaveBeenCalled();
-    expect(brief.briefText).toContain('Reassigned from Unassigned to');
+    expect(brief.briefText).toContain('Current owner: Unassigned.');
 
     mockJira.reassignJiraIssue.mockResolvedValue(undefined);
     mockJira.postJiraComment.mockResolvedValue(undefined);

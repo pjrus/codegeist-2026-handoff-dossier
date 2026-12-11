@@ -60,7 +60,7 @@ Focus: Complete the **consume + ingest** requirement for the **Best Apps with Te
 - [x] **Verify Supported Forge TWG Ingestion Path**
   - Query the official Atlassian Forge MCP Server (`https://mcp.atlassian.com/v1/forge/mcp`) to confirm current `graph:connector` / Teamwork Graph object ingestion syntax, scopes, and tenant requirements.
 - [x] **Ingest Executed Handoff Plans into Teamwork Graph (`twgClient.ts`)**
-  - Push each executed Handoff Plan (outgoing owner, backup owners, reassigned ticket keys, risk summary, Confluence Dossier link) as a searchable Teamwork Graph entity.
+  - Index each executed Handoff Plan as a participant-only summary with the outgoing owner, status, timestamps, acknowledgment count, and Confluence Dossier link.
   - Retry missed uploads with per-connection tracking and cursor-based backfill in the native connector task runner.
 - [ ] **Verify End-to-End TWG Visibility**
   - Confirm ingested Handoff Plans appear in Rovo Search / Teamwork Graph queries alongside the existing TWG read signals (after deploying, upgrading scopes, and clicking **Connect** in Atlassian Admin).

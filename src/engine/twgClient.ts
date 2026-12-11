@@ -408,31 +408,6 @@ function extractAcceptedObjectId(item: unknown): string | undefined {
   return undefined;
 }
 
-function summarizeRejectedItems(rejected: unknown[]): Array<{ id?: string; reason: string }> {
-  return rejected.slice(0, 10).map((item) => {
-    if (!item || typeof item !== 'object') return { reason: 'rejected' };
-    const rec = item as {
-      id?: unknown;
-      key?: { entityId?: Record<string, unknown> };
-      error?: unknown;
-      errors?: Array<{ key?: unknown; message?: unknown }>;
-    };
-    const id =
-      (typeof rec.id === 'string' && rec.id) ||
-      extractAcceptedObjectId(rec.key) ||
-      undefined;
-    const errorList = Array.isArray(rec.errors)
-      ? rec.errors
-          .map((e) => [e?.key, e?.message].filter((v) => typeof v === 'string' && v).join(': '))
-          .filter(Boolean)
-          .join('; ')
-      : '';
-    const reason =
-      errorList || (typeof rec.error === 'string' && rec.error) || 'rejected';
-    return { id, reason: reason.slice(0, 160) };
-  });
-}
-
 /**
  * Ingests one or more ExecutedHandoffPlans into Atlassian Teamwork Graph via `@forge/teamwork-graph`.
  * Always inspects both `response.success` and `response.results?.rejected`, and degrades gracefully
@@ -497,8 +472,11 @@ export async function ingestHandoffPlansToTeamworkGraph(
         }
         const rejected = result.results?.rejected ?? [];
         if (!result.success || rejected.length > 0 || acceptedIds.size !== batch.length) {
-          const detail = summarizeRejectedItems(rejected);
-          console.warn('Baton: Teamwork Graph upload incomplete', { rejectedCount: rejected.length, detail });
+          console.warn('Baton: Teamwork Graph upload incomplete', {
+            sentCount: batch.length,
+            acceptedCount: acceptedIds.size,
+            rejectedCount: rejected.length,
+          });
           errors.push('Teamwork Graph did not accept every object in the batch.');
         }
       } catch {
@@ -665,6 +643,17 @@ async function syncBackfillPage(request: TwgTaskRequest, rootTaskId: string, cur
   return result.errors.length > 0;
 }
 
+async function reportTwgTaskStatus(request: twgTypes.TaskStatusUpdateRequest): Promise<{ success: boolean }> {
+  try {
+    const response = await graph.updateTaskStatus(request);
+    if (!response.error) return { success: request.status === 'success' };
+  } catch {
+    // Report an unsuccessful invocation so a later delivery can retry the status update.
+  }
+  console.warn('Baton: Teamwork Graph did not record the sync task status');
+  return { success: false };
+}
+
 export async function runTwgSyncTask(request: TwgTaskRequest): Promise<{ success: boolean }> {
   const { connectionId, taskId, scanId, taskExecutionId } = request;
   const key = connectionSyncKey(connectionId);
@@ -675,8 +664,7 @@ export async function runTwgSyncTask(request: TwgTaskRequest): Promise<{ success
     const isRoot = task?.taskId === taskId;
     const child = isRoot ? undefined : await kvs.get<TwgBackfillPage>(childKey);
     if (!task || (!isRoot && (child?.rootTaskId !== task.taskId || child.scanId !== scanId))) {
-      await graph.updateTaskStatus({ ...status, status: 'failure', failureReason: 'ENTITY_NOT_FOUND' });
-      return { success: false };
+      return reportTwgTaskStatus({ ...status, status: 'failure', failureReason: 'ENTITY_NOT_FOUND' });
     }
     let failed = false;
     if (isRoot && task.completedScanId !== scanId) {
@@ -692,12 +680,10 @@ export async function runTwgSyncTask(request: TwgTaskRequest): Promise<{ success
       if (!failed) await kvs.set(childKey, { ...child, completed: true }, { ttl: { value: 1, unit: 'DAYS' } });
     }
     if (failed) throw new Error('Teamwork Graph rejected an upload.');
-    await graph.updateTaskStatus({ ...status, status: 'success' });
-    return { success: true };
   } catch {
-    await graph.updateTaskStatus({ ...status, status: 'failure', failureReason: 'RETRYABLE_ERROR' });
-    return { success: false };
+    return reportTwgTaskStatus({ ...status, status: 'failure', failureReason: 'RETRYABLE_ERROR' });
   }
+  return reportTwgTaskStatus({ ...status, status: 'success' });
 }
 
 export async function onTwgConnectionChangeHandler(

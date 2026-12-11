@@ -177,8 +177,8 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
       });
       if (!res.reassigned) {
         setBanner({
-          appearance: 'error',
-          title: `Ticket Handoff Failed for ${issueKey}`,
+          appearance: res.assignmentUnverified ? 'warning' : 'error',
+          title: res.assignmentUnverified ? `Verify ${issueKey} in Jira` : `Ticket Handoff Failed for ${issueKey}`,
           message: res.error ?? 'Unable to reassign this Jira ticket.',
         });
       } else if (res.error || !res.commentPosted) {

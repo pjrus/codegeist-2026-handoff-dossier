@@ -119,7 +119,7 @@ export function useHistoryLifecycle({
       } else {
         setReclaimBanner({
           appearance: 'success',
-          message: `Welcome back! Reclaimed ${res.reclaimedKeys.length} open ticket(s) (${res.reclaimedKeys.join(', ') || 'none'}) and posted welcome-back continuity comments.`,
+          message: `Reclaimed ${res.reclaimedKeys.length} open ticket(s) (${res.reclaimedKeys.join(', ') || 'none'}).`,
         });
       }
       setWelcomeBackDiff(null);
@@ -148,12 +148,12 @@ export function useHistoryLifecycle({
       if (res.partial || res.failedKeys.length > 0) {
         setRollbackBanner({
           appearance: 'warning',
-          message: `Rolled back ${res.revertedKeys.length} ticket(s) (${res.revertedKeys.join(', ') || 'none'}) back to ${targetPlan.outgoingDisplayName}, but ${res.failedKeys.length} failed (${res.failedKeys.map((f) => f.issueKey).join(', ')}).`,
+          message: `Restored the previous Jira assignee for ${res.revertedKeys.length} ticket(s) (${res.revertedKeys.join(', ') || 'none'}). Failed to restore ${res.failedKeys.length} (${res.failedKeys.map((f) => f.issueKey).join(', ')}).`,
         });
       } else {
         setRollbackBanner({
           appearance: 'success',
-          message: `Rolled back ${res.revertedKeys.length} ticket(s) (${res.revertedKeys.join(', ') || 'none'}) back to ${targetPlan.outgoingDisplayName} and posted rollback audit comments.`,
+          message: `Restored the previous Jira assignee for ${res.revertedKeys.length} ticket(s) (${res.revertedKeys.join(', ') || 'none'}).`,
         });
       }
       setRollbackTargetPlan(null);
