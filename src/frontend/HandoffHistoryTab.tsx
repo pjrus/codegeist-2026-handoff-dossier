@@ -27,6 +27,7 @@ export interface StatusBanner {
 
 interface HandoffHistoryTabProps {
   history: ExecutedHandoffPlan[];
+  currentUserAccountId?: string;
   welcomeBackLoading: boolean;
   rollingBack: boolean;
   reclaimBanner: StatusBanner | null;
@@ -35,8 +36,45 @@ interface HandoffHistoryTabProps {
   onSelectRollback: (plan: ExecutedHandoffPlan) => void;
 }
 
+function isPlanCoordinator(plan: ExecutedHandoffPlan, currentUserAccountId?: string): boolean {
+  return Boolean(
+    currentUserAccountId &&
+      (currentUserAccountId === plan.executedByAccountId ||
+        currentUserAccountId === plan.outgoingAccountId)
+  );
+}
+
+function resolveReclaimableCount(
+  diff: WelcomeBackDiff,
+  plan: ExecutedHandoffPlan | null,
+  reclaimableCountOverride?: number
+): number {
+  if (typeof reclaimableCountOverride === 'number') {
+    return reclaimableCountOverride;
+  }
+  if ('reclaimableCount' in diff && typeof diff.reclaimableCount === 'number') {
+    return diff.reclaimableCount;
+  }
+  if (plan?.reclaimedAt) {
+    const reclaimedKeys = new Set(plan.reclaimedIssueKeys ?? []);
+    return diff.tickets.filter((t) => !t.isDone && !reclaimedKeys.has(t.issueKey)).length;
+  }
+  return diff.stillOpenCount;
+}
+
+function isTicketAlreadyReclaimed(
+  ticket: WelcomeBackDiff['tickets'][number],
+  plan: ExecutedHandoffPlan | null
+): boolean {
+  if ('alreadyReclaimed' in ticket && ticket.alreadyReclaimed === true) {
+    return true;
+  }
+  return Boolean(plan?.reclaimedIssueKeys?.includes(ticket.issueKey));
+}
+
 export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
   history,
+  currentUserAccountId,
   welcomeBackLoading,
   rollingBack,
   reclaimBanner,
@@ -90,6 +128,7 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
               reassignedKeys.size > 0 ? reassignedKeys.has(k) : true
             ).length;
             const isRolledBack = Boolean(plan.rolledBackAt);
+            const canManagePlan = isPlanCoordinator(plan, currentUserAccountId);
 
             return (
               <Box key={plan.id} xcss={cardRowStyle}>
@@ -142,9 +181,13 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
                             isDisabled={welcomeBackLoading}
                             onClick={() => onOpenWelcomeBack(plan.id)}
                           >
-                            {welcomeBackLoading ? 'Loading Diff...' : 'Welcome Back & Reclaim'}
+                            {welcomeBackLoading
+                              ? 'Loading Diff...'
+                              : plan.reclaimedAt
+                                ? 'View Catch-Up Diff'
+                                : 'Welcome Back & Reclaim'}
                           </Button>
-                          {!plan.reclaimedAt ? (
+                          {!plan.reclaimedAt && canManagePlan ? (
                             <Button
                               appearance="subtle"
                               isDisabled={rollingBack}
@@ -181,7 +224,10 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
 );
 
 interface HandoffHistoryModalsProps {
+  currentUserAccountId?: string;
   welcomeBackDiff: WelcomeBackDiff | null;
+  welcomeBackPlan: ExecutedHandoffPlan | null;
+  reclaimableCount?: number;
   reclaiming: boolean;
   onCloseWelcomeBack: () => void;
   onReclaimOpenTickets: () => void;
@@ -192,7 +238,10 @@ interface HandoffHistoryModalsProps {
 }
 
 export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
+  currentUserAccountId,
   welcomeBackDiff,
+  welcomeBackPlan,
+  reclaimableCount,
   reclaiming,
   onCloseWelcomeBack,
   onReclaimOpenTickets,
@@ -200,107 +249,123 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
   rollingBack,
   onCloseRollback,
   onConfirmRollback,
-}) => (
-  <>
-    {/* Welcome Back "While You Were Out" Diff Modal */}
-    <ModalTransition>
-      {welcomeBackDiff ? (
-        <Modal onClose={onCloseWelcomeBack}>
-          <ModalHeader>
-            <ModalTitle>Welcome Back — {welcomeBackDiff.outgoingDisplayName}</ModalTitle>
-          </ModalHeader>
-          <ModalBody>
-            <Stack space="space.200">
-              <SectionMessage
-                appearance="discovery"
-                title={`While You Were Out: ${welcomeBackDiff.resolvedCount} resolved · ${welcomeBackDiff.stillOpenCount} still open · ${welcomeBackDiff.totalNewComments} new comment(s)`}
-              >
-                <Text>
-                  Live status diff since handoff on{' '}
-                  {welcomeBackDiff.executedAt.slice(0, 16).replace('T', ' ')}.
-                </Text>
-              </SectionMessage>
-              {welcomeBackDiff.tickets.map((t) => (
-                <Box key={t.issueKey} xcss={cardRowStyle}>
-                  <Stack space="space.050">
-                    <Inline spread="space-between" alignBlock="center">
-                      <Inline space="space.100" alignBlock="center">
-                        <Link href={`/browse/${t.issueKey}`} openNewTab>
-                          <Strong>{t.issueKey}</Strong>
-                        </Link>
-                        <Lozenge appearance={t.isDone ? 'success' : 'inprogress'}>
-                          {t.currentStatus}
-                        </Lozenge>
-                      </Inline>
-                      <Text>{`Owner: ${t.currentAssigneeName}`}</Text>
-                    </Inline>
-                    <Text>{t.summary}</Text>
-                    <Text>
-                      {t.newCommentsCount > 0
-                        ? `${t.newCommentsCount} new comment(s) — Latest: "${t.latestCommentExcerpt ?? ''}"`
-                        : 'No new comments since handoff.'}
-                    </Text>
-                  </Stack>
-                </Box>
-              ))}
-            </Stack>
-          </ModalBody>
-          <ModalFooter>
-            <Button appearance="subtle" onClick={onCloseWelcomeBack}>
-              Close
-            </Button>
-            <Button
-              appearance="primary"
-              isDisabled={reclaiming || welcomeBackDiff.stillOpenCount === 0}
-              onClick={onReclaimOpenTickets}
-            >
-              {reclaiming
-                ? 'Reclaiming Open Tickets...'
-                : `Reclaim ${welcomeBackDiff.stillOpenCount} Still-Open Ticket(s)`}
-            </Button>
-          </ModalFooter>
-        </Modal>
-      ) : null}
-    </ModalTransition>
+}) => {
+  const canReclaim = Boolean(
+    welcomeBackPlan && isPlanCoordinator(welcomeBackPlan, currentUserAccountId)
+  );
+  const effectiveReclaimableCount = welcomeBackDiff
+    ? resolveReclaimableCount(welcomeBackDiff, welcomeBackPlan, reclaimableCount)
+    : 0;
 
-    {/* Rollback Confirmation Modal */}
-    <ModalTransition>
-      {rollbackTargetPlan ? (
-        <Modal onClose={() => !rollingBack && onCloseRollback()}>
-          <ModalHeader>
-            <ModalTitle>
-              Confirm Rollback — {rollbackTargetPlan.outgoingDisplayName}
-            </ModalTitle>
-          </ModalHeader>
-          <ModalBody>
-            <Stack space="space.150">
-              <SectionMessage appearance="warning" title="Revert Jira Reassignments?">
+  return (
+    <>
+      {/* Welcome Back "While You Were Out" Diff Modal */}
+      <ModalTransition>
+        {welcomeBackDiff ? (
+          <Modal onClose={onCloseWelcomeBack}>
+            <ModalHeader>
+              <ModalTitle>Welcome Back — {welcomeBackDiff.outgoingDisplayName}</ModalTitle>
+            </ModalHeader>
+            <ModalBody>
+              <Stack space="space.200">
+                <SectionMessage
+                  appearance="discovery"
+                  title={`While You Were Out: ${welcomeBackDiff.resolvedCount} resolved · ${welcomeBackDiff.stillOpenCount} still open · ${welcomeBackDiff.totalNewComments} new comment(s)`}
+                >
+                  <Text>
+                    Live status diff since handoff on{' '}
+                    {welcomeBackDiff.executedAt.slice(0, 16).replace('T', ' ')}.
+                  </Text>
+                </SectionMessage>
+                {welcomeBackDiff.tickets.map((t) => (
+                  <Box key={t.issueKey} xcss={cardRowStyle}>
+                    <Stack space="space.050">
+                      <Inline spread="space-between" alignBlock="center">
+                        <Inline space="space.100" alignBlock="center">
+                          <Link href={`/browse/${t.issueKey}`} openNewTab>
+                            <Strong>{t.issueKey}</Strong>
+                          </Link>
+                          <Lozenge appearance={t.isDone ? 'success' : 'inprogress'}>
+                            {t.currentStatus}
+                          </Lozenge>
+                          {isTicketAlreadyReclaimed(t, welcomeBackPlan) ? (
+                            <Lozenge appearance="moved">Reclaimed</Lozenge>
+                          ) : null}
+                        </Inline>
+                        <Text>{`Owner: ${t.currentAssigneeName}`}</Text>
+                      </Inline>
+                      <Text>{t.summary}</Text>
+                      <Text>
+                        {t.newCommentsCount > 0
+                          ? `${t.newCommentsCount} new comment(s) — Latest: "${t.latestCommentExcerpt ?? ''}"`
+                          : 'No new comments since handoff.'}
+                      </Text>
+                    </Stack>
+                  </Box>
+                ))}
+              </Stack>
+            </ModalBody>
+            <ModalFooter>
+              <Button appearance="subtle" onClick={onCloseWelcomeBack}>
+                Close
+              </Button>
+              {canReclaim ? (
+                <Button
+                  appearance="primary"
+                  isDisabled={reclaiming || effectiveReclaimableCount === 0}
+                  onClick={onReclaimOpenTickets}
+                >
+                  {reclaiming
+                    ? 'Reclaiming Open Tickets...'
+                    : effectiveReclaimableCount === 0 && welcomeBackDiff.stillOpenCount > 0
+                      ? 'Already Reclaimed'
+                      : `Reclaim ${effectiveReclaimableCount} Still-Open Ticket(s)`}
+                </Button>
+              ) : null}
+            </ModalFooter>
+          </Modal>
+        ) : null}
+      </ModalTransition>
+
+      {/* Rollback Confirmation Modal */}
+      <ModalTransition>
+        {rollbackTargetPlan ? (
+          <Modal onClose={() => !rollingBack && onCloseRollback()}>
+            <ModalHeader>
+              <ModalTitle>
+                Confirm Rollback — {rollbackTargetPlan.outgoingDisplayName}
+              </ModalTitle>
+            </ModalHeader>
+            <ModalBody>
+              <Stack space="space.150">
+                <SectionMessage appearance="warning" title="Revert Jira Reassignments?">
+                  <Text>
+                    This will reassign{' '}
+                    <Strong>{rollbackTargetPlan.reassignedCount} ticket(s)</Strong> back to{' '}
+                    <Strong>{rollbackTargetPlan.outgoingDisplayName}</Strong> and post a rollback
+                    audit comment on each reverted issue.
+                  </Text>
+                </SectionMessage>
                 <Text>
-                  This will reassign{' '}
-                  <Strong>{rollbackTargetPlan.reassignedCount} ticket(s)</Strong> back to{' '}
-                  <Strong>{rollbackTargetPlan.outgoingDisplayName}</Strong> and post a rollback
-                  audit comment on each reverted issue.
+                  <Strong>Affected issues:</Strong>{' '}
+                  {rollbackTargetPlan.tickets
+                    .filter((t) => t.reassigned)
+                    .map((t) => t.issueKey)
+                    .join(', ') || 'None'}
                 </Text>
-              </SectionMessage>
-              <Text>
-                <Strong>Affected issues:</Strong>{' '}
-                {rollbackTargetPlan.tickets
-                  .filter((t) => t.reassigned)
-                  .map((t) => t.issueKey)
-                  .join(', ') || 'None'}
-              </Text>
-            </Stack>
-          </ModalBody>
-          <ModalFooter>
-            <Button appearance="subtle" isDisabled={rollingBack} onClick={onCloseRollback}>
-              Cancel
-            </Button>
-            <Button appearance="danger" isDisabled={rollingBack} onClick={onConfirmRollback}>
-              {rollingBack ? 'Rolling Back...' : 'Rollback Reassignments'}
-            </Button>
-          </ModalFooter>
-        </Modal>
-      ) : null}
-    </ModalTransition>
-  </>
-);
+              </Stack>
+            </ModalBody>
+            <ModalFooter>
+              <Button appearance="subtle" isDisabled={rollingBack} onClick={onCloseRollback}>
+                Cancel
+              </Button>
+              <Button appearance="danger" isDisabled={rollingBack} onClick={onConfirmRollback}>
+                {rollingBack ? 'Rolling Back...' : 'Rollback Reassignments'}
+              </Button>
+            </ModalFooter>
+          </Modal>
+        ) : null}
+      </ModalTransition>
+    </>
+  );
+};

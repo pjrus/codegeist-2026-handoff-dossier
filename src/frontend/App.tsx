@@ -33,19 +33,12 @@ import {
   HandoffPreview,
   JiraProjectSummary,
   JiraUser,
-  ReclaimResult,
-  RollbackResult,
   SeedScenarioResult,
-  WelcomeBackDiff,
 } from '../engine/types';
 import { autoBalanceAssignments, computeProjectedWorkloads } from '../engine/scoring';
 import { BusFactorTab } from './BusFactorTab';
 import { ConfluenceBylinePanel } from './ConfluenceBylinePanel';
-import {
-  HandoffHistoryModals,
-  HandoffHistoryTab,
-  StatusBanner,
-} from './HandoffHistoryTab';
+import { HandoffHistoryModals, HandoffHistoryTab } from './HandoffHistoryTab';
 import { HandoffPreviewTab, PreviewFilterMode } from './HandoffPreviewTab';
 import { IssueContinuityPanel } from './IssueContinuityPanel';
 import { IssueDetailPage } from './IssueDetailPage';
@@ -57,6 +50,7 @@ import {
   studioContainerStyle,
 } from './styles';
 import { TribalGapsTab } from './TribalGapsTab';
+import { useHistoryLifecycle } from './useHistoryLifecycle';
 
 interface BootstrapData {
   currentUser: JiraUser;
@@ -70,16 +64,6 @@ interface BootstrapData {
 interface SelectOption {
   label: string;
   value: string;
-}
-
-function getDaysUntilIsoDate(isoDate?: string): number | null {
-  if (!isoDate) return null;
-  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!match) return null;
-  const targetLocal = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  const now = new Date();
-  const todayLocal = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-  return Math.round((targetLocal - todayLocal) / (1000 * 60 * 60 * 24));
 }
 
 export const App: React.FC = () => {
@@ -150,13 +134,6 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
   const [rovoFallbackOpen, setRovoFallbackOpen] = useState(false);
   const [rovoFallbackPrompt, setRovoFallbackPrompt] = useState('');
 
-  const [welcomeBackLoading, setWelcomeBackLoading] = useState(false);
-  const [welcomeBackDiff, setWelcomeBackDiff] = useState<WelcomeBackDiff | null>(null);
-  const [reclaiming, setReclaiming] = useState(false);
-  const [reclaimBanner, setReclaimBanner] = useState<StatusBanner | null>(null);
-  const [rollbackTargetPlan, setRollbackTargetPlan] = useState<ExecutedHandoffPlan | null>(null);
-  const [rollingBack, setRollingBack] = useState(false);
-  const [rollbackBanner, setRollbackBanner] = useState<StatusBanner | null>(null);
   const [activeTab, setActiveTab] = useState<number>(0);
   const [selectedIssueKey, setSelectedIssueKey] = useState<string | null>(null);
   const [selectedBusFactorMember, setSelectedBusFactorMember] =
@@ -319,31 +296,33 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
     );
   };
 
-  const activeHandoffBannerPlans = useMemo(() => {
-    const active = history.filter(
-      (plan) => !plan.rolledBackAt && !plan.reclaimedAt && plan.reassignedCount > 0
-    );
-    const enriched = active.map((plan) => {
-      const daysUntilReturn = getDaysUntilIsoDate(plan.returnDate);
-      const isReturningSoon = daysUntilReturn !== null && daysUntilReturn <= 7;
-      return { plan, daysUntilReturn, isReturningSoon };
-    });
-    enriched.sort((a, b) => {
-      if (a.isReturningSoon !== b.isReturningSoon) return a.isReturningSoon ? -1 : 1;
-      if (a.daysUntilReturn !== null && b.daysUntilReturn !== null) {
-        return a.daysUntilReturn - b.daysUntilReturn;
+  const {
+    welcomeBackLoading,
+    welcomeBackDiff,
+    welcomeBackPlan,
+    reclaiming,
+    reclaimBanner,
+    rollbackTargetPlan,
+    rollingBack,
+    rollbackBanner,
+    activeHandoffBannerPlans,
+    returningSoonCount,
+    handleOpenWelcomeBack,
+    handleReclaimOpenTickets,
+    handleConfirmRollback,
+    closeWelcomeBack,
+    setRollbackTargetPlan,
+    closeRollback,
+  } = useHistoryLifecycle({
+    history,
+    setHistory,
+    setErrorMessage,
+    onAfterRollback: (targetPlan) => {
+      if (preview && preview.outgoingUser.accountId === targetPlan.outgoingAccountId) {
+        void runAnalysis(preview.outgoingUser.accountId, selectedProjectKey, true);
       }
-      if (a.daysUntilReturn !== null) return -1;
-      if (b.daysUntilReturn !== null) return 1;
-      return b.plan.executedAt.localeCompare(a.plan.executedAt);
-    });
-    return enriched;
-  }, [history]);
-
-  const returningSoonCount = useMemo(
-    () => activeHandoffBannerPlans.filter((entry) => entry.isReturningSoon).length,
-    [activeHandoffBannerPlans]
-  );
+    },
+  });
 
   const readinessRatio = useMemo(() => {
     if (!preview || preview.tickets.length === 0) return 0;
@@ -438,85 +417,6 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
     const opened = await openBatonRovoAgent(prompt);
     if (!opened) {
       setRovoFallbackOpen(true);
-    }
-  };
-
-  const handleOpenWelcomeBack = async (planId: string) => {
-    setWelcomeBackLoading(true);
-    setErrorMessage(null);
-    setReclaimBanner(null);
-    try {
-      const diff = await invoke<WelcomeBackDiff>('getWelcomeBackDiff', { planId });
-      setWelcomeBackDiff(diff);
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Unable to load Welcome Back diff for this plan.'
-      );
-    } finally {
-      setWelcomeBackLoading(false);
-    }
-  };
-
-  const handleReclaimOpenTickets = async () => {
-    if (!welcomeBackDiff) return;
-    setReclaiming(true);
-    setErrorMessage(null);
-    try {
-      const res = await invoke<ReclaimResult>('reclaimTickets', {
-        planId: welcomeBackDiff.planId,
-      });
-      if (res.failedKeys.length > 0) {
-        setReclaimBanner({
-          appearance: 'warning',
-          message: `Reclaimed ${res.reclaimedKeys.length} ticket(s) (${res.reclaimedKeys.join(', ') || 'none'}), but ${res.failedKeys.length} ticket(s) failed (${res.failedKeys.join(', ')}). Check Jira permissions and retry.`,
-        });
-      } else {
-        setReclaimBanner({
-          appearance: 'success',
-          message: `Welcome back! Reclaimed ${res.reclaimedKeys.length} open ticket(s) (${res.reclaimedKeys.join(', ') || 'none'}) and posted welcome-back continuity comments.`,
-        });
-      }
-      setWelcomeBackDiff(null);
-      const refreshedHistory = await invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 });
-      setHistory(refreshedHistory);
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to reclaim tickets.');
-    } finally {
-      setReclaiming(false);
-    }
-  };
-
-  const handleConfirmRollback = async () => {
-    if (!rollbackTargetPlan) return;
-    const targetPlan = rollbackTargetPlan;
-    setRollingBack(true);
-    setErrorMessage(null);
-    setRollbackBanner(null);
-    try {
-      const res = await invoke<RollbackResult>('rollbackHandoff', {
-        planId: targetPlan.id,
-      });
-      if (res.partial || res.failedKeys.length > 0) {
-        setRollbackBanner({
-          appearance: 'warning',
-          message: `Rolled back ${res.revertedKeys.length} ticket(s) (${res.revertedKeys.join(', ') || 'none'}) back to ${targetPlan.outgoingDisplayName}, but ${res.failedKeys.length} failed (${res.failedKeys.map((f) => f.issueKey).join(', ')}).`,
-        });
-      } else {
-        setRollbackBanner({
-          appearance: 'success',
-          message: `Rolled back ${res.revertedKeys.length} ticket(s) (${res.revertedKeys.join(', ') || 'none'}) back to ${targetPlan.outgoingDisplayName} and posted rollback audit comments.`,
-        });
-      }
-      setRollbackTargetPlan(null);
-      const refreshedHistory = await invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 });
-      setHistory(refreshedHistory);
-      if (preview && preview.outgoingUser.accountId === targetPlan.outgoingAccountId) {
-        void runAnalysis(preview.outgoingUser.accountId, selectedProjectKey, true);
-      }
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to roll back handoff plan.');
-    } finally {
-      setRollingBack(false);
     }
   };
 
@@ -797,6 +697,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
           <TabPanel>
             <HandoffHistoryTab
               history={history}
+              currentUserAccountId={bootstrap?.currentUser.accountId}
               welcomeBackLoading={welcomeBackLoading}
               rollingBack={rollingBack}
               reclaimBanner={reclaimBanner}
@@ -808,13 +709,15 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
         </Tabs>
 
         <HandoffHistoryModals
+          currentUserAccountId={bootstrap?.currentUser.accountId}
           welcomeBackDiff={welcomeBackDiff}
+          welcomeBackPlan={welcomeBackPlan}
           reclaiming={reclaiming}
-          onCloseWelcomeBack={() => setWelcomeBackDiff(null)}
+          onCloseWelcomeBack={closeWelcomeBack}
           onReclaimOpenTickets={handleReclaimOpenTickets}
           rollbackTargetPlan={rollbackTargetPlan}
           rollingBack={rollingBack}
-          onCloseRollback={() => setRollbackTargetPlan(null)}
+          onCloseRollback={closeRollback}
           onConfirmRollback={handleConfirmRollback}
         />
 

@@ -52,6 +52,7 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
     setRovoFallbackPrompt(null);
     setNotes('');
     setShowAssignForm(false);
+    setProjectUsers([]);
 
     void (async () => {
       try {
@@ -61,7 +62,6 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
         if (!active) return;
         setData(res);
         setProjectKey(res.projects[0]?.key ?? '');
-        setProjectUsers(res.users ?? []);
         if (res.isSoloMaintained) {
           setShowAssignForm(true);
         }

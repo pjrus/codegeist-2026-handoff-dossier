@@ -96,19 +96,58 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
   const [loadingPages, setLoadingPages] = useState(false);
   const [chosenPageId, setChosenPageId] = useState<string>('');
   const [linkingDoc, setLinkingDoc] = useState(false);
+  const [linkModalError, setLinkModalError] = useState<string | null>(null);
 
   // Assign Backup Doc Review Modal (for Solo Confluence Docs)
   const [reviewModalGap, setReviewModalGap] = useState<TribalKnowledgeGap | null>(null);
   const [reviewProjectKey, setReviewProjectKey] = useState<string>('');
+  const [reviewProjectUsers, setReviewProjectUsers] = useState<JiraUser[]>([]);
+  const [loadingReviewUsers, setLoadingReviewUsers] = useState(false);
   const [reviewAssigneeId, setReviewAssigneeId] = useState<string>('');
   const [reviewNotes, setReviewNotes] = useState<string>('');
   const [creatingReview, setCreatingReview] = useState(false);
+  const [reviewModalError, setReviewModalError] = useState<string | null>(null);
 
   // Reset selections and stale remediation banner when switching outgoing user or project scope
   useEffect(() => {
     setSelectedTicketKeys({});
     setBanner(null);
   }, [preview?.outgoingUser.accountId, preview?.projectKey]);
+
+  // Load assignable users for the selected project whenever the Backup Doc Review modal is open
+  useEffect(() => {
+    if (!reviewModalGap || !reviewProjectKey) {
+      setReviewProjectUsers([]);
+      setLoadingReviewUsers(false);
+      return;
+    }
+    let active = true;
+    setLoadingReviewUsers(true);
+    void (async () => {
+      try {
+        const fetched = await invoke<JiraUser[]>('listUsers', {
+          projectKey: reviewProjectKey,
+        });
+        if (!active) return;
+        setReviewProjectUsers(fetched);
+        const outgoingId = preview?.outgoingUser.accountId;
+        const backup = fetched.find((u) => u.accountId !== outgoingId) ?? fetched[0];
+        setReviewAssigneeId((prev) =>
+          fetched.some((u) => u.accountId === prev) ? prev : (backup?.accountId ?? '')
+        );
+      } catch {
+        if (active) {
+          setReviewProjectUsers([]);
+          setReviewAssigneeId('');
+        }
+      } finally {
+        if (active) setLoadingReviewUsers(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [reviewModalGap, reviewProjectKey, preview?.outgoingUser.accountId]);
 
   const selectedSpace = useMemo(
     () => confluenceSpaces.find((s) => s.id === selectedSpaceId) ?? confluenceSpaces[0],
@@ -144,7 +183,9 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
   );
 
   const totalOpenTickets = preview?.totalOpenTickets ?? 0;
-  const documentedTicketCount = Math.max(0, totalOpenTickets - undocumentedGaps.length);
+  const documentedTicketCount = preview
+    ? preview.tickets.filter((t) => t.linkedPages.length > 0).length
+    : 0;
   const docCoveragePct =
     totalOpenTickets > 0 ? Math.round((documentedTicketCount / totalOpenTickets) * 100) : 100;
 
@@ -235,8 +276,14 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
     }
   };
 
+  const closeLinkModal = () => {
+    setLinkModalGap(null);
+    setLinkModalError(null);
+  };
+
   const openLinkExistingModal = async (gap: TribalKnowledgeGap) => {
     setLinkModalGap(gap);
+    setLinkModalError(null);
     setChosenPageId('');
     setLoadingPages(true);
     try {
@@ -245,8 +292,9 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
       });
       setSpacePages(pages);
       if (pages[0]) setChosenPageId(pages[0].id);
-    } catch {
+    } catch (err) {
       setSpacePages([]);
+      setLinkModalError(err instanceof Error ? err.message : 'Could not load Confluence pages.');
     } finally {
       setLoadingPages(false);
     }
@@ -259,7 +307,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
     const issueKey = linkModalGap.issueKey ?? linkModalGap.id;
 
     setLinkingDoc(true);
-    setBanner(null);
+    setLinkModalError(null);
     try {
       const res = await invoke<GapRemediationResult>('linkExistingDoc', {
         issueKey,
@@ -274,14 +322,10 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
         linkUrl: page.url,
         linkLabel: page.title,
       });
-      setLinkModalGap(null);
+      closeLinkModal();
       onRemediated();
     } catch (err) {
-      setBanner({
-        appearance: 'error',
-        title: 'Link Failed',
-        message: err instanceof Error ? err.message : 'Could not attach Confluence page.',
-      });
+      setLinkModalError(err instanceof Error ? err.message : 'Could not attach Confluence page.');
     } finally {
       setLinkingDoc(false);
     }
@@ -314,8 +358,14 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
     }
   };
 
+  const closeReviewModal = () => {
+    setReviewModalGap(null);
+    setReviewModalError(null);
+  };
+
   const openBackupReviewModal = (gap: TribalKnowledgeGap) => {
     setReviewModalGap(gap);
+    setReviewModalError(null);
     const inferredProject =
       projectKey || preview.tickets[0]?.issue.projectKey || projects[0]?.key || '';
     setReviewProjectKey(inferredProject);
@@ -328,7 +378,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
   const handleCreateBackupReview = async () => {
     if (!reviewModalGap || !reviewProjectKey) return;
     setCreatingReview(true);
-    setBanner(null);
+    setReviewModalError(null);
     try {
       const res = await invoke<GapRemediationResult>('assignBackupDocReview', {
         projectKey: reviewProjectKey,
@@ -346,13 +396,9 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
         linkUrl: res.createdIssueKey ? `/browse/${res.createdIssueKey}` : undefined,
         linkLabel: res.createdIssueKey ? `Open ${res.createdIssueKey}` : undefined,
       });
-      setReviewModalGap(null);
+      closeReviewModal();
     } catch (err) {
-      setBanner({
-        appearance: 'error',
-        title: 'Could Not Create Review Task',
-        message: err instanceof Error ? err.message : 'Task creation failed.',
-      });
+      setReviewModalError(err instanceof Error ? err.message : 'Task creation failed.');
     } finally {
       setCreatingReview(false);
     }
@@ -523,7 +569,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
     value: p.id,
   }));
 
-  const userSelectOptions = users.map((u) => ({
+  const userSelectOptions = reviewProjectUsers.map((u) => ({
     label: u.displayName,
     value: u.accountId,
   }));
@@ -690,7 +736,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
         {/* Modal 1: Link Existing Confluence Page */}
         <ModalTransition>
           {linkModalGap ? (
-            <Modal onClose={() => setLinkModalGap(null)}>
+            <Modal onClose={closeLinkModal}>
               <ModalHeader>
                 <ModalTitle>
                   Link Existing Confluence Doc to {linkModalGap.issueKey ?? linkModalGap.id}
@@ -698,6 +744,11 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
               </ModalHeader>
               <ModalBody>
                 <Stack space="space.200">
+                  {linkModalError ? (
+                    <SectionMessage appearance="error" title="Link Failed">
+                      <Text>{linkModalError}</Text>
+                    </SectionMessage>
+                  ) : null}
                   <Text>
                     Choose an existing Confluence page to attach as a Remote Link on{' '}
                     <Strong>{linkModalGap.issueKey ?? linkModalGap.id}</Strong>. This immediately
@@ -731,7 +782,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
                 </Stack>
               </ModalBody>
               <ModalFooter>
-                <Button appearance="subtle" onClick={() => setLinkModalGap(null)}>
+                <Button appearance="subtle" onClick={closeLinkModal}>
                   Cancel
                 </Button>
                 <Button
@@ -749,12 +800,17 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
         {/* Modal 2: Assign Backup Doc Review Task */}
         <ModalTransition>
           {reviewModalGap ? (
-            <Modal onClose={() => setReviewModalGap(null)}>
+            <Modal onClose={closeReviewModal}>
               <ModalHeader>
                 <ModalTitle>Assign Backup Confluence Doc Reviewer</ModalTitle>
               </ModalHeader>
               <ModalBody>
                 <Stack space="space.200">
+                  {reviewModalError ? (
+                    <SectionMessage appearance="error" title="Could Not Create Review Task">
+                      <Text>{reviewModalError}</Text>
+                    </SectionMessage>
+                  ) : null}
                   <SectionMessage appearance="information" title={reviewModalGap.title}>
                     <Text>
                       Creates a Jira review task with this solo-maintained Confluence page
@@ -774,14 +830,21 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
                   </Stack>
                   <Stack space="space.050">
                     <Label labelFor="doc-reviewer-select">Backup Reviewer</Label>
-                    <Select
-                      inputId="doc-reviewer-select"
-                      options={userSelectOptions}
-                      value={userSelectOptions.find((o) => o.value === reviewAssigneeId)}
-                      onChange={(opt) => {
-                        if (opt && typeof opt.value === 'string') setReviewAssigneeId(opt.value);
-                      }}
-                    />
+                    {loadingReviewUsers ? (
+                      <Inline space="space.100" alignBlock="center">
+                        <Spinner size="small" />
+                        <Text>Loading project teammates...</Text>
+                      </Inline>
+                    ) : (
+                      <Select
+                        inputId="doc-reviewer-select"
+                        options={userSelectOptions}
+                        value={userSelectOptions.find((o) => o.value === reviewAssigneeId)}
+                        onChange={(opt) => {
+                          if (opt && typeof opt.value === 'string') setReviewAssigneeId(opt.value);
+                        }}
+                      />
+                    )}
                   </Stack>
                   <Stack space="space.050">
                     <Label labelFor="doc-reviewer-notes">Optional Review Notes</Label>
@@ -795,12 +858,14 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
                 </Stack>
               </ModalBody>
               <ModalFooter>
-                <Button appearance="subtle" onClick={() => setReviewModalGap(null)}>
+                <Button appearance="subtle" onClick={closeReviewModal}>
                   Cancel
                 </Button>
                 <Button
                   appearance="primary"
-                  isDisabled={creatingReview || !reviewAssigneeId || !reviewProjectKey}
+                  isDisabled={
+                    creatingReview || loadingReviewUsers || !reviewAssigneeId || !reviewProjectKey
+                  }
                   onClick={handleCreateBackupReview}
                 >
                   {creatingReview ? 'Creating Task...' : 'Create Backup Review Task'}

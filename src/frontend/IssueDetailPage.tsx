@@ -105,6 +105,8 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
   };
 
   useEffect(() => {
+    setData(null);
+    setSelectedBackupId('');
     setBanner(null);
     setHandoffNotes('');
     void loadDetail();
@@ -224,7 +226,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
     return buildContinuityBriefText(data.analyzed, outgoingUser, incomingName, handoffNotes);
   }, [data, selectedBackupId, handoffNotes, users]);
 
-  if (loading && !data) {
+  if (!error && (loading || !data || data.analyzed.issue.key !== issueKey)) {
     return (
       <Box xcss={studioContainerStyle}>
         <Stack space="space.200">

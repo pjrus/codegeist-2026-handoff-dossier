@@ -76,10 +76,13 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
   // Preview-then-Create Continuity Gap Task Modal state
   const [gapTarget, setGapTarget] = useState<BusFactorMemberRow | null>(null);
   const [taskProjectKey, setTaskProjectKey] = useState('');
+  const [taskProjectUsers, setTaskProjectUsers] = useState<JiraUser[]>([]);
+  const [loadingTaskUsers, setLoadingTaskUsers] = useState(false);
   const [taskSummary, setTaskSummary] = useState('');
   const [taskAssigneeId, setTaskAssigneeId] = useState('');
   const [taskNotes, setTaskNotes] = useState('');
   const [creatingTask, setCreatingTask] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [taskResult, setTaskResult] = useState<CreateContinuityGapTaskResult | null>(null);
 
   const runScan = async () => {
@@ -109,6 +112,44 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
     }
   }, [projectKey, selectedMember]);
 
+  useEffect(() => {
+    if (!gapTarget || !taskProjectKey) {
+      setTaskProjectUsers([]);
+      setLoadingTaskUsers(false);
+      return;
+    }
+    let active = true;
+    setLoadingTaskUsers(true);
+    void (async () => {
+      try {
+        const fetched = await invoke<JiraUser[]>('listUsers', { projectKey: taskProjectKey });
+        if (!active) return;
+        setTaskProjectUsers(fetched);
+        const preferredId =
+          gapTarget.topBackup?.accountId || (!gapTarget.isUnassigned ? gapTarget.accountId : '');
+        const fallbackUser = fetched.find((u) => u.accountId === preferredId) ?? fetched[0];
+        setTaskAssigneeId((prev) =>
+          fetched.some((u) => u.accountId === prev) ? prev : (fallbackUser?.accountId ?? '')
+        );
+      } catch {
+        if (active) {
+          setTaskProjectUsers([]);
+          setTaskAssigneeId('');
+        }
+      } finally {
+        if (active) setLoadingTaskUsers(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [gapTarget, taskProjectKey]);
+
+  const closeGapTaskModal = () => {
+    setGapTarget(null);
+    setModalError(null);
+  };
+
   const openGapTaskModal = (member: BusFactorMemberRow) => {
     const gapTotal = member.undocumentedTicketCount + member.soloMaintainedDocCount;
     const inferredProject =
@@ -117,6 +158,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
       projects[0]?.key ||
       '';
     setGapTarget(member);
+    setModalError(null);
     setTaskProjectKey(inferredProject);
     setTaskSummary(
       `[Baton Continuity] Close Bus Factor gaps for ${member.displayName} (${gapTotal} item${gapTotal === 1 ? '' : 's'})`
@@ -132,12 +174,12 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
   const handleCreateGapTask = async () => {
     if (!gapTarget) return;
     if (!taskProjectKey) {
-      setError('Select a target Jira project before creating a Continuity Gap Task.');
+      setModalError('Select a target Jira project before creating a Continuity Gap Task.');
       return;
     }
 
     setCreatingTask(true);
-    setError(null);
+    setModalError(null);
     try {
       const res = await invoke<CreateContinuityGapTaskResult>('createContinuityGapTask', {
         projectKey: taskProjectKey,
@@ -150,9 +192,9 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
         notes: taskNotes,
       });
       setTaskResult(res);
-      setGapTarget(null);
+      closeGapTaskModal();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create Continuity Gap Task.');
+      setModalError(err instanceof Error ? err.message : 'Could not create Continuity Gap Task.');
     } finally {
       setCreatingTask(false);
     }
@@ -163,7 +205,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
     value: p.key,
   }));
 
-  const assigneeOptions = users.map((u) => ({
+  const assigneeOptions = taskProjectUsers.map((u) => ({
     label: u.displayName,
     value: u.accountId,
   }));
@@ -434,12 +476,21 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
         {/* Preview-then-Create Continuity Gap Task Modal */}
         <ModalTransition>
           {gapTarget ? (
-            <Modal onClose={() => setGapTarget(null)}>
+            <Modal onClose={closeGapTaskModal}>
               <ModalHeader>
                 <ModalTitle>Preview Continuity Gap Mitigation Task</ModalTitle>
               </ModalHeader>
               <ModalBody>
                 <Stack space="space.200">
+                  {modalError ? (
+                    <SectionMessage
+                      appearance="error"
+                      title="Could Not Create Continuity Gap Task"
+                    >
+                      <Text>{modalError}</Text>
+                    </SectionMessage>
+                  ) : null}
+
                   <SectionMessage
                     appearance="information"
                     title={`Proactive Bus Factor Mitigation for ${gapTarget.displayName}`}
@@ -473,14 +524,21 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
 
                   <Stack space="space.050">
                     <Label labelFor="gap-task-assignee">Assign Mitigation Task To</Label>
-                    <Select
-                      inputId="gap-task-assignee"
-                      options={assigneeOptions}
-                      value={assigneeOptions.find((o) => o.value === taskAssigneeId)}
-                      onChange={(opt) => {
-                        if (opt && typeof opt.value === 'string') setTaskAssigneeId(opt.value);
-                      }}
-                    />
+                    {loadingTaskUsers ? (
+                      <Inline space="space.100" alignBlock="center">
+                        <Spinner size="small" />
+                        <Text>Loading project teammates...</Text>
+                      </Inline>
+                    ) : (
+                      <Select
+                        inputId="gap-task-assignee"
+                        options={assigneeOptions}
+                        value={assigneeOptions.find((o) => o.value === taskAssigneeId)}
+                        onChange={(opt) => {
+                          if (opt && typeof opt.value === 'string') setTaskAssigneeId(opt.value);
+                        }}
+                      />
+                    )}
                   </Stack>
 
                   {gapTarget.undocumentedTicketKeys.length > 0 ? (
@@ -519,12 +577,12 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
                 </Stack>
               </ModalBody>
               <ModalFooter>
-                <Button appearance="subtle" onClick={() => setGapTarget(null)}>
+                <Button appearance="subtle" onClick={closeGapTaskModal}>
                   Cancel
                 </Button>
                 <Button
                   appearance="primary"
-                  isDisabled={creatingTask || !taskProjectKey}
+                  isDisabled={creatingTask || loadingTaskUsers || !taskProjectKey}
                   onClick={handleCreateGapTask}
                 >
                   {creatingTask ? 'Creating Task...' : 'Create Jira Task'}

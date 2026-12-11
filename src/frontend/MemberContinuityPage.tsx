@@ -67,6 +67,7 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
     }
 
     const reqId = ++reqIdRef.current;
+    setDetail(null);
     setLoading(true);
     setError(null);
 
@@ -145,7 +146,16 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
       .slice(0, 5);
   }, [detail]);
 
-  const hasGaps = member.undocumentedTicketCount > 0 || member.soloMaintainedDocCount > 0;
+  const openTicketCount = detail ? detail.totalOpenTickets : member.openTicketCount;
+  const criticalOrHighCount = detail ? detail.criticalOrHighRiskCount : member.criticalOrHighCount;
+  const undocumentedTicketCount = detail
+    ? detail.tribalKnowledgeGapCount
+    : member.undocumentedTicketCount;
+  const soloMaintainedDocCount = detail
+    ? detail.soloMaintainedDocCount
+    : member.soloMaintainedDocCount;
+
+  const hasGaps = undocumentedTicketCount > 0 || soloMaintainedDocCount > 0;
 
   const ticketsHead = {
     cells: [
@@ -370,25 +380,25 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
           <Box xcss={kpiNeutralStyle}>
             <Stack space="space.050">
               <Text>Open Commitments</Text>
-              <Heading as="h2">{String(member.openTicketCount)}</Heading>
+              <Heading as="h2">{String(openTicketCount)}</Heading>
             </Stack>
           </Box>
-          <Box xcss={member.criticalOrHighCount > 0 ? kpiDangerStyle : kpiNeutralStyle}>
+          <Box xcss={criticalOrHighCount > 0 ? kpiDangerStyle : kpiNeutralStyle}>
             <Stack space="space.050">
               <Text>Critical / High Risk</Text>
-              <Heading as="h2">{String(member.criticalOrHighCount)}</Heading>
+              <Heading as="h2">{String(criticalOrHighCount)}</Heading>
             </Stack>
           </Box>
-          <Box xcss={member.undocumentedTicketCount > 0 ? kpiWarningStyle : kpiNeutralStyle}>
+          <Box xcss={undocumentedTicketCount > 0 ? kpiWarningStyle : kpiNeutralStyle}>
             <Stack space="space.050">
               <Text>Undocumented Tickets</Text>
-              <Heading as="h2">{String(member.undocumentedTicketCount)}</Heading>
+              <Heading as="h2">{String(undocumentedTicketCount)}</Heading>
             </Stack>
           </Box>
-          <Box xcss={member.soloMaintainedDocCount > 0 ? kpiWarningStyle : kpiSuccessStyle}>
+          <Box xcss={soloMaintainedDocCount > 0 ? kpiWarningStyle : kpiSuccessStyle}>
             <Stack space="space.050">
               <Text>Solo-Maintained Docs</Text>
-              <Heading as="h2">{String(member.soloMaintainedDocCount)}</Heading>
+              <Heading as="h2">{String(soloMaintainedDocCount)}</Heading>
             </Stack>
           </Box>
         </Inline>
