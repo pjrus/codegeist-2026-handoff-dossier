@@ -1,0 +1,272 @@
+import { fetchConfluencePagesForUser } from '../confluenceClient';
+import { findLatestActivePlanForIssue } from '../historyStore';
+import { isPlanParticipant } from '../handoffLifecycleService';
+import {
+  countOpenWipByAssignee,
+  fetchOpenIssuesForUser,
+  fetchSingleIssue,
+  getCurrentUser,
+  listAssignableUsers,
+} from '../jiraClient';
+import {
+  buildContinuityBriefText,
+  buildProjectCollaboratorIndex,
+  computeRiskScore,
+  detectTribalKnowledgeGaps,
+  hasTribalKnowledgeGap,
+  rankReplacementCandidates,
+} from '../scoring';
+import { mapWithConcurrency, normalizeIssueKey, normalizeProjectKey } from '../queryUtils';
+import { fetchTeamworkGraphContext } from '../twgClient';
+import {
+  ActiveTicketHandoff,
+  AnalyzedTicket,
+  ConfluencePageSnapshot,
+  ExecutedHandoffPlan,
+  HandoffPreview,
+  JiraUser,
+  TwgCollaborationEdge,
+} from '../types';
+import { resolveLinkedConfluencePages } from './linkedPages';
+
+const MAX_RECOMMENDED_REPLACEMENTS = 20;
+
+export async function analyzeUserHandoff(
+  requestedAccountId: string,
+  projectKey?: string,
+  reconcileIssues?: number[]
+): Promise<HandoffPreview> {
+  const currentUser = await getCurrentUser();
+  const outgoingAccountId =
+    !requestedAccountId || requestedAccountId === 'current'
+      ? currentUser.accountId
+      : requestedAccountId;
+
+  const normalizedProjectKey = normalizeProjectKey(projectKey);
+  const [issueSearch, teammates, workload, confluenceResult, twgContext] = await Promise.all([
+    fetchOpenIssuesForUser(outgoingAccountId, normalizedProjectKey, undefined, reconcileIssues),
+    listAssignableUsers(normalizedProjectKey),
+    countOpenWipByAssignee(normalizedProjectKey),
+    fetchConfluencePagesForUser(outgoingAccountId),
+    fetchTeamworkGraphContext(outgoingAccountId),
+  ]);
+  const wipByAccountId = workload.partial ? undefined : workload.counts;
+  const { issues, truncated } = issueSearch;
+  const twgEdges = twgContext.edges;
+  const candidateProjects = [...new Set(issues.map((issue) => issue.projectKey).filter(Boolean))];
+  const usersByProject = new Map(await mapWithConcurrency(candidateProjects, 4, async (key) => [
+    key, key === normalizedProjectKey ? teammates : await listAssignableUsers(key),
+  ] as const));
+
+  const outgoingUser =
+    teammates.find((u) => u.accountId === outgoingAccountId) ??
+    issues.find((i) => i.assignee?.accountId === outgoingAccountId)?.assignee ??
+    (outgoingAccountId === currentUser.accountId
+      ? currentUser
+      : { accountId: outgoingAccountId, displayName: 'Selected User' });
+
+  const otherTeammates = [...new Map(
+    [...usersByProject.values()].flat().filter((user) => user.accountId !== outgoingAccountId)
+      .map((user) => [user.accountId, user])
+  ).values()];
+  const singleUserMode = otherTeammates.length === 0 && issues.length > 0 &&
+    issues.every((issue) => usersByProject.get(issue.projectKey)?.some((user) => user.accountId === currentUser.accountId));
+
+  const pageById = new Map(confluenceResult.pages.map((p) => [p.id, p]));
+  const collaboratorIndex = buildProjectCollaboratorIndex(issues);
+
+  const analyzedTickets: AnalyzedTicket[] = issues
+    .map((issue) => {
+      const linkedPages = resolveLinkedConfluencePages(issue, pageById);
+      const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, linkedPages.length);
+      const hasGap = hasTribalKnowledgeGap(issue, linkedPages.length);
+
+      const recommendedReplacements = singleUserMode
+        ? [
+            {
+              accountId: currentUser.accountId,
+              displayName: `${currentUser.displayName} (Self-Handoff · Sandbox)`,
+              score: 18,
+              reasons: ['Single-user site fallback', 'Posts full continuity brief & dossier'],
+              currentWip: issues.length,
+            },
+          ]
+        : rankReplacementCandidates(
+            issue,
+            linkedPages,
+            issues,
+            usersByProject.get(issue.projectKey) ?? [],
+            twgEdges,
+            wipByAccountId,
+            outgoingAccountId,
+            { maxResults: MAX_RECOMMENDED_REPLACEMENTS, collaboratorIndex }
+          );
+
+      return {
+        issue,
+        riskScore,
+        riskLevel,
+        riskFactors,
+        linkedPages,
+        hasTribalKnowledgeGap: hasGap,
+        recommendedReplacements,
+        defaultReplacementAccountId: recommendedReplacements[0]?.accountId,
+      };
+    })
+    .sort((a, b) => b.riskScore - a.riskScore);
+
+  const { gaps, soloDocs } = detectTribalKnowledgeGaps(
+    analyzedTickets,
+    confluenceResult.pages,
+    outgoingAccountId
+  );
+
+  const criticalOrHighRiskCount = analyzedTickets.filter(
+    (t) => t.riskLevel === 'Critical' || t.riskLevel === 'High'
+  ).length;
+
+  return {
+    generatedAt: new Date().toISOString(),
+    outgoingUser,
+    projectKey: normalizedProjectKey,
+    totalOpenTickets: analyzedTickets.length,
+    criticalOrHighRiskCount,
+    tribalKnowledgeGapCount: gaps.filter((g) => g.kind === 'undocumented_ticket').length,
+    soloMaintainedDocCount: soloDocs.length,
+    twgSignalCount: twgEdges.length + twgContext.connectedWorkItemCount,
+    twgPartial: !twgContext.connected || twgContext.partial,
+    confluenceAvailable: confluenceResult.available,
+    singleUserMode,
+    truncated,
+    tickets: analyzedTickets,
+    gaps,
+    soloDocs,
+    availableTeammates: singleUserMode ? [currentUser] : otherTeammates,
+    wipByAccountId,
+    wipPartial: workload.partial || undefined,
+  };
+}
+
+export async function getTicketContinuityBrief(
+  issueKey: string,
+  options?: { includeRecommendations?: boolean }
+): Promise<{
+  analyzed: AnalyzedTicket;
+  briefText: string;
+  activeHandoff?: ActiveTicketHandoff;
+}> {
+  const normalizedKey = normalizeIssueKey(issueKey);
+  const includeRecommendations = options?.includeRecommendations ?? true;
+  const [issue, currentUser] = await Promise.all([
+    fetchSingleIssue(normalizedKey),
+    getCurrentUser(),
+  ]);
+  const outgoingAccountId = issue.assignee?.accountId ?? '';
+  const outgoingUser = issue.assignee ?? {
+    accountId: '',
+    displayName: 'Unassigned',
+  };
+
+  let teammates: JiraUser[] = [];
+  let wipByAccountId: Record<string, number> | undefined;
+  let confluenceResult: { available: boolean; pages: ConfluencePageSnapshot[] } = {
+    available: false,
+    pages: [],
+  };
+  let twgEdges: TwgCollaborationEdge[] = [];
+  let activePlan: ExecutedHandoffPlan | undefined;
+
+  if (includeRecommendations) {
+    const [fetchedTeammates, fetchedWip, fetchedConfluence, twgContext, foundPlan] =
+      await Promise.all([
+        listAssignableUsers(issue.projectKey),
+        countOpenWipByAssignee(issue.projectKey),
+        outgoingAccountId
+          ? fetchConfluencePagesForUser(outgoingAccountId)
+          : Promise.resolve({ available: false, pages: [] as ConfluencePageSnapshot[] }),
+        outgoingAccountId
+          ? fetchTeamworkGraphContext(outgoingAccountId)
+          : Promise.resolve({ edges: [], connectedWorkItemCount: 0, connected: false }),
+        findLatestActivePlanForIssue(normalizedKey).catch(() => undefined),
+      ]);
+    teammates = fetchedTeammates;
+    wipByAccountId = fetchedWip.partial ? undefined : fetchedWip.counts;
+    confluenceResult = fetchedConfluence;
+    twgEdges = twgContext.edges;
+    activePlan = foundPlan;
+  } else {
+    const [fetchedConfluence, foundPlan] = await Promise.all([
+      issue.remoteConfluencePageIds.length > 0 && outgoingAccountId
+        ? fetchConfluencePagesForUser(outgoingAccountId)
+        : Promise.resolve({ available: true, pages: [] as ConfluencePageSnapshot[] }),
+      findLatestActivePlanForIssue(normalizedKey).catch(() => undefined),
+    ]);
+    confluenceResult = fetchedConfluence;
+    activePlan = foundPlan;
+  }
+
+  const pageById = new Map(confluenceResult.pages.map((p) => [p.id, p]));
+  const linkedPages = resolveLinkedConfluencePages(issue, pageById);
+
+  const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, linkedPages.length);
+  const hasGap = hasTribalKnowledgeGap(issue, linkedPages.length);
+
+  const recommendedReplacements = includeRecommendations
+    ? rankReplacementCandidates(
+        issue,
+        linkedPages,
+        [issue],
+        teammates,
+        twgEdges,
+        wipByAccountId,
+        outgoingAccountId,
+        { maxResults: MAX_RECOMMENDED_REPLACEMENTS }
+      )
+    : [];
+
+  const analyzed: AnalyzedTicket = {
+    issue,
+    riskScore,
+    riskLevel,
+    riskFactors,
+    linkedPages,
+    hasTribalKnowledgeGap: hasGap,
+    recommendedReplacements,
+    defaultReplacementAccountId: recommendedReplacements[0]?.accountId,
+  };
+
+  const topCandidateName = recommendedReplacements[0]?.displayName ?? 'Incoming Owner';
+  const briefText = buildContinuityBriefText(analyzed, outgoingUser, topCandidateName);
+
+  let activeHandoff: ActiveTicketHandoff | undefined;
+  if (activePlan) {
+    const ticketEntry = activePlan.tickets.find(
+      (t) => normalizeIssueKey(t.issueKey) === normalizedKey && t.reassigned
+    );
+    if (ticketEntry && ticketEntry.newAssigneeAccountId === issue.assignee?.accountId) {
+      const ack =
+        activePlan.acknowledgments?.[normalizedKey] ??
+        activePlan.acknowledgments?.[ticketEntry.issueKey];
+      const viewerIsParticipant = isPlanParticipant(activePlan, currentUser.accountId);
+      const canAcknowledge =
+        currentUser.accountId === ticketEntry.newAssigneeAccountId ||
+        currentUser.accountId === activePlan.executedByAccountId ||
+        currentUser.accountId === activePlan.outgoingAccountId;
+      activeHandoff = {
+        planId: activePlan.id,
+        outgoingAccountId: activePlan.outgoingAccountId,
+        outgoingDisplayName: activePlan.outgoingDisplayName,
+        incomingAccountId: ticketEntry.newAssigneeAccountId,
+        incomingDisplayName: ticketEntry.newAssigneeDisplayName,
+        handedOffAt: activePlan.executedAt,
+        leaveStartDate: viewerIsParticipant ? activePlan.leaveStartDate : undefined,
+        returnDate: viewerIsParticipant ? activePlan.returnDate : undefined,
+        canAcknowledge,
+        acknowledged: Boolean(ack),
+        acknowledgment: ack,
+      };
+    }
+  }
+
+  return { analyzed, briefText, activeHandoff };
+}

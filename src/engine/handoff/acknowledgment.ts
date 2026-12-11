@@ -1,0 +1,110 @@
+import {
+  findLatestActivePlanForIssue,
+  getActiveIssuePlanId,
+  getHandoffPlanById,
+  saveTicketAcknowledgment,
+  withHandoffLock,
+} from '../historyStore';
+import { fetchSingleIssue, getCurrentUser, getSiteBaseUrl } from '../jiraClient';
+import { normalizeIssueKey } from '../queryUtils';
+import { ingestHandoffPlansToTeamworkGraph } from '../twgClient';
+import { AcknowledgeHandoffResult, ExecutedHandoffPlan, HandoffAcknowledgment } from '../types';
+
+/**
+ * Records incoming owner acknowledgment sign-off for a handed-off ticket on its active plan.
+ * Verifies Jira issue access and participant authorization, and writes to a per-ticket KVS key
+ * so concurrent acknowledgments never overwrite each other.
+ */
+export async function acknowledgeTicketHandoff(params: {
+  issueKey: string;
+  planId?: string;
+}): Promise<AcknowledgeHandoffResult> {
+  const issueKey = normalizeIssueKey(params.issueKey);
+  if (!issueKey) throw new Error('issueKey is required to acknowledge a handoff.');
+  const planId = params.planId ?? (await findLatestActivePlanForIssue(issueKey))?.id;
+  if (!planId) throw new Error(`No active handoff plan found for issue ${issueKey}.`);
+  return withHandoffLock(`plan:${planId}`, () => performAcknowledgment(issueKey, planId));
+}
+
+async function performAcknowledgment(issueKey: string, planId: string): Promise<AcknowledgeHandoffResult> {
+  const [currentUser, plan, siteBaseUrl] = await Promise.all([
+    getCurrentUser(),
+    getHandoffPlanById(planId),
+    getSiteBaseUrl(),
+  ]);
+
+  if (!plan) {
+    throw new Error(`No active handoff plan found for issue ${issueKey}.`);
+  }
+  if (
+    plan.rolledBackAt ||
+    (plan.rolledBackIssueKeys ?? []).some((k) => normalizeIssueKey(k) === issueKey)
+  ) {
+    throw new Error(`Handoff plan ${plan.id} was rolled back and cannot be acknowledged.`);
+  }
+  const ticketEntry = plan.tickets.find((t) => normalizeIssueKey(t.issueKey) === issueKey);
+  if (!ticketEntry || !ticketEntry.reassigned) {
+    throw new Error(`Issue ${issueKey} was not reassigned in handoff plan ${plan.id}.`);
+  }
+  if (
+    plan.reclaimedAt ||
+    (plan.reclaimedIssueKeys ?? []).some((k) => normalizeIssueKey(k) === issueKey)
+  ) {
+    throw new Error(`Handoff plan ${plan.id} was already reclaimed and cannot be acknowledged.`);
+  }
+
+  // Enforce participant authorization + live Jira issue read access
+  const isAuthorizedParticipant =
+    currentUser.accountId === ticketEntry.newAssigneeAccountId ||
+    currentUser.accountId === plan.executedByAccountId ||
+    currentUser.accountId === plan.outgoingAccountId;
+  if (!isAuthorizedParticipant) {
+    throw new Error(
+      'Only the assigned backup owner, outgoing owner, or handoff coordinator can acknowledge this ticket.'
+    );
+  }
+  const { acknowledgment, twgRevision } = await withHandoffLock(`issue:${issueKey}`, async () => {
+    const [activePlanId, issue] = await Promise.all([
+      getActiveIssuePlanId(issueKey),
+      fetchSingleIssue(issueKey),
+    ]);
+    // Older plans may predate the per-issue pointer. They still require a matching live assignee.
+    if ((activePlanId && activePlanId !== plan.id) || issue.assignee?.accountId !== ticketEntry.newAssigneeAccountId) {
+      throw new Error('This handoff is no longer current for the issue. Refresh the continuity card.');
+    }
+    const acknowledgment: HandoffAcknowledgment = {
+      issueKey,
+      acknowledgedByAccountId: currentUser.accountId,
+      acknowledgedByDisplayName: currentUser.displayName,
+      acknowledgedAt: new Date().toISOString(),
+    };
+    const twgRevision = await saveTicketAcknowledgment(plan.id, acknowledgment);
+    return { acknowledgment, twgRevision };
+  });
+  const acknowledgments = {
+    ...plan.acknowledgments,
+    [issueKey]: acknowledgment,
+  };
+
+  const updatedPlan: ExecutedHandoffPlan = {
+    ...plan,
+    twgRevision,
+    acknowledgments,
+  };
+  await ingestHandoffPlansToTeamworkGraph([updatedPlan], { siteBaseUrl }).catch(() => undefined);
+
+  const reassignedTickets = plan.tickets.filter((t) => t.reassigned);
+  const trackedTickets = reassignedTickets.length > 0 ? reassignedTickets : plan.tickets;
+  const trackedKeys = new Set(trackedTickets.map((t) => normalizeIssueKey(t.issueKey)));
+  const acknowledgedCount = Object.keys(acknowledgments).filter((k) =>
+    trackedKeys.has(normalizeIssueKey(k))
+  ).length;
+
+  return {
+    planId: plan.id,
+    issueKey,
+    acknowledgment,
+    acknowledgedCount,
+    totalHandedOffCount: trackedTickets.length,
+  };
+}

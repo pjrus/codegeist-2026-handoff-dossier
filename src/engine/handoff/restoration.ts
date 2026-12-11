@@ -1,0 +1,306 @@
+import {
+  getActiveIssuePlanId,
+  getHandoffPlanById,
+  getRawHandoffPlanById,
+  saveHandoffPlan,
+  withHandoffLock,
+} from '../historyStore';
+import {
+  fetchIssueAssignment,
+  fetchIssuesByKeys,
+  getCurrentUser,
+  getSiteBaseUrl,
+  postJiraComment,
+  reassignJiraIssue,
+} from '../jiraClient';
+import { mapWithConcurrency, normalizeIssueKey } from '../queryUtils';
+import { ingestHandoffPlansToTeamworkGraph } from '../twgClient';
+import {
+  ExecutedHandoffPlan,
+  ExecutedTicketResult,
+  JiraIssueSnapshot,
+  ReclaimResult,
+  RollbackResult,
+} from '../types';
+import { canStartHandoffWork } from './invocationBudget';
+
+/**
+ * Safely reverts all reassigned Jira issues in a handoff plan back to the outgoing owner
+ * and records rollback metadata on the plan in Forge KVS.
+ */
+async function restoreTicketAssignee(
+  planId: string,
+  ticket: ExecutedTicketResult,
+  comment: string,
+  openOnly = false
+): Promise<void> {
+  if (ticket.previousAssigneeAccountId === undefined) {
+    throw new Error('This older plan did not record the original assignee. Verify Jira history and restore it in Jira.');
+  }
+  const issueKey = normalizeIssueKey(ticket.issueKey);
+  await withHandoffLock(`issue:${issueKey}`, async () => {
+    if (await getActiveIssuePlanId(issueKey) !== planId) {
+      throw new Error('This plan no longer owns the active handoff. Verify the assignment in Jira.');
+    }
+    const live = await fetchIssueAssignment(issueKey);
+    if (openOnly && live.done) throw new Error('This issue was closed. Refresh the catch-up brief.');
+    if (live.accountId === ticket.previousAssigneeAccountId && live.accountId !== ticket.newAssigneeAccountId) {
+      return;
+    }
+    if (live.accountId !== ticket.newAssigneeAccountId) {
+      throw new Error('The Jira assignee changed since this handoff. Review the issue in Jira.');
+    }
+    await reassignJiraIssue(issueKey, ticket.previousAssigneeAccountId ?? null, {
+      expectedAssigneeAccountId: live.accountId,
+      requireOpen: openOnly,
+    });
+    await postJiraComment(issueKey, comment).catch(() => undefined);
+  });
+}
+
+export function rollbackHandoffPlan(planId: string): Promise<RollbackResult> {
+  return withHandoffLock(`plan:${planId}`, () => performRollback(planId));
+}
+
+async function performRollback(planId: string): Promise<RollbackResult> {
+  const [plan, currentUser, siteBaseUrl] = await Promise.all([
+    getHandoffPlanById(planId),
+    getCurrentUser(),
+    getSiteBaseUrl(),
+  ]);
+  if (!plan || plan.pendingExecution) {
+    throw new Error(`No completed handoff plan found for ${planId}.`);
+  }
+  const canRollback =
+    currentUser.accountId === plan.executedByAccountId ||
+    currentUser.accountId === plan.outgoingAccountId;
+  if (!canRollback) {
+    throw new Error(
+      `Only the handoff coordinator or outgoing owner can roll back handoff plan ${plan.id}.`
+    );
+  }
+  if (plan.rolledBackAt) {
+    throw new Error(`Handoff plan ${planId} was already rolled back.`);
+  }
+  if (plan.reclaimedAt) {
+    throw new Error(`Handoff plan ${planId} was already reclaimed and cannot be rolled back.`);
+  }
+
+  const alreadyRolledBack = new Set(
+    (plan.rolledBackIssueKeys ?? []).map((k) => normalizeIssueKey(k))
+  );
+  const alreadyReclaimed = new Set(
+    (plan.reclaimedIssueKeys ?? []).map((k) => normalizeIssueKey(k))
+  );
+  const targetTickets = plan.tickets.filter((t) => {
+    if (!t.reassigned) return false;
+    const norm = normalizeIssueKey(t.issueKey);
+    return !alreadyRolledBack.has(norm) && !alreadyReclaimed.has(norm);
+  });
+  if (targetTickets.length === 0) {
+    throw new Error(`Handoff plan ${planId} has no reassigned tickets to roll back.`);
+  }
+  const revertedKeys: string[] = [];
+  const failedKeys: Array<{ issueKey: string; error: string }> = [];
+
+  await mapWithConcurrency(targetTickets, 4, async (ticket) => {
+    try {
+      if (!canStartHandoffWork()) {
+        throw new Error('Baton paused before the time limit. Retry rollback to restore this issue.');
+      }
+      await restoreTicketAssignee(
+        plan.id,
+        ticket,
+        `[Baton Handoff Rolled Back]\nRestored the previous Jira assignee by ${currentUser.displayName} (Handoff Plan ${plan.id}).`
+      );
+      revertedKeys.push(ticket.issueKey);
+    } catch (err) {
+      failedKeys.push({
+        issueKey: ticket.issueKey,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  const rolledBackAt = new Date().toISOString();
+  const partial = failedKeys.length > 0;
+
+  if (revertedKeys.length > 0) {
+    // Re-read raw stored plan immediately before writing so concurrent TWG ingestion or
+    // partial reclaim updates are preserved and per-ticket acks are never inlined.
+    const latestRaw = (await getRawHandoffPlanById(plan.id)) ?? {
+      ...plan,
+      acknowledgments: undefined,
+    };
+    const mergedRolledBackKeys = Array.from(
+      new Set([
+        ...(latestRaw.rolledBackIssueKeys ?? plan.rolledBackIssueKeys ?? []).map(normalizeIssueKey),
+        ...revertedKeys.map(normalizeIssueKey),
+      ])
+    );
+    const updatedPlan: ExecutedHandoffPlan = {
+      ...latestRaw,
+      updatedAt: rolledBackAt,
+      rolledBackIssueKeys: mergedRolledBackKeys,
+      ...(partial
+        ? {}
+        : {
+            rolledBackAt,
+            rolledBackByAccountId: currentUser.accountId,
+            rolledBackByDisplayName: currentUser.displayName,
+          }),
+    };
+    await saveHandoffPlan(updatedPlan);
+    const planForTwg: ExecutedHandoffPlan = plan.acknowledgments
+      ? { ...updatedPlan, acknowledgments: plan.acknowledgments }
+      : updatedPlan;
+    if (canStartHandoffWork()) {
+      await ingestHandoffPlansToTeamworkGraph([planForTwg], { siteBaseUrl }).catch(() => undefined);
+    }
+  }
+
+  return {
+    planId: plan.id,
+    revertedKeys,
+    failedKeys,
+    rolledBackAt,
+    rolledBackByDisplayName: currentUser.displayName,
+    partial,
+  };
+}
+
+export function reclaimHandoffTickets(params: {
+  planId: string;
+  issueKeys?: string[];
+}): Promise<ReclaimResult> {
+  return withHandoffLock(`plan:${params.planId}`, () => performReclaim(params));
+}
+
+async function performReclaim(params: { planId: string; issueKeys?: string[] }): Promise<ReclaimResult> {
+  const [plan, currentUser, siteBaseUrl] = await Promise.all([
+    getHandoffPlanById(params.planId),
+    getCurrentUser(),
+    getSiteBaseUrl(),
+  ]);
+  if (!plan || plan.pendingExecution) {
+    throw new Error(`No completed handoff plan found for ${params.planId}.`);
+  }
+  const canReclaim =
+    currentUser.accountId === plan.outgoingAccountId ||
+    currentUser.accountId === plan.executedByAccountId;
+  if (!canReclaim) {
+    throw new Error(
+      `Only the outgoing owner (${plan.outgoingDisplayName}) or handoff coordinator can reclaim tickets for plan ${plan.id}.`
+    );
+  }
+  if (plan.rolledBackAt) {
+    throw new Error(`Handoff plan ${plan.id} was rolled back and cannot be reclaimed.`);
+  }
+  if (plan.reclaimedAt) {
+    throw new Error(`Handoff plan ${plan.id} was already reclaimed.`);
+  }
+
+  const handedOffKeys = plan.tickets
+    .filter((t) => t.reassigned)
+    .map((t) => normalizeIssueKey(t.issueKey));
+  const alreadyReclaimedOrRolledBack = new Set([
+    ...(plan.reclaimedIssueKeys ?? []).map(normalizeIssueKey),
+    ...(plan.rolledBackIssueKeys ?? []).map(normalizeIssueKey),
+  ]);
+  const liveByKey = new Map<string, JiraIssueSnapshot>();
+
+  if (handedOffKeys.length > 0) {
+    const liveIssues = await fetchIssuesByKeys(handedOffKeys, {
+      includeRemoteLinks: false,
+      fields: ['status', 'assignee'],
+    });
+    for (const issue of liveIssues) {
+      liveByKey.set(normalizeIssueKey(issue.key), issue);
+    }
+  }
+
+  // Jira search can lag behind a reopen. Confirm every indexed Done or missing issue
+  // directly before excluding it from a plan's outstanding work.
+  const remainingKeys = handedOffKeys.filter((key) => !alreadyReclaimedOrRolledBack.has(key));
+  const keysToVerify = remainingKeys.filter((key) => {
+    const issue = liveByKey.get(key);
+    return !issue || issue.statusCategory.toLowerCase() === 'done';
+  });
+  const verified = new Map(await mapWithConcurrency(keysToVerify, 4, async (key) => {
+    const issue = canStartHandoffWork() ? await fetchIssueAssignment(key).catch(() => undefined) : undefined;
+    return [key, issue] as const;
+  }));
+  const openKeys = remainingKeys.filter((key) => !verified.get(key)?.done);
+
+  const requestedKeySet = params.issueKeys && new Set(params.issueKeys.map(normalizeIssueKey).filter(Boolean));
+  const targetKeys = requestedKeySet
+    ? openKeys.filter((k) => requestedKeySet.has(k))
+    : openKeys;
+
+  const planTicketByKey = new Map(plan.tickets.map((ticket) => [normalizeIssueKey(ticket.issueKey), ticket]));
+  const reclaimedKeys: string[] = [];
+  const failedKeys: string[] = [];
+
+  await mapWithConcurrency(targetKeys, 4, async (key) => {
+    if (!canStartHandoffWork()) {
+      failedKeys.push(key);
+      return;
+    }
+    try {
+      const ticket = planTicketByKey.get(key);
+      if (!ticket || (verified.has(key) && !verified.get(key))) {
+        throw new Error('The original handoff ticket is unavailable.');
+      }
+      await restoreTicketAssignee(
+        plan.id,
+        ticket,
+        `[Baton Welcome Back]\nRestored the previous Jira assignee following their return (Handoff Plan ${plan.id}).`,
+        true
+      );
+      reclaimedKeys.push(key);
+    } catch {
+      failedKeys.push(key);
+    }
+  });
+
+  const reclaimedAt = new Date().toISOString();
+
+  if (requestedKeySet?.size === 0 && openKeys.length > 0) {
+    throw new Error('Some tickets still need review. Refresh the catch-up brief before completing this handoff.');
+  }
+
+  if (reclaimedKeys.length > 0 || (openKeys.length === 0 && !plan.reclaimedAt)) {
+    // Re-read raw stored plan immediately before writing so concurrent TWG ingestion or
+    // partial rollback/reclaim updates are preserved and per-ticket acks are never inlined.
+    const latestRaw = (await getRawHandoffPlanById(plan.id)) ?? {
+      ...plan,
+      acknowledgments: undefined,
+    };
+    const mergedReclaimedSet = new Set([
+      ...(latestRaw.reclaimedIssueKeys ?? plan.reclaimedIssueKeys ?? []).map(normalizeIssueKey),
+      ...reclaimedKeys,
+    ]);
+    const allOpenReclaimed =
+      failedKeys.length === 0 && openKeys.every((k) => mergedReclaimedSet.has(k));
+    const updatedPlan: ExecutedHandoffPlan = {
+      ...latestRaw,
+      updatedAt: reclaimedAt,
+      reclaimedIssueKeys: Array.from(mergedReclaimedSet),
+      reclaimedAt: allOpenReclaimed ? reclaimedAt : latestRaw.reclaimedAt,
+    };
+    await saveHandoffPlan(updatedPlan);
+    const planForTwg: ExecutedHandoffPlan = plan.acknowledgments
+      ? { ...updatedPlan, acknowledgments: plan.acknowledgments }
+      : updatedPlan;
+    if (canStartHandoffWork()) {
+      await ingestHandoffPlansToTeamworkGraph([planForTwg], { siteBaseUrl }).catch(() => undefined);
+    }
+  }
+
+  return {
+    planId: plan.id,
+    reclaimedKeys,
+    failedKeys,
+    reclaimedAt,
+  };
+}

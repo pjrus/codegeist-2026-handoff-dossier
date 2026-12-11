@@ -47,6 +47,8 @@ flowchart LR
 
 UI Kit enters through [the frontend entry point](src/frontend/index.tsx) and invokes the [Forge resolver](src/index.ts). [Rovo actions](src/rovo/actions.ts) and their MCP aliases call the same [handoff service](src/engine/handoffService.ts). The resolver and actions share Jira and Confluence clients, deterministic scoring, and the lifecycle service. The connector runs in its own Forge handlers.
 
+The handoff, Jira, scoring, and Teamwork Graph entry modules keep their public imports and delegate to focused modules under `src/engine`. Studio and its issue and knowledge-gap views keep Forge UI Kit rendering in view components and colocate request state with its workflow.
+
 ---
 
 ## 4. Deterministic Context Signals
