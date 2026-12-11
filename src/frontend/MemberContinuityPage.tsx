@@ -146,14 +146,27 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
       .slice(0, 5);
   }, [detail]);
 
-  const openTicketCount = detail ? detail.totalOpenTickets : member.openTicketCount;
-  const criticalOrHighCount = detail ? detail.criticalOrHighRiskCount : member.criticalOrHighCount;
-  const undocumentedTicketCount = detail
-    ? detail.tribalKnowledgeGapCount
-    : member.undocumentedTicketCount;
-  const soloMaintainedDocCount = detail
-    ? detail.soloMaintainedDocCount
-    : member.soloMaintainedDocCount;
+  const effectiveMember = useMemo<BusFactorMemberRow>(() => {
+    if (!detail) return member;
+    const undocumentedTicketKeys = detail.tickets
+      .filter((t) => t.hasTribalKnowledgeGap)
+      .map((t) => t.issue.key);
+    const soloDocTitles = detail.soloDocs.map((d) => d.title);
+    return {
+      ...member,
+      openTicketCount: detail.totalOpenTickets,
+      criticalOrHighCount: detail.criticalOrHighRiskCount,
+      undocumentedTicketCount: undocumentedTicketKeys.length,
+      soloMaintainedDocCount: soloDocTitles.length,
+      undocumentedTicketKeys,
+      soloDocTitles,
+    };
+  }, [detail, member]);
+
+  const openTicketCount = effectiveMember.openTicketCount;
+  const criticalOrHighCount = effectiveMember.criticalOrHighCount;
+  const undocumentedTicketCount = effectiveMember.undocumentedTicketCount;
+  const soloMaintainedDocCount = effectiveMember.soloMaintainedDocCount;
 
   const hasGaps = undocumentedTicketCount > 0 || soloMaintainedDocCount > 0;
 
@@ -336,7 +349,7 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
             <Button
               appearance="default"
               isDisabled={!hasGaps || !canCreateGapTask}
-              onClick={() => onOpenGapTask(member)}
+              onClick={() => onOpenGapTask(effectiveMember)}
             >
               Create Gap Task
             </Button>

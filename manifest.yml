@@ -23,7 +23,7 @@ modules:
         function: resolver
       render: native
       title: Baton Continuity Card
-      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      icon: resource:assets;logo.png
 
   confluence:globalPage:
     - key: baton-confluence-handoff-studio
@@ -42,7 +42,7 @@ modules:
       render: native
       title: Baton Continuity
       tooltip: Inspect Confluence page Bus Factor, contributors, and assign a backup reviewer
-      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      icon: resource:assets;logo.png
 
   rovo:skill:
     - key: work-handoff-continuity
@@ -113,11 +113,11 @@ modules:
       name: Baton Handoff Plans
       capabilities:
         replicatesPermissions: true
-        syncFidelity: mirror
+        syncFidelity: upsert
         supportsIncrementalSync: true
       icons:
-        light: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
-        dark: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+        light: resource:assets;logo.png
+        dark: resource:assets;logo.png
       objectTypes:
         - atlassian:document
       datasource:
@@ -279,6 +279,8 @@ modules:
 resources:
   - key: main
     path: src/frontend/index.tsx
+  - key: assets
+    path: assets
 
 app:
   runtime:

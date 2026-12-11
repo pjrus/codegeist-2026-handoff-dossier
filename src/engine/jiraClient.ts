@@ -201,8 +201,7 @@ export async function listJiraProjects(): Promise<JiraProjectSummary[]> {
 const SYSTEM_SERVICE_NAME_RE =
   /^(oneatlassian|automation for jira|jira service|bitbucket\d*|confluence\d*|atlassian\s+(bot|assist|service))/i;
 const MAX_USER_PAGES = 5;
-const MULTI_PROJECT_CHUNK_SIZE = 20;
-const MAX_MULTI_PROJECT_CHUNKS = 3;
+const ASSIGNABLE_SEARCH_MAX_RESULTS = 1000;
 
 function addValidUsers(
   raw: Array<Record<string, unknown>>,
@@ -227,102 +226,43 @@ function addValidUsers(
   }
 }
 
-export async function listAssignableUsers(
-  projectKey?: string,
-  projectKeys?: string[]
-): Promise<JiraUser[]> {
+export async function listAssignableUsers(projectKey?: string): Promise<JiraUser[]> {
   const safeProject = projectKey ? assertSafeKey(projectKey, 'Jira project key') : undefined;
   const usersById = new Map<string, JiraUser>();
 
   if (safeProject) {
-    const pageSize = 50;
-    let startAt = 0;
-    for (let page = 0; page < MAX_USER_PAGES; page++) {
-      const res = await api
-        .asUser()
-        .requestJira(
-          route`/rest/api/3/user/assignable/search?project=${safeProject}&maxResults=${pageSize}&startAt=${startAt}`
-        );
-      if (!res.ok) break;
+    // Jira's /user/assignable/search slices [startAt, startAt + maxResults] before filtering
+    // by project permission, so requesting up to 1000 in one call with `query=` avoids
+    // short-page truncation and satisfies Jira's required query parameter.
+    const res = await api
+      .asUser()
+      .requestJira(
+        route`/rest/api/3/user/assignable/search?project=${safeProject}&query=&maxResults=${ASSIGNABLE_SEARCH_MAX_RESULTS}&startAt=0`
+      );
+    if (res.ok) {
       const raw = (await res.json()) as Array<Record<string, unknown>>;
-      if (!Array.isArray(raw) || raw.length === 0) break;
-      addValidUsers(raw, usersById);
-      if (raw.length < pageSize) break;
-      startAt += raw.length;
+      if (Array.isArray(raw)) {
+        addValidUsers(raw, usersById);
+      }
     }
     return Array.from(usersById.values());
   }
 
-  // Org-wide mode: prefer Jira's multiProjectSearch across visible projects so non-assignable
-  // org accounts (e.g. Confluence-only / inactive-in-Jira users) are excluded.
-  let targetProjectKeys: string[] = [];
-  if (projectKeys !== undefined) {
-    targetProjectKeys = Array.from(
-      new Set(
-        projectKeys
-          .map((k) => k?.trim())
-          .filter((k): k is string => Boolean(k))
-          .map((k) => assertSafeKey(k, 'Jira project key'))
-      )
-    );
-  } else {
-    const visibleProjects = await listJiraProjects().catch(() => []);
-    targetProjectKeys = Array.from(
-      new Set(
-        visibleProjects
-          .map((p) => p.key?.trim())
-          .filter((k): k is string => Boolean(k))
-          .filter((k) => /^[A-Za-z0-9_-]{1,32}$/.test(k))
-      )
-    );
-  }
-
-  let anyMultiSearchSucceeded = false;
-  if (targetProjectKeys.length > 0) {
-    const maxProjects = MULTI_PROJECT_CHUNK_SIZE * MAX_MULTI_PROJECT_CHUNKS;
-    const cappedKeys = targetProjectKeys.slice(0, maxProjects);
-    const pageSize = 50;
-
-    for (let i = 0; i < cappedKeys.length; i += MULTI_PROJECT_CHUNK_SIZE) {
-      const chunkKeys = cappedKeys.slice(i, i + MULTI_PROJECT_CHUNK_SIZE).join(',');
-      let startAt = 0;
-
-      for (let page = 0; page < MAX_USER_PAGES; page++) {
-        try {
-          const res = await api
-            .asUser()
-            .requestJira(
-              route`/rest/api/3/user/assignable/multiProjectSearch?projectKeys=${chunkKeys}&maxResults=${pageSize}&startAt=${startAt}`
-            );
-          if (!res.ok) break;
-          anyMultiSearchSucceeded = true;
-          const raw = (await res.json()) as Array<Record<string, unknown>>;
-          if (!Array.isArray(raw) || raw.length === 0) break;
-          addValidUsers(raw, usersById);
-          if (raw.length < pageSize) break;
-          startAt += raw.length;
-        } catch {
-          break;
-        }
-      }
-    }
-  }
-
-  // Fall back to /rest/api/3/users/search only when no projects exist or multiProjectSearch fails/yields nothing
-  if (!anyMultiSearchSucceeded || usersById.size === 0) {
-    const pageSize = 100;
-    let startAt = 0;
-    for (let page = 0; page < MAX_USER_PAGES; page++) {
-      const res = await api
-        .asUser()
-        .requestJira(route`/rest/api/3/users/search?maxResults=${pageSize}&startAt=${startAt}`);
-      if (!res.ok) break;
-      const raw = (await res.json()) as Array<Record<string, unknown>>;
-      if (!Array.isArray(raw) || raw.length === 0) break;
-      addValidUsers(raw, usersById);
-      if (raw.length < pageSize) break;
-      startAt += raw.length;
-    }
+  // Org-wide mode: Jira's /multiProjectSearch computes an intersection across projects
+  // (returning only users assignable to EVERY project). Per Jira Cloud docs, paginate
+  // /rest/api/3/users/search directly to collect all active org users.
+  const pageSize = 100;
+  let startAt = 0;
+  for (let page = 0; page < MAX_USER_PAGES; page++) {
+    const res = await api
+      .asUser()
+      .requestJira(route`/rest/api/3/users/search?maxResults=${pageSize}&startAt=${startAt}`);
+    if (!res.ok) break;
+    const raw = (await res.json()) as Array<Record<string, unknown>>;
+    if (!Array.isArray(raw) || raw.length === 0) break;
+    addValidUsers(raw, usersById);
+    if (raw.length < pageSize) break;
+    startAt += raw.length;
   }
 
   return Array.from(usersById.values());
@@ -449,6 +389,26 @@ export async function fetchIssuesByKeys(
       }),
     });
     if (!res.ok) {
+      if (res.status === 400) {
+        // Jira Cloud rejects the entire `key in (...)` JQL when any single key is deleted
+        // or hidden by permissions; fall back per key so surviving issues still load.
+        const fieldsParam = fields.join(',');
+        const individual = await mapWithConcurrency(chunk, 6, async (key) => {
+          try {
+            const singleRes = await api
+              .asUser()
+              .requestJira(route`/rest/api/3/issue/${key}?fields=${fieldsParam}`);
+            if (!singleRes.ok) return null;
+            return (await singleRes.json()) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        });
+        for (const item of individual) {
+          if (item) rawIssues.push(item);
+        }
+        continue;
+      }
       const errText = await res.text();
       throw new Error(`Jira batch issue fetch failed (${res.status}): ${errText.slice(0, 200)}`);
     }
@@ -555,7 +515,7 @@ export async function postJiraComment(issueKey: string, text: string): Promise<v
 export async function fetchOpenIssuesForProject(
   projectKey?: string,
   maxResults = 80
-): Promise<{ issues: JiraIssueSnapshot[]; truncated: boolean }> {
+): Promise<{ issues: JiraIssueSnapshot[]; truncated: boolean; docsTruncated: boolean }> {
   const safeProject = projectKey ? assertSafeKey(projectKey, 'Jira project key') : undefined;
   const jql = safeProject
     ? `project = "${escapeQueryLiteral(safeProject)}" AND statusCategory != Done ORDER BY priority DESC, updated DESC`
@@ -586,8 +546,8 @@ export async function fetchOpenIssuesForProject(
 
   // Select up to 35 high-priority or active issues to check Confluence remote links cleanly
   const keysToCheck = new Set<string>();
+  let docsTruncated = false;
   for (const raw of rawIssues) {
-    if (keysToCheck.size >= 35) break;
     const fields = (raw.fields ?? {}) as Record<string, unknown>;
     const statusObj = (fields.status ?? {}) as Record<string, unknown>;
     const statusCat = (statusObj.statusCategory ?? {}) as Record<string, unknown>;
@@ -596,7 +556,12 @@ export async function fetchOpenIssuesForProject(
     const statusCategoryKey = String(statusCat.key ?? 'new').toLowerCase();
 
     if (isHighOrActiveStatusPriority(statusCategoryKey, priorityName)) {
-      keysToCheck.add(String(raw.key ?? ''));
+      if (keysToCheck.size < 35) {
+        keysToCheck.add(String(raw.key ?? ''));
+      } else {
+        docsTruncated = true;
+        break;
+      }
     }
   }
 
@@ -609,7 +574,7 @@ export async function fetchOpenIssuesForProject(
     return mapRawJiraIssue(raw, [], false);
   });
 
-  return { issues, truncated };
+  return { issues, truncated, docsTruncated };
 }
 
 /**

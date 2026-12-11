@@ -35,7 +35,11 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
     listAssignableUsers(projectKey),
     fetchOpenIssuesForProject(projectKey, 80),
   ]);
-  const { issues: projectIssues, truncated: issuesTruncated } = projectScan;
+  const {
+    issues: projectIssues,
+    truncated: issuesTruncated,
+    docsTruncated,
+  } = projectScan;
 
   const userMap = new Map<string, JiraUser>();
   userMap.set(currentUser.accountId, currentUser);
@@ -74,13 +78,24 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
   const allTeammatesList = Array.from(userMap.values());
   const totalProjectTickets = projectIssues.length;
 
-  // Fetch Confluence solo-doc counts for all scanned users (up to 12) with bounded concurrency
+  // Fetch Confluence solo-doc counts for all scanned users (up to 12) with bounded concurrency,
+  // short-circuiting immediately if Confluence is unavailable on this tenant.
   const confluenceUserIds = Array.from(new Set(sortedUsers.map((u) => u.accountId)));
   const confluenceResults = new Map<string, { soloDocTitles: string[] }>();
+  let confluenceUnavailable = false;
 
   await mapWithConcurrency(confluenceUserIds, 4, async (accountId) => {
+    if (confluenceUnavailable) {
+      confluenceResults.set(accountId, { soloDocTitles: [] });
+      return;
+    }
     try {
       const res = await fetchConfluencePagesForUser(accountId);
+      if (!res.available) {
+        confluenceUnavailable = true;
+        confluenceResults.set(accountId, { soloDocTitles: [] });
+        return;
+      }
       const soloDocs = res.pages.filter((page) => isSoloMaintainedBy(page, accountId));
       confluenceResults.set(accountId, {
         soloDocTitles: soloDocs.map((d) => d.title),
@@ -220,6 +235,7 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
     unassignedHighRiskCount,
     singleUserConcentration,
     truncated: issuesTruncated || undefined,
+    docsTruncated: docsTruncated || undefined,
     membersTruncated: membersTruncated || undefined,
     members,
   };

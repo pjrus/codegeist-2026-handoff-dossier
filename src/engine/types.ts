@@ -137,6 +137,7 @@ export interface HandoffPreview {
   gaps: TribalKnowledgeGap[];
   soloDocs: ConfluencePageSnapshot[];
   availableTeammates: JiraUser[];
+  wipByAccountId?: Record<string, number>;
 }
 
 export interface TicketAssignmentSelection {
@@ -318,6 +319,7 @@ export interface TeamBusFactorReport {
   unassignedHighRiskCount: number;
   singleUserConcentration: boolean;
   truncated?: boolean;
+  docsTruncated?: boolean;
   membersTruncated?: boolean;
   members: BusFactorMemberRow[];
 }

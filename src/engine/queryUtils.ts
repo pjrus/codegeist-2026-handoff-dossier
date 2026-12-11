@@ -1,4 +1,11 @@
 /**
+ * Normalizes a Jira issue key for case-insensitive comparisons and storage lookups.
+ */
+export function normalizeIssueKey(issueKey: string): string {
+  return issueKey.trim().toUpperCase();
+}
+
+/**
  * Escapes backslashes and double quotes for safe interpolation inside quoted JQL/CQL literals.
  */
 export function escapeQueryLiteral(value: string): string {

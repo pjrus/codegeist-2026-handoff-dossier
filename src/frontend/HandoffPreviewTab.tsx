@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   Box,
   Button,
@@ -111,153 +111,181 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
   onChangeHandoffNotes,
   onOpenConfirm,
 }) => {
-  const ticketTableHead = {
-    cells: [
-      { key: 'select', content: 'Include' },
-      { key: 'issue', content: 'Issue & Commitment' },
-      { key: 'risk', content: 'Handoff Risk & Signals' },
-      { key: 'docs', content: 'Doc Coverage' },
-      { key: 'owner', content: 'Backup Owner' },
-    ],
-  };
-
-  const ticketTableRows = filteredTickets.map((t) => {
-    const candidateOptions: SelectOption[] =
-      t.recommendedReplacements.length > 0
-        ? t.recommendedReplacements.map((c, idx) => ({
-            label: `${idx === 0 ? '★ ' : ''}${c.displayName} (Score ${c.score} · WIP ${c.currentWip})`,
-            value: c.accountId,
-          }))
-        : (preview?.availableTeammates ?? []).map((u) => ({
-            label: u.displayName,
-            value: u.accountId,
-          }));
-
-    const selectedAssignee = assignments[t.issue.key] ?? '';
-    const selectedOption = candidateOptions.find((o) => o.value === selectedAssignee);
-    const projectedLoad = selectedAssignee
-      ? projectedWorkloadByAccountId[selectedAssignee]
-      : undefined;
-    const isTicketSelected = Boolean(selectedKeys[t.issue.key]);
-
-    return {
-      key: t.issue.key,
+  const ticketTableHead = useMemo(
+    () => ({
       cells: [
-        {
-          key: `${t.issue.key}-chk`,
-          content: (
-            <Checkbox
-              isChecked={isTicketSelected}
-              onChange={(e) => onToggleTicket(t.issue.key, Boolean(e.target.checked))}
-            />
-          ),
-        },
-        {
-          key: `${t.issue.key}-summary`,
-          content: (
-            <Pressable
-              xcss={flushPressableStyle}
-              onClick={() => onSelectIssue(t.issue.key)}
-            >
-              <Stack space="space.050" alignInline="start">
-                <Inline space="space.100" alignBlock="center">
-                  <Strong>{t.issue.key}</Strong>
-                  <Lozenge>{t.issue.status}</Lozenge>
-                </Inline>
-                <Text>{t.issue.summary}</Text>
-              </Stack>
-            </Pressable>
-          ),
-        },
-        {
-          key: `${t.issue.key}-risk`,
-          content: (
-            <Stack space="space.100">
-              <Inline space="space.100" alignBlock="center">
-                <Lozenge appearance={riskAppearance(t.riskLevel)} isBold>
-                  {`${t.riskLevel} · ${t.riskScore}/100`}
-                </Lozenge>
-              </Inline>
-              <ProgressBar
-                value={t.riskScore / 100}
-                appearance={t.riskScore >= 50 ? 'default' : 'success'}
-                ariaLabel={`Risk score ${t.riskScore} out of 100`}
-              />
-              <TagGroup>
-                {t.riskFactors.slice(0, 3).map((f) => (
-                  <Tag
-                    key={`${t.issue.key}-${f.label}`}
-                    text={compactFactorLabel(f.label)}
-                    color={
-                      t.riskScore >= 75
-                        ? 'redLight'
-                        : t.riskScore >= 50
-                          ? 'yellowLight'
-                          : 'standard'
-                    }
-                  />
-                ))}
-              </TagGroup>
-            </Stack>
-          ),
-        },
-        {
-          key: `${t.issue.key}-docs`,
-          content: (
-            <Stack space="space.050">
-              {t.hasTribalKnowledgeGap ? (
-                <Lozenge appearance="removed" isBold>
-                  Tribal Knowledge Gap
-                </Lozenge>
-              ) : t.linkedPages.length > 0 ? (
-                <Lozenge appearance="success" isBold>
-                  {`${t.linkedPages.length} Linked Doc${t.linkedPages.length === 1 ? '' : 's'}`}
-                </Lozenge>
-              ) : (
-                <Lozenge appearance="default">No Docs Linked</Lozenge>
-              )}
-              {t.issue.dueDate ? <Text>{`Due ${t.issue.dueDate}`}</Text> : null}
-            </Stack>
-          ),
-        },
-        {
-          key: `${t.issue.key}-owner`,
-          content: (
-            <Stack space="space.050">
-              <Select
-                options={candidateOptions}
-                value={selectedOption}
-                placeholder="Select backup owner"
-                onChange={(opt) => {
-                  if (opt && typeof opt.value === 'string') {
-                    onChangeAssignment(t.issue.key, opt.value);
-                  }
-                }}
-              />
-              {isTicketSelected && projectedLoad ? (
-                projectedLoad.isOverloaded ? (
-                  <Inline space="space.050" alignBlock="center">
-                    <Lozenge appearance="removed" isBold>
-                      {`Overload Risk · ${projectedLoad.projectedWip} WIP`}
-                    </Lozenge>
-                    {projectedLoad.assignedHighRiskCount >= DEFAULT_OVERLOAD_HIGH_RISK_THRESHOLD ? (
-                      <Lozenge appearance="moved">
-                        {`${projectedLoad.assignedHighRiskCount} High/Crit`}
-                      </Lozenge>
-                    ) : null}
-                  </Inline>
-                ) : (
-                  <Text>
-                    {`Projected WIP: ${projectedLoad.projectedWip} (+${projectedLoad.assignedCount})`}
-                  </Text>
-                )
-              ) : null}
-            </Stack>
-          ),
-        },
+        { key: 'select', content: 'Include' },
+        { key: 'issue', content: 'Issue & Commitment' },
+        { key: 'risk', content: 'Handoff Risk & Signals' },
+        { key: 'docs', content: 'Doc Coverage' },
+        { key: 'owner', content: 'Backup Owner' },
       ],
-    };
-  });
+    }),
+    []
+  );
+
+  const ticketTableRows = useMemo(
+    () =>
+      filteredTickets.map((t) => {
+        const candidateOptions: SelectOption[] =
+          t.recommendedReplacements.length > 0
+            ? t.recommendedReplacements.map((c, idx) => ({
+                label: `${idx === 0 ? '★ ' : ''}${c.displayName} (Score ${c.score} · WIP ${c.currentWip})`,
+                value: c.accountId,
+              }))
+            : (preview?.availableTeammates ?? []).slice(0, 20).map((u) => ({
+                label: u.displayName,
+                value: u.accountId,
+              }));
+
+        const selectedAssignee = assignments[t.issue.key] ?? '';
+        let selectedOption = candidateOptions.find((o) => o.value === selectedAssignee);
+        if (!selectedOption && selectedAssignee) {
+          const fallbackTeammate = preview?.availableTeammates.find(
+            (u) => u.accountId === selectedAssignee
+          );
+          if (fallbackTeammate) {
+            selectedOption = {
+              label: fallbackTeammate.displayName,
+              value: fallbackTeammate.accountId,
+            };
+            candidateOptions.push(selectedOption);
+          }
+        }
+        const projectedLoad = selectedAssignee
+          ? projectedWorkloadByAccountId[selectedAssignee]
+          : undefined;
+        const isTicketSelected = Boolean(selectedKeys[t.issue.key]);
+
+        return {
+          key: t.issue.key,
+          cells: [
+            {
+              key: `${t.issue.key}-chk`,
+              content: (
+                <Checkbox
+                  isChecked={isTicketSelected}
+                  onChange={(e) => onToggleTicket(t.issue.key, Boolean(e.target.checked))}
+                />
+              ),
+            },
+            {
+              key: `${t.issue.key}-summary`,
+              content: (
+                <Pressable
+                  xcss={flushPressableStyle}
+                  onClick={() => onSelectIssue(t.issue.key)}
+                >
+                  <Stack space="space.050" alignInline="start">
+                    <Inline space="space.100" alignBlock="center">
+                      <Strong>{t.issue.key}</Strong>
+                      <Lozenge>{t.issue.status}</Lozenge>
+                    </Inline>
+                    <Text>{t.issue.summary}</Text>
+                  </Stack>
+                </Pressable>
+              ),
+            },
+            {
+              key: `${t.issue.key}-risk`,
+              content: (
+                <Stack space="space.100">
+                  <Inline space="space.100" alignBlock="center">
+                    <Lozenge appearance={riskAppearance(t.riskLevel)} isBold>
+                      {`${t.riskLevel} · ${t.riskScore}/100`}
+                    </Lozenge>
+                  </Inline>
+                  <ProgressBar
+                    value={t.riskScore / 100}
+                    appearance={t.riskScore >= 50 ? 'default' : 'success'}
+                    ariaLabel={`Risk score ${t.riskScore} out of 100`}
+                  />
+                  <TagGroup>
+                    {t.riskFactors.slice(0, 3).map((f) => (
+                      <Tag
+                        key={`${t.issue.key}-${f.label}`}
+                        text={compactFactorLabel(f.label)}
+                        color={
+                          t.riskScore >= 75
+                            ? 'redLight'
+                            : t.riskScore >= 50
+                              ? 'yellowLight'
+                              : 'standard'
+                        }
+                      />
+                    ))}
+                  </TagGroup>
+                </Stack>
+              ),
+            },
+            {
+              key: `${t.issue.key}-docs`,
+              content: (
+                <Stack space="space.050">
+                  {t.hasTribalKnowledgeGap ? (
+                    <Lozenge appearance="removed" isBold>
+                      Tribal Knowledge Gap
+                    </Lozenge>
+                  ) : t.linkedPages.length > 0 ? (
+                    <Lozenge appearance="success" isBold>
+                      {`${t.linkedPages.length} Linked Doc${t.linkedPages.length === 1 ? '' : 's'}`}
+                    </Lozenge>
+                  ) : (
+                    <Lozenge appearance="default">No Docs Linked</Lozenge>
+                  )}
+                  {t.issue.dueDate ? <Text>{`Due ${t.issue.dueDate}`}</Text> : null}
+                </Stack>
+              ),
+            },
+            {
+              key: `${t.issue.key}-owner`,
+              content: (
+                <Stack space="space.050">
+                  <Select
+                    options={candidateOptions}
+                    value={selectedOption}
+                    placeholder="Select backup owner"
+                    onChange={(opt) => {
+                      if (opt && typeof opt.value === 'string') {
+                        onChangeAssignment(t.issue.key, opt.value);
+                      }
+                    }}
+                  />
+                  {isTicketSelected && projectedLoad ? (
+                    projectedLoad.isOverloaded ? (
+                      <Inline space="space.050" alignBlock="center">
+                        <Lozenge appearance="removed" isBold>
+                          {`Overload Risk · ${projectedLoad.projectedWip} WIP`}
+                        </Lozenge>
+                        {projectedLoad.assignedHighRiskCount >= DEFAULT_OVERLOAD_HIGH_RISK_THRESHOLD ? (
+                          <Lozenge appearance="moved">
+                            {`${projectedLoad.assignedHighRiskCount} High/Crit`}
+                          </Lozenge>
+                        ) : null}
+                      </Inline>
+                    ) : (
+                      <Text>
+                        {`Projected WIP: ${projectedLoad.projectedWip} (+${projectedLoad.assignedCount})`}
+                      </Text>
+                    )
+                  ) : null}
+                </Stack>
+              ),
+            },
+          ],
+        };
+      }),
+    [
+      filteredTickets,
+      preview?.availableTeammates,
+      assignments,
+      selectedKeys,
+      projectedWorkloadByAccountId,
+      onToggleTicket,
+      onSelectIssue,
+      onChangeAssignment,
+    ]
+  );
 
   return (
     <Box xcss={tabPanelContentStyle}>

@@ -13,7 +13,8 @@ const mockGraph = vi.hoisted(() => ({
 }));
 
 const mockHistory = vi.hoisted(() => ({
-  listHandoffHistory: vi.fn(),
+  queryHandoffPlans: vi.fn(),
+  hydratePlans: vi.fn(async (plans: ExecutedHandoffPlan[]) => plans),
   markPlanTwgIngested: vi.fn(),
 }));
 
@@ -73,12 +74,9 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     vi.clearAllMocks();
     mockKvs.get.mockResolvedValue([]);
     mockKvs.set.mockResolvedValue(undefined);
-    mockHistory.listHandoffHistory.mockResolvedValue([]);
+    mockHistory.queryHandoffPlans.mockResolvedValue({ plans: [], nextCursor: undefined });
+    mockHistory.hydratePlans.mockImplementation(async (plans: ExecutedHandoffPlan[]) => plans);
     mockHistory.markPlanTwgIngested.mockResolvedValue(undefined);
-    mockGraph.mapUsers.mockResolvedValue({
-      success: true,
-      results: { success: { directMappings: [] }, failures: { directMappings: [] } },
-    });
   });
 
   it('maps an ExecutedHandoffPlan to a searchable atlassian:document without leaking private summaries or notes', () => {
@@ -103,15 +101,15 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     expect(doc['atlassian:document'].content.text).toContain('REL-1 -> Maya Chen');
     expect(doc['atlassian:document'].content.text).toContain('Leave Window: 2026-12-15 to 2026-12-22');
     expect(doc['atlassian:document'].content.text).toContain('Acknowledged by Maya Chen');
-    // Must restrict visibility to plan participants only (never EVERYONE)
+    // Must restrict visibility to plan participants via native Atlassian accountIds (never EVERYONE)
     expect(doc.permissions).toEqual([
       {
         accessControls: [
           {
             principals: [
-              { type: 'USER', id: 'baton-user-acc-alex' },
-              { type: 'USER', id: 'baton-user-acc-mgr' },
-              { type: 'USER', id: 'baton-user-acc-maya' },
+              { type: 'USER', atlassianAccountId: 'acc-alex' },
+              { type: 'USER', atlassianAccountId: 'acc-mgr' },
+              { type: 'USER', atlassianAccountId: 'acc-maya' },
             ],
           },
         ],
@@ -156,7 +154,7 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     const doc = buildHandoffPlanGraphObject(plan);
     const firstPerm = Array.isArray(doc.permissions) ? doc.permissions[0] : doc.permissions;
     const principals = firstPerm?.accessControls?.[0]?.principals ?? [];
-    expect(principals.map((p) => p.id)).not.toContain('baton-user-acc-failed-target');
+    expect(principals.map((p) => p.atlassianAccountId)).not.toContain('acc-failed-target');
   });
 
   it('resolves relative Confluence dossier URLs against siteBaseUrl or stored plan.siteBaseUrl', () => {
@@ -200,17 +198,8 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     expect(res.acceptedCount).toBe(1);
     expect(res.rejectedCount).toBe(0);
     expect(res.entityIds).toEqual(['twg:conn-abc:plan-100']);
-    expect(mockGraph.mapUsers).toHaveBeenCalledTimes(1);
-    expect(mockGraph.mapUsers).toHaveBeenCalledWith(
-      expect.objectContaining({
-        connectionId: 'conn-abc',
-        directMappings: expect.arrayContaining([
-          expect.objectContaining({ externalId: 'baton-user-acc-alex', accountId: 'acc-alex' }),
-          expect.objectContaining({ externalId: 'baton-user-acc-mgr', accountId: 'acc-mgr' }),
-          expect.objectContaining({ externalId: 'baton-user-acc-maya', accountId: 'acc-maya' }),
-        ]),
-      })
-    );
+    // Native atlassianAccountId ACLs require zero mapUsers calls
+    expect(mockGraph.mapUsers).not.toHaveBeenCalled();
     expect(mockGraph.setObjects).toHaveBeenCalledTimes(1);
     expect(mockGraph.setObjects).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -238,13 +227,46 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     expect(res.acceptedCount).toBe(1);
     expect(res.rejectedCount).toBe(1);
     expect(res.reason).toBe('partial_failure');
+    expect(res.entityIds).toEqual(['twg:conn-abc:plan-100']);
     expect(res.errors.length).toBeGreaterThan(0);
   });
 
-  it('registers connection and backfills historical plans via markPlanTwgIngested on CREATED, and unregisters on DELETED', async () => {
-    const existingPlan = makePlan({ id: 'plan-hist-1', twgIngested: false });
+  it('onTwgConnectionChangeHandler marks accepted plans even when backfill has partial rejections', async () => {
+    const planOk = makePlan({ id: 'plan-ok', twgIngested: false });
+    const planBad = makePlan({ id: 'plan-bad', twgIngested: false });
     mockKvs.get.mockResolvedValue([]);
-    mockHistory.listHandoffHistory.mockResolvedValue([existingPlan]);
+    mockHistory.queryHandoffPlans.mockResolvedValue({ plans: [planOk, planBad] });
+    mockGraph.setObjects.mockResolvedValue({
+      success: true,
+      results: {
+        accepted: [{ entityType: 'atlassian:document', entityId: { id: 'plan-ok' } }],
+        rejected: [{ key: { entityType: 'atlassian:document', entityId: { id: 'plan-bad' } }, errors: [{ key: 'url', message: 'Invalid URL' }] }],
+      },
+    });
+
+    const res = await onTwgConnectionChangeHandler({
+      action: 'CREATED',
+      connectionId: 'conn-part',
+    });
+    expect(res.success).toBe(true);
+    expect(mockHistory.markPlanTwgIngested).toHaveBeenCalledTimes(1);
+    expect(mockHistory.markPlanTwgIngested).toHaveBeenCalledWith(
+      'plan-ok',
+      'twg:conn-part:plan-ok'
+    );
+  });
+
+  it('registers connection, backfills only unsynced plans on CREATED/UPDATED, and unregisters on DELETED or UNINSTALLED', async () => {
+    const unsyncedPlan = makePlan({ id: 'plan-hist-1', twgIngested: false });
+    const alreadySyncedPlan = makePlan({
+      id: 'plan-already-synced',
+      twgIngested: true,
+      twgEntityId: 'twg:conn-xyz:plan-already-synced',
+    });
+    mockKvs.get.mockResolvedValue([]);
+    mockHistory.queryHandoffPlans.mockResolvedValue({
+      plans: [unsyncedPlan, alreadySyncedPlan],
+    });
     mockGraph.setObjects.mockResolvedValue({
       success: true,
       results: { accepted: [{ id: 'plan-hist-1' }], rejected: [] },
@@ -256,23 +278,33 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     });
     expect(createRes.success).toBe(true);
     expect(mockKvs.set).toHaveBeenCalledWith('baton:twg:connections:v1', ['conn-xyz']);
-    expect(mockGraph.mapUsers).toHaveBeenCalledTimes(1);
-    expect(mockGraph.mapUsers).toHaveBeenCalledWith(
+    expect(mockGraph.mapUsers).not.toHaveBeenCalled();
+    expect(mockGraph.setObjects).toHaveBeenCalledTimes(1);
+    expect(mockGraph.setObjects).toHaveBeenCalledWith(
       expect.objectContaining({
         connectionId: 'conn-xyz',
-        directMappings: expect.arrayContaining([
-          expect.objectContaining({ externalId: 'baton-user-acc-alex', accountId: 'acc-alex' }),
-          expect.objectContaining({ externalId: 'baton-user-acc-mgr', accountId: 'acc-mgr' }),
-          expect.objectContaining({ externalId: 'baton-user-acc-maya', accountId: 'acc-maya' }),
-        ]),
+        objects: [expect.objectContaining({ id: 'plan-hist-1' })],
       })
     );
-    expect(mockGraph.setObjects).toHaveBeenCalledTimes(1);
+    expect(mockHistory.markPlanTwgIngested).toHaveBeenCalledTimes(1);
     expect(mockHistory.markPlanTwgIngested).toHaveBeenCalledWith(
       'plan-hist-1',
       'twg:conn-xyz:plan-hist-1'
     );
 
+    // UPDATED when all plans are already synced to conn-xyz skips setObjects and markPlanTwgIngested
+    vi.clearAllMocks();
+    mockKvs.get.mockResolvedValue(['conn-xyz']);
+    mockHistory.queryHandoffPlans.mockResolvedValue({ plans: [alreadySyncedPlan] });
+    const updateRes = await onTwgConnectionChangeHandler({
+      action: 'UPDATED',
+      connectionId: 'conn-xyz',
+    });
+    expect(updateRes.success).toBe(true);
+    expect(mockGraph.setObjects).not.toHaveBeenCalled();
+    expect(mockHistory.markPlanTwgIngested).not.toHaveBeenCalled();
+
+    // DELETED unregisters connection
     mockKvs.get.mockResolvedValue(['conn-xyz']);
     const deleteRes = await onTwgConnectionChangeHandler({
       action: 'DELETED',
@@ -280,6 +312,17 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     });
     expect(deleteRes.success).toBe(true);
     expect(mockKvs.set).toHaveBeenCalledWith('baton:twg:connections:v1', []);
+
+    // UNINSTALLED also unregisters connection without backfilling
+    vi.clearAllMocks();
+    mockKvs.get.mockResolvedValue(['conn-xyz']);
+    const uninstallRes = await onTwgConnectionChangeHandler({
+      action: 'UNINSTALLED',
+      connectionId: 'conn-xyz',
+    });
+    expect(uninstallRes.success).toBe(true);
+    expect(mockKvs.set).toHaveBeenCalledWith('baton:twg:connections:v1', []);
+    expect(mockGraph.setObjects).not.toHaveBeenCalled();
   });
 
   it('fetchTeamworkGraphContext aggregates multi-team collaborator weights and excludes self', async () => {

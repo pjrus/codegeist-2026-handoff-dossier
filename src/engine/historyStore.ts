@@ -1,5 +1,5 @@
 import { kvs, WhereConditions } from '@forge/kvs';
-import { mapWithConcurrency } from './queryUtils';
+import { mapWithConcurrency, normalizeIssueKey } from './queryUtils';
 import { ExecutedHandoffPlan, HandoffAcknowledgment } from './types';
 
 const PLAN_KEY_PREFIX = 'baton:plan:';
@@ -8,10 +8,6 @@ const ACTIVE_ISSUE_PREFIX = 'baton:active-issue:';
 const USER_ACTIVE_PREFIX = 'baton:user-active:';
 const ACK_KEY_PREFIX = 'baton:ack:';
 const LEGACY_HISTORY_KEY = 'baton:handoff-history:v1';
-
-function normalizeIssueKey(issueKey: string): string {
-  return issueKey.trim().toUpperCase();
-}
 
 function sanitizeKeySegment(value: string, maxLen = 32): string {
   return value.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, maxLen);
@@ -188,19 +184,6 @@ export async function queryHandoffPlans(options?: {
   return { plans: sorted, nextCursor };
 }
 
-export async function listHandoffHistory(
-  limit = 10,
-  options?: { hydrateAcks?: boolean }
-): Promise<ExecutedHandoffPlan[]> {
-  const capped = Math.max(1, Math.min(50, limit));
-  const { plans } = await queryHandoffPlans({ limit: capped });
-  const sliced = plans.slice(0, capped);
-  if (options?.hydrateAcks === false) {
-    return sliced;
-  }
-  return hydratePlans(sliced);
-}
-
 /**
  * Stores each Handoff Plan under its own KVS key, plus O(1) lookup pointers by plan ID,
  * outgoing user, and active issue key so lookups scale past 50 plans without scanning history.
@@ -271,20 +254,9 @@ export async function clearActiveIssuePointer(issueKey: string): Promise<void> {
 }
 
 /**
- * Re-reads the latest stored plan immediately before updating Teamwork Graph ingestion
- * metadata so slow connector backfills do not overwrite concurrent reclaim/rollback updates.
+ * Reads a raw plan record from KVS by ID without hydrating per-ticket acknowledgments.
  */
-export async function markPlanTwgIngested(planId: string, twgEntityId: string): Promise<void> {
-  const latest = await getHandoffPlanById(planId);
-  if (!latest) return;
-  await kvs.set(buildPlanKey(latest), {
-    ...latest,
-    twgIngested: true,
-    twgEntityId,
-  });
-}
-
-export async function getHandoffPlanById(id: string): Promise<ExecutedHandoffPlan | undefined> {
+export async function getRawHandoffPlanById(id: string): Promise<ExecutedHandoffPlan | undefined> {
   if (!id?.trim()) return undefined;
 
   // 1. O(1) direct index lookup (works regardless of total plan count)
@@ -293,7 +265,7 @@ export async function getHandoffPlanById(id: string): Promise<ExecutedHandoffPla
     if (indexedKey) {
       const plan = (await kvs.get(indexedKey)) as ExecutedHandoffPlan | undefined;
       if (plan?.id === id) {
-        return hydratePlan(plan);
+        return plan;
       }
     }
   } catch {
@@ -315,7 +287,7 @@ export async function getHandoffPlanById(id: string): Promise<ExecutedHandoffPla
       for (const entry of res.results ?? []) {
         const plan = entry.value as ExecutedHandoffPlan | undefined;
         if (plan?.id === id) {
-          return hydratePlan(plan);
+          return plan;
         }
       }
       if (!res.nextCursor) break;
@@ -329,12 +301,32 @@ export async function getHandoffPlanById(id: string): Promise<ExecutedHandoffPla
   try {
     const legacy = (await kvs.get(LEGACY_HISTORY_KEY)) as ExecutedHandoffPlan[] | undefined;
     const match = Array.isArray(legacy) ? legacy.find((p) => p?.id === id) : undefined;
-    if (match) return hydratePlan(match);
+    if (match) return match;
   } catch {
     // Ignore legacy fallback errors
   }
 
   return undefined;
+}
+
+/**
+ * Re-reads the latest raw stored plan immediately before updating Teamwork Graph ingestion
+ * metadata so slow connector backfills do not overwrite concurrent reclaim/rollback updates
+ * or inline per-ticket acknowledgment records into the plan document.
+ */
+export async function markPlanTwgIngested(planId: string, twgEntityId: string): Promise<void> {
+  const latest = await getRawHandoffPlanById(planId);
+  if (!latest) return;
+  await kvs.set(buildPlanKey(latest), {
+    ...latest,
+    twgIngested: true,
+    twgEntityId,
+  });
+}
+
+export async function getHandoffPlanById(id: string): Promise<ExecutedHandoffPlan | undefined> {
+  const raw = await getRawHandoffPlanById(id);
+  return raw ? hydratePlan(raw) : undefined;
 }
 
 /**

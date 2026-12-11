@@ -21,14 +21,37 @@ interface UseHistoryLifecycleOptions {
   onAfterRollback?: (targetPlan: ExecutedHandoffPlan) => void;
 }
 
-function getDaysUntilIsoDate(isoDate?: string): number | null {
+export function getDaysUntilIsoDate(isoDate?: string, now: Date = new Date()): number | null {
   if (!isoDate) return null;
   const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (!match) return null;
   const targetLocal = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  const now = new Date();
   const todayLocal = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
   return Math.round((targetLocal - todayLocal) / (1000 * 60 * 60 * 24));
+}
+
+export function buildActiveHandoffBannerEntries(
+  history: ExecutedHandoffPlan[],
+  now: Date = new Date()
+): ActiveHandoffBannerEntry[] {
+  const active = history.filter(
+    (plan) => !plan.rolledBackAt && !plan.reclaimedAt && plan.reassignedCount > 0
+  );
+  const enriched = active.map((plan) => {
+    const daysUntilReturn = getDaysUntilIsoDate(plan.returnDate, now);
+    const isReturningSoon = daysUntilReturn !== null && daysUntilReturn <= 7;
+    return { plan, daysUntilReturn, isReturningSoon };
+  });
+  enriched.sort((a, b) => {
+    if (a.isReturningSoon !== b.isReturningSoon) return a.isReturningSoon ? -1 : 1;
+    if (a.daysUntilReturn !== null && b.daysUntilReturn !== null) {
+      return a.daysUntilReturn - b.daysUntilReturn;
+    }
+    if (a.daysUntilReturn !== null) return -1;
+    if (b.daysUntilReturn !== null) return 1;
+    return b.plan.executedAt.localeCompare(a.plan.executedAt);
+  });
+  return enriched;
 }
 
 export function useHistoryLifecycle({
@@ -53,26 +76,10 @@ export function useHistoryLifecycle({
     [history, welcomeBackDiff]
   );
 
-  const activeHandoffBannerPlans = useMemo<ActiveHandoffBannerEntry[]>(() => {
-    const active = history.filter(
-      (plan) => !plan.rolledBackAt && !plan.reclaimedAt && plan.reassignedCount > 0
-    );
-    const enriched = active.map((plan) => {
-      const daysUntilReturn = getDaysUntilIsoDate(plan.returnDate);
-      const isReturningSoon = daysUntilReturn !== null && daysUntilReturn <= 7;
-      return { plan, daysUntilReturn, isReturningSoon };
-    });
-    enriched.sort((a, b) => {
-      if (a.isReturningSoon !== b.isReturningSoon) return a.isReturningSoon ? -1 : 1;
-      if (a.daysUntilReturn !== null && b.daysUntilReturn !== null) {
-        return a.daysUntilReturn - b.daysUntilReturn;
-      }
-      if (a.daysUntilReturn !== null) return -1;
-      if (b.daysUntilReturn !== null) return 1;
-      return b.plan.executedAt.localeCompare(a.plan.executedAt);
-    });
-    return enriched;
-  }, [history]);
+  const activeHandoffBannerPlans = useMemo<ActiveHandoffBannerEntry[]>(
+    () => buildActiveHandoffBannerEntries(history),
+    [history]
+  );
 
   const returningSoonCount = useMemo(
     () => activeHandoffBannerPlans.filter((entry) => entry.isReturningSoon).length,

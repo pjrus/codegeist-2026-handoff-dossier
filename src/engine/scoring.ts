@@ -141,6 +141,39 @@ export function computeRiskScore(
   };
 }
 
+export type ProjectCollaboratorIndex = Map<string, Map<string, Set<string>>>;
+
+/**
+ * Precomputes per-project collaborator -> set of issue keys collaborated on (reporter or commenter)
+ * so ranking candidates across many issues avoids O(issues² × users × comments) scans.
+ */
+export function buildProjectCollaboratorIndex(
+  issues: JiraIssueSnapshot[]
+): ProjectCollaboratorIndex {
+  const byProject: ProjectCollaboratorIndex = new Map();
+  for (const issue of issues) {
+    let byAccount = byProject.get(issue.projectKey);
+    if (!byAccount) {
+      byAccount = new Map<string, Set<string>>();
+      byProject.set(issue.projectKey, byAccount);
+    }
+    const addAccount = (accountId?: string) => {
+      if (!accountId) return;
+      let keys = byAccount!.get(accountId);
+      if (!keys) {
+        keys = new Set<string>();
+        byAccount!.set(accountId, keys);
+      }
+      keys.add(issue.key);
+    };
+    addAccount(issue.reporter?.accountId);
+    for (const c of issue.comments) {
+      addAccount(c.authorAccountId);
+    }
+  }
+  return byProject;
+}
+
 /**
  * Ranks eligible teammates for taking over an issue using real collaboration signals.
  */
@@ -151,17 +184,47 @@ export function rankReplacementCandidates(
   teamMembers: JiraUser[],
   twgEdges: TwgCollaborationEdge[],
   wipByAccountId: Record<string, number>,
-  outgoingAccountId: string
+  outgoingAccountId: string,
+  options?: {
+    maxResults?: number;
+    collaboratorIndex?: ProjectCollaboratorIndex;
+  }
 ): ReplacementCandidate[] {
   const candidates = teamMembers.filter((m) => m.accountId !== outgoingAccountId);
+
+  const issueCommentCounts = new Map<string, number>();
+  for (const c of issue.comments) {
+    if (c.authorAccountId) {
+      issueCommentCounts.set(c.authorAccountId, (issueCommentCounts.get(c.authorAccountId) ?? 0) + 1);
+    }
+  }
+
+  const linkedDocCounts = new Map<string, number>();
+  for (const p of linkedPages) {
+    for (const id of new Set(p.contributorAccountIds)) {
+      if (id) linkedDocCounts.set(id, (linkedDocCounts.get(id) ?? 0) + 1);
+    }
+  }
+
+  const twgWeightByAccount = new Map<string, number>();
+  for (const e of twgEdges) {
+    if (e.targetAccountId) {
+      twgWeightByAccount.set(
+        e.targetAccountId,
+        (twgWeightByAccount.get(e.targetAccountId) ?? 0) + e.weight
+      );
+    }
+  }
+
+  const collabIndex =
+    options?.collaboratorIndex ?? buildProjectCollaboratorIndex(allOutgoingIssues);
+  const projectCollabs = collabIndex.get(issue.projectKey);
 
   const scored: ReplacementCandidate[] = candidates.map((member) => {
     let score = 0;
     const reasons: string[] = [];
 
-    const issueCommentCount = issue.comments.filter(
-      (c) => c.authorAccountId === member.accountId
-    ).length;
+    const issueCommentCount = issueCommentCounts.get(member.accountId) ?? 0;
     if (issueCommentCount > 0) {
       score += issueCommentCount * 5;
       reasons.push(
@@ -169,9 +232,7 @@ export function rankReplacementCandidates(
       );
     }
 
-    const editedLinkedDocs = linkedPages.filter((p) =>
-      p.contributorAccountIds.includes(member.accountId)
-    ).length;
+    const editedLinkedDocs = linkedDocCounts.get(member.accountId) ?? 0;
     if (editedLinkedDocs > 0) {
       score += editedLinkedDocs * 4;
       reasons.push(
@@ -179,21 +240,18 @@ export function rankReplacementCandidates(
       );
     }
 
-    const siblingCollabCount = allOutgoingIssues.filter(
-      (other) =>
-        other.key !== issue.key &&
-        other.projectKey === issue.projectKey &&
-        (other.reporter?.accountId === member.accountId ||
-          other.comments.some((c) => c.authorAccountId === member.accountId))
-    ).length;
+    const collabIssueKeys = projectCollabs?.get(member.accountId);
+    const siblingCollabCount = collabIssueKeys
+      ? collabIssueKeys.size - (collabIssueKeys.has(issue.key) ? 1 : 0)
+      : 0;
     if (siblingCollabCount > 0) {
       score += siblingCollabCount * 2;
-      reasons.push(`Collaborated on ${siblingCollabCount} sibling issue${siblingCollabCount > 1 ? 's' : ''}`);
+      reasons.push(
+        `Collaborated on ${siblingCollabCount} sibling issue${siblingCollabCount > 1 ? 's' : ''}`
+      );
     }
 
-    const twgWeight = twgEdges
-      .filter((e) => e.targetAccountId === member.accountId)
-      .reduce((acc, e) => acc + e.weight, 0);
+    const twgWeight = twgWeightByAccount.get(member.accountId) ?? 0;
     if (twgWeight > 0) {
       score += Math.min(12, twgWeight * 3);
       reasons.push('Teamwork Graph collaborator');
@@ -217,7 +275,8 @@ export function rankReplacementCandidates(
     };
   });
 
-  return scored.sort((a, b) => b.score - a.score || a.currentWip - b.currentWip);
+  scored.sort((a, b) => b.score - a.score || a.currentWip - b.currentWip);
+  return options?.maxResults ? scored.slice(0, options.maxResults) : scored;
 }
 
 /**
@@ -507,12 +566,16 @@ export function computeProjectedWorkloads(
   options?: {
     wipThreshold?: number;
     highRiskThreshold?: number;
+    wipByAccountId?: Record<string, number>;
   }
 ): Record<string, ProjectedBackupWorkload> {
   const wipThreshold = options?.wipThreshold ?? DEFAULT_OVERLOAD_WIP_THRESHOLD;
   const highRiskThreshold = options?.highRiskThreshold ?? DEFAULT_OVERLOAD_HIGH_RISK_THRESHOLD;
   const selectedSet = selectedKeys instanceof Set ? selectedKeys : new Set(selectedKeys);
-  const baselineWip = extractBaselineWipByAccount(tickets);
+  const baselineWip = {
+    ...extractBaselineWipByAccount(tickets),
+    ...(options?.wipByAccountId ?? {}),
+  };
 
   const nameById = new Map<string, string>();
   for (const teammate of availableTeammates) {
@@ -585,14 +648,18 @@ export function computeProjectedWorkloads(
 export function autoBalanceAssignments(
   tickets: AnalyzedTicket[],
   selectedKeys: Set<string> | string[],
-  availableTeammates: JiraUser[]
+  availableTeammates: JiraUser[],
+  wipByAccountId?: Record<string, number>
 ): Record<string, string> {
   const selectedSet = selectedKeys instanceof Set ? selectedKeys : new Set(selectedKeys);
   const selectedTickets = tickets
     .filter((t) => selectedSet.has(t.issue.key))
     .sort((a, b) => b.riskScore - a.riskScore || a.issue.key.localeCompare(b.issue.key));
 
-  const baselineWip = extractBaselineWipByAccount(tickets);
+  const baselineWip = {
+    ...extractBaselineWipByAccount(tickets),
+    ...(wipByAccountId ?? {}),
+  };
   const runningWip: Record<string, number> = { ...baselineWip };
   const runningHighRisk: Record<string, number> = {};
   for (const teammate of availableTeammates) {

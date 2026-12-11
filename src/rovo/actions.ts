@@ -113,6 +113,7 @@ export async function getTeamBusFactorAction(payload?: { projectKey?: string }) 
       unassignedHighRiskCount: report.unassignedHighRiskCount,
       singleUserConcentration: report.singleUserConcentration,
       truncated: Boolean(report.truncated),
+      docsTruncated: Boolean(report.docsTruncated),
       membersTruncated: Boolean(report.membersTruncated),
       members: report.members.map((m) => ({
         displayName: m.displayName,

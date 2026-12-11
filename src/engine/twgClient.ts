@@ -1,19 +1,12 @@
 import api from '@forge/api';
 import { kvs } from '@forge/kvs';
 import { graph, types as twgTypes } from '@forge/teamwork-graph';
-import { listHandoffHistory, markPlanTwgIngested } from './historyStore';
+import { hydratePlans, markPlanTwgIngested, queryHandoffPlans } from './historyStore';
 import { mapWithConcurrency } from './queryUtils';
 import { ExecutedHandoffPlan, TwgCollaborationEdge } from './types';
 
 const TWG_CONNECTIONS_KEY = 'baton:twg:connections:v1';
 const TWG_INGEST_BATCH_SIZE = 100;
-const TWG_USER_MAPPING_BATCH_SIZE = 100;
-const TWG_USER_EXTERNAL_ID_PREFIX = 'baton-user-';
-
-/** Connector-scoped external user ID that we map 1:1 to an Atlassian accountId via `graph.mapUsers`. */
-export function toTwgUserExternalId(accountId: string): string {
-  return `${TWG_USER_EXTERNAL_ID_PREFIX}${accountId}`;
-}
 
 /**
  * Everyone who is allowed to see a handoff plan in Baton: outgoing owner, executor,
@@ -344,15 +337,14 @@ export function buildHandoffPlanGraphObject(
     url,
     createdAt: plan.executedAt,
     lastUpdatedAt,
-    // Participant-only ACL (OR within one access control). External IDs are mapped to
-    // Atlassian accountIds by `ensureParticipantUserMappings` before ingestion.
+    // Participant-only native Atlassian user ACL (no external user-mapping call needed).
     permissions: [
       {
         accessControls: [
           {
             principals: getPlanParticipantAccountIds(plan).map((accountId) => ({
               type: 'USER' as const,
-              id: toTwgUserExternalId(accountId),
+              atlassianAccountId: accountId,
             })),
           },
         ],
@@ -372,42 +364,41 @@ export function buildHandoffPlanGraphObject(
   };
 }
 
-/**
- * Links each participant's connector external ID to their Atlassian accountId so the
- * participant-only ACL on plan objects can be enforced for Rovo Search / Chat.
- */
-async function ensureParticipantUserMappings(
-  connectionId: string,
-  accountIds: string[],
-  errors: string[]
-): Promise<void> {
-  const now = Date.now();
-  for (let i = 0; i < accountIds.length; i += TWG_USER_MAPPING_BATCH_SIZE) {
-    const batch = accountIds.slice(i, i + TWG_USER_MAPPING_BATCH_SIZE);
-    try {
-      const result = await graph.mapUsers({
-        connectionId,
-        directMappings: batch.map((accountId) => ({
-          externalId: toTwgUserExternalId(accountId),
-          accountId,
-          updateSequenceNumber: now,
-          updatedAt: now,
-        })),
-      });
-      const failures = result.results?.failures?.directMappings ?? [];
-      if (!result.success || failures.length > 0) {
-        console.warn('Baton: Teamwork Graph user mapping reported failures', {
-          connectionId,
-          failureCount: failures.length,
-        });
-        errors.push(`connection ${connectionId}: ${failures.length} user mapping(s) failed`);
-      }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.warn('Baton: Teamwork Graph mapUsers threw an error', { connectionId, error: message });
-      errors.push(`connection ${connectionId}: user mapping failed (${message})`);
-    }
+function extractAcceptedObjectId(item: unknown): string | undefined {
+  if (!item || typeof item !== 'object') return undefined;
+  const rec = item as { id?: unknown; entityId?: Record<string, unknown> };
+  if (typeof rec.id === 'string' && rec.id) return rec.id;
+  const entityId = rec.entityId;
+  if (entityId && typeof entityId === 'object') {
+    const candidate = entityId.id ?? entityId.externalId ?? Object.values(entityId)[0];
+    if (typeof candidate === 'string' && candidate) return candidate;
   }
+  return undefined;
+}
+
+function summarizeRejectedItems(rejected: unknown[]): Array<{ id?: string; reason: string }> {
+  return rejected.slice(0, 10).map((item) => {
+    if (!item || typeof item !== 'object') return { reason: 'rejected' };
+    const rec = item as {
+      id?: unknown;
+      key?: { entityId?: Record<string, unknown> };
+      error?: unknown;
+      errors?: Array<{ key?: unknown; message?: unknown }>;
+    };
+    const id =
+      (typeof rec.id === 'string' && rec.id) ||
+      extractAcceptedObjectId(rec.key) ||
+      undefined;
+    const errorList = Array.isArray(rec.errors)
+      ? rec.errors
+          .map((e) => [e?.key, e?.message].filter((v) => typeof v === 'string' && v).join(': '))
+          .filter(Boolean)
+          .join('; ')
+      : '';
+    const reason =
+      errorList || (typeof rec.error === 'string' && rec.error) || 'rejected';
+    return { id, reason: reason.slice(0, 160) };
+  });
 }
 
 /**
@@ -450,11 +441,7 @@ export async function ingestHandoffPlansToTeamworkGraph(
   const errors: string[] = [];
   const entityIds: string[] = [];
 
-  const participantIds = Array.from(new Set(plans.flatMap(getPlanParticipantAccountIds)));
-
   for (const connectionId of connectionIds) {
-    // Mapping failures fail closed: objects stay invisible rather than becoming site-wide.
-    await ensureParticipantUserMappings(connectionId, participantIds, errors);
     for (let i = 0; i < objects.length; i += TWG_INGEST_BATCH_SIZE) {
       const batch = objects.slice(i, i + TWG_INGEST_BATCH_SIZE);
       try {
@@ -469,6 +456,12 @@ export async function ingestHandoffPlansToTeamworkGraph(
         rejectedCount += rejected.length;
 
         if (!result.success || rejected.length > 0) {
+          for (const item of accepted) {
+            const acceptedId = extractAcceptedObjectId(item);
+            if (acceptedId) {
+              entityIds.push(`twg:${connectionId}:${acceptedId}`);
+            }
+          }
           const detail = result.error
             ? String(result.error)
             : `${rejected.length} object(s) rejected`;
@@ -476,8 +469,8 @@ export async function ingestHandoffPlansToTeamworkGraph(
             connectionId,
             acceptedCount: accepted.length,
             rejectedCount: rejected.length,
-            rejected,
-            error: result.error,
+            rejectedSummary: summarizeRejectedItems(rejected),
+            error: result.error ? String(result.error).slice(0, 160) : undefined,
           });
           errors.push(`connection ${connectionId}: ${detail}`);
         } else {
@@ -516,38 +509,51 @@ export async function ingestHandoffPlansToTeamworkGraph(
 export async function onTwgConnectionChangeHandler(
   request: TwgConnectionChangeRequest
 ): Promise<{ success: boolean; message?: string }> {
-  const action = request?.action;
-  const connectionId = request?.connectionId;
+  const action = request?.action?.toUpperCase();
+  const connectionId = request?.connectionId?.trim();
 
   if (!connectionId) {
     console.warn('Baton: onTwgConnectionChangeHandler invoked without connectionId');
     return { success: false, message: 'Missing connectionId in connection change request.' };
   }
 
-  if (action === 'DELETED') {
+  if (action === 'DELETED' || action === 'UNINSTALLED') {
     await unregisterTwgConnection(connectionId);
-    console.log(`Baton: TWG connector disconnected (${connectionId})`);
+    console.log(`Baton: TWG connector disconnected (${action}, ${connectionId})`);
     return { success: true };
   }
 
   await registerTwgConnection(connectionId);
 
-  // Backfill any previously executed Handoff Plans stored in KVS
-  const existingPlans = await listHandoffHistory(50);
-  if (existingPlans.length > 0) {
-    const ingestion = await ingestHandoffPlansToTeamworkGraph(existingPlans, {
+  // Backfill only Handoff Plans that have not yet been synced to this connection
+  const { plans: storedPlans } = await queryHandoffPlans({ limit: 50 });
+  const acceptedPrefix = `twg:${connectionId}:`;
+  const unsyncedPlans = storedPlans.filter(
+    (plan) => !plan.twgEntityId?.startsWith(acceptedPrefix)
+  );
+  if (unsyncedPlans.length > 0) {
+    const hydratedPlans = await hydratePlans(unsyncedPlans);
+    const ingestion = await ingestHandoffPlansToTeamworkGraph(hydratedPlans, {
       connectionIds: [connectionId],
     });
-    if (ingestion.ingested) {
-      await mapWithConcurrency(existingPlans, 6, (plan) =>
-        markPlanTwgIngested(plan.id, `twg:${connectionId}:${plan.id}`).catch(() => undefined)
+    const acceptedEntityByPlanId = new Map<string, string>();
+    for (const entityId of ingestion.entityIds) {
+      if (entityId.startsWith(acceptedPrefix)) {
+        acceptedEntityByPlanId.set(entityId.slice(acceptedPrefix.length), entityId);
+      }
+    }
+    if (acceptedEntityByPlanId.size > 0) {
+      await mapWithConcurrency(Array.from(acceptedEntityByPlanId.entries()), 6, ([planId, entityId]) =>
+        markPlanTwgIngested(planId, entityId).catch(() => undefined)
       );
     }
     console.log(
       `Baton: TWG connector ${action ?? 'CREATED'} backfill complete (${ingestion.acceptedCount} accepted, ${ingestion.rejectedCount} rejected)`
     );
   } else {
-    console.log(`Baton: TWG connector ${action ?? 'CREATED'} registered (${connectionId}); no historical plans to backfill.`);
+    console.log(
+      `Baton: TWG connector ${action ?? 'CREATED'} registered (${connectionId}); all recent plans already synced.`
+    );
   }
 
   return { success: true };

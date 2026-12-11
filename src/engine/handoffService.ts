@@ -30,12 +30,13 @@ import {
 } from './jiraClient';
 import {
   buildContinuityBriefText,
+  buildProjectCollaboratorIndex,
   computeRiskScore,
   detectTribalKnowledgeGaps,
   hasTribalKnowledgeGap,
   rankReplacementCandidates,
 } from './scoring';
-import { mapWithConcurrency } from './queryUtils';
+import { mapWithConcurrency, normalizeIssueKey } from './queryUtils';
 import { fetchTeamworkGraphContext, ingestHandoffPlansToTeamworkGraph } from './twgClient';
 import {
   ActiveTicketHandoff,
@@ -119,9 +120,7 @@ function resolveLinkedConfluencePages(
   return resolved;
 }
 
-function normalizeIssueKey(issueKey: string): string {
-  return issueKey.trim().toUpperCase();
-}
+const MAX_RECOMMENDED_REPLACEMENTS = 20;
 
 export async function getStudioBootstrapData(scopedProjectKey?: string) {
   const [currentUser, projects, scopedUsers, confluenceSpaces, firstHistoryPage] =
@@ -135,12 +134,7 @@ export async function getStudioBootstrapData(scopedProjectKey?: string) {
 
   const visibleProjectKeys = new Set(projects.map((p) => p.key));
   const [users, history] = await Promise.all([
-    scopedUsers !== null
-      ? Promise.resolve(scopedUsers)
-      : listAssignableUsers(
-          undefined,
-          projects.map((p) => p.key)
-        ),
+    scopedUsers !== null ? Promise.resolve(scopedUsers) : listAssignableUsers(),
     listVisibleHandoffHistory(10, currentUser.accountId, visibleProjectKeys, firstHistoryPage),
   ]);
 
@@ -182,6 +176,7 @@ export async function analyzeUserHandoff(
 
   const outgoingUser =
     teammates.find((u) => u.accountId === outgoingAccountId) ??
+    issues.find((i) => i.assignee?.accountId === outgoingAccountId)?.assignee ??
     (outgoingAccountId === currentUser.accountId
       ? currentUser
       : { accountId: outgoingAccountId, displayName: 'Selected User' });
@@ -190,6 +185,7 @@ export async function analyzeUserHandoff(
   const singleUserMode = otherTeammates.length === 0;
 
   const pageById = new Map(confluenceResult.pages.map((p) => [p.id, p]));
+  const collaboratorIndex = buildProjectCollaboratorIndex(issues);
 
   const analyzedTickets: AnalyzedTicket[] = issues
     .map((issue) => {
@@ -214,7 +210,8 @@ export async function analyzeUserHandoff(
             teammates,
             twgEdges,
             wipByAccountId,
-            outgoingAccountId
+            outgoingAccountId,
+            { maxResults: MAX_RECOMMENDED_REPLACEMENTS, collaboratorIndex }
           );
 
       return {
@@ -256,6 +253,7 @@ export async function analyzeUserHandoff(
     gaps,
     soloDocs,
     availableTeammates: singleUserMode ? [currentUser] : otherTeammates,
+    wipByAccountId,
   };
 }
 
@@ -327,7 +325,8 @@ export async function getTicketContinuityBrief(
         teammates,
         twgEdges,
         wipByAccountId,
-        outgoingAccountId
+        outgoingAccountId,
+        { maxResults: MAX_RECOMMENDED_REPLACEMENTS }
       )
     : [];
 
@@ -610,9 +609,14 @@ export async function executeBatchHandoff(
     preview.tickets.map((t) => [normalizeIssueKey(t.issue.key), t])
   );
   const teammateById = new Map(preview.availableTeammates.map((u) => [u.accountId, u]));
-  const validSelections = input.assignments
-    .map((s) => ({ ...s, issueKey: normalizeIssueKey(s.issueKey ?? '') }))
-    .filter((s) => Boolean(s.newAssigneeAccountId) && ticketByKey.has(s.issueKey));
+  const deduplicatedSelections = new Map<string, (typeof input.assignments)[number]>();
+  for (const s of input.assignments) {
+    const normalizedKey = normalizeIssueKey(s.issueKey ?? '');
+    if (s.newAssigneeAccountId && ticketByKey.has(normalizedKey)) {
+      deduplicatedSelections.set(normalizedKey, { ...s, issueKey: normalizedKey });
+    }
+  }
+  const validSelections = Array.from(deduplicatedSelections.values());
   if (validSelections.length === 0) {
     throw new Error(
       'No selected open tickets remain to hand off. Refresh the preview and try again.'

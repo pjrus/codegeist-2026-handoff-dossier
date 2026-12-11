@@ -406,6 +406,7 @@ describe('Rovo & MCP action handlers (src/rovo/actions.ts)', () => {
         unassignedHighRiskCount: 1,
         singleUserConcentration: false,
         truncated: true,
+        docsTruncated: false,
         membersTruncated: true,
         members: [
           {
@@ -457,6 +458,7 @@ describe('Rovo & MCP action handlers (src/rovo/actions.ts)', () => {
         unassignedHighRiskCount: 1,
         singleUserConcentration: false,
         truncated: true,
+        docsTruncated: false,
         membersTruncated: true,
         members: [
           {
@@ -609,9 +611,10 @@ describe('jiraClient — project scan cap, continuity gap tasks, and backup doc 
         throw new Error(`Unexpected Jira path: ${path}`);
       });
 
-      const { issues, truncated } = await fetchOpenIssuesForProject('REL', 80);
+      const { issues, truncated, docsTruncated } = await fetchOpenIssuesForProject('REL', 80);
 
       expect(truncated).toBe(true);
+      expect(docsTruncated).toBe(true);
       expect(issues).toHaveLength(40);
 
       const remoteLinkCalls = mockRequestJira.mock.calls.filter(([path]) =>
@@ -659,8 +662,9 @@ describe('jiraClient — project scan cap, continuity gap tasks, and backup doc 
           json: async () => [],
         });
 
-      const { issues, truncated } = await fetchOpenIssuesForProject();
+      const { issues, truncated, docsTruncated } = await fetchOpenIssuesForProject();
       expect(truncated).toBe(false);
+      expect(docsTruncated).toBe(false);
       expect(issues[0].docsChecked).toBe(false);
       expect(issues[1].docsChecked).toBe(true);
       expect(mockRequestJira).toHaveBeenCalledTimes(2);

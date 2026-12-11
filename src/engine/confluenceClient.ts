@@ -53,22 +53,37 @@ function extractPageContributors(page: Record<string, unknown>): {
   };
 }
 
+function mapConfluenceSpaces(results?: Array<Record<string, unknown>>): ConfluenceSpaceSummary[] {
+  return (results ?? []).map((s) => ({
+    id: String(s.id ?? ''),
+    key: String(s.key ?? ''),
+    name: String(s.name ?? ''),
+  }));
+}
+
 export async function listConfluenceSpaces(): Promise<{
   available: boolean;
   spaces: ConfluenceSpaceSummary[];
 }> {
   try {
-    const res = await api
+    // Prefer global team spaces so personal spaces (~user) do not crowd out team spaces on large sites
+    const globalRes = await api
       .asUser()
-      .requestConfluence(route`/wiki/api/v2/spaces?limit=25&status=current`);
-    if (!res.ok) return { available: false, spaces: [] };
-    const data = (await res.json()) as { results?: Array<Record<string, unknown>> };
-    const spaces = (data.results ?? []).map((s) => ({
-      id: String(s.id ?? ''),
-      key: String(s.key ?? ''),
-      name: String(s.name ?? ''),
-    }));
-    return { available: true, spaces };
+      .requestConfluence(route`/wiki/api/v2/spaces?limit=100&status=current&type=global`);
+    if (!globalRes.ok) return { available: false, spaces: [] };
+    const globalData = (await globalRes.json()) as { results?: Array<Record<string, unknown>> };
+    const globalSpaces = mapConfluenceSpaces(globalData.results);
+    if (globalSpaces.length > 0) {
+      return { available: true, spaces: globalSpaces };
+    }
+
+    // Fall back to all current spaces when a sandbox site only has personal spaces
+    const allRes = await api
+      .asUser()
+      .requestConfluence(route`/wiki/api/v2/spaces?limit=100&status=current`);
+    if (!allRes.ok) return { available: true, spaces: [] };
+    const allData = (await allRes.json()) as { results?: Array<Record<string, unknown>> };
+    return { available: true, spaces: mapConfluenceSpaces(allData.results) };
   } catch {
     return { available: false, spaces: [] };
   }

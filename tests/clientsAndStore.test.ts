@@ -72,8 +72,8 @@ import {
   findLatestActivePlanForIssue,
   findLatestActivePlanForUser,
   getHandoffPlanById,
+  getRawHandoffPlanById,
   hydratePlans,
-  listHandoffHistory,
   markPlanTwgIngested,
   queryHandoffPlans,
   saveHandoffPlan,
@@ -88,10 +88,14 @@ import {
   linkConfluencePageToJiraIssue,
   listAssignableUsers,
   listJiraProjects,
+  postJiraComment,
+  reassignJiraIssue,
 } from '../src/engine/jiraClient';
 import {
+  createConfluenceRunbookStub,
   fetchConfluencePageDetailsById,
   fetchConfluencePagesForUser,
+  listConfluenceSpaces,
   publishConfluenceHandoffDossier,
 } from '../src/engine/confluenceClient';
 
@@ -195,19 +199,38 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
     expect(loaded?.acknowledgments?.['REL-1']?.acknowledgedByAccountId).toBe('acc-maya');
     expect(loaded?.acknowledgments?.['REL-2']?.acknowledgedByAccountId).toBe('acc-sam');
 
-    const listed = await listHandoffHistory(5);
+    const { plans } = await queryHandoffPlans({ limit: 5 });
+    const listed = await hydratePlans(plans);
     expect(Object.keys(listed[0].acknowledgments ?? {})).toHaveLength(2);
+
+    const raw = await getRawHandoffPlanById(plan.id);
+    expect(raw?.acknowledgments).toBeUndefined();
   });
 
-  it('markPlanTwgIngested re-reads fresh state so concurrent rollback metadata is preserved', async () => {
+  it('markPlanTwgIngested re-reads fresh state without hydrating or inlining per-ticket acks', async () => {
     const plan = makePlan('plan-backfill', '2026-12-10T10:00:00.000Z');
     await saveHandoffPlan(plan);
+    await saveTicketAcknowledgment(plan.id, {
+      issueKey: 'REL-1',
+      acknowledgedByAccountId: 'acc-maya',
+      acknowledgedByDisplayName: 'Maya Chen',
+      acknowledgedAt: '2026-12-10T11:00:00.000Z',
+    });
     await saveHandoffPlan({ ...plan, rolledBackAt: '2026-12-10T12:00:00.000Z' });
 
+    mockKvs.query.mockClear();
     await markPlanTwgIngested(plan.id, 'twg:conn-1:plan-backfill');
+    // Must not run an ack query when marking TWG ingestion
+    expect(mockKvs.query).not.toHaveBeenCalled();
+
+    const rawStored = kvsStore.get(buildPlanKey(plan)) as ExecutedHandoffPlan | undefined;
+    expect(rawStored?.twgIngested).toBe(true);
+    expect(rawStored?.rolledBackAt).toBe('2026-12-10T12:00:00.000Z');
+    expect(rawStored?.acknowledgments).toBeUndefined();
+
+    // Hydrated read still merges the separate per-ticket ack
     const latest = await getHandoffPlanById(plan.id);
-    expect(latest?.twgIngested).toBe(true);
-    expect(latest?.rolledBackAt).toBe('2026-12-10T12:00:00.000Z');
+    expect(latest?.acknowledgments?.['REL-1']?.acknowledgedByAccountId).toBe('acc-maya');
     expect(buildPlanKey(plan)).toContain('baton:plan:');
   });
 
@@ -458,32 +481,30 @@ describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {
     expect(issues[0].docsChecked).toBe(true);
   });
 
-  it('listAssignableUsers filters out inactive and system bot accounts and paginates past 50 users', async () => {
-    const page1 = Array.from({ length: 50 }, (_, idx) => ({
-      accountId: `u-${idx}`,
-      displayName: `User ${idx}`,
-      accountType: 'atlassian',
-      active: true,
-    }));
-    mockRequestJira
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => page1,
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => [
-          { accountId: 'u-50', displayName: 'Maya Chen', accountType: 'atlassian', active: true },
-          { accountId: 'u-bot', displayName: 'Automation for Jira', accountType: 'atlassian', active: true },
-          { accountId: 'u-old', displayName: 'Former User', accountType: 'atlassian', active: false },
-          { accountId: 'u-app', displayName: 'App Bot', accountType: 'app', active: true },
-        ],
-      });
+  it('listAssignableUsers queries up to 1000 users in one single-project request with query= and filters out bots/inactive accounts', async () => {
+    const rawUsers = [
+      ...Array.from({ length: 51 }, (_, idx) => ({
+        accountId: `u-${idx}`,
+        displayName: `User ${idx}`,
+        accountType: 'atlassian',
+        active: true,
+      })),
+      { accountId: 'u-bot', displayName: 'Automation for Jira', accountType: 'atlassian', active: true },
+      { accountId: 'u-old', displayName: 'Former User', accountType: 'atlassian', active: false },
+      { accountId: 'u-app', displayName: 'App Bot', accountType: 'app', active: true },
+    ];
+    mockRequestJira.mockResolvedValueOnce({
+      ok: true,
+      json: async () => rawUsers,
+    });
 
     const users = await listAssignableUsers('REL');
     expect(users).toHaveLength(51);
     expect(users[50].accountId).toBe('u-50');
-    expect(mockRequestJira).toHaveBeenCalledTimes(2);
+    expect(mockRequestJira).toHaveBeenCalledTimes(1);
+    expect(String(mockRequestJira.mock.calls[0][0])).toContain(
+      '/rest/api/3/user/assignable/search?project=REL&query=&maxResults=1000&startAt=0'
+    );
   });
 
   it('fetchIssuesByKeys batches multiple keys in 1 JQL call and skips remotelinks when disabled', async () => {
@@ -502,66 +523,108 @@ describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {
     expect(mockRequestJira).toHaveBeenCalledTimes(1);
   });
 
-  it('listAssignableUsers uses multiProjectSearch org-wide (chunking projectKeys) and falls back to users/search on failure', async () => {
-    // 1. Explicit projectKeys > 20 -> chunks into 2 multiProjectSearch calls, never calls /users/search
-    const keys = Array.from({ length: 22 }, (_, i) => `P${i + 1}`);
+  it('fetchIssuesByKeys falls back per key when Jira returns HTTP 400 due to a deleted or hidden key', async () => {
     mockRequestJira
+      // Batch JQL fails with 400 because REL-2 was deleted
       .mockResolvedValueOnce({
-        ok: true,
-        json: async () => [
-          { accountId: 'u-1', displayName: 'Alice', accountType: 'atlassian', active: true },
-        ],
+        ok: false,
+        status: 400,
+        text: async () => "The value 'REL-2' does not exist for the field 'key'",
       })
+      // Individual fetch for REL-1 succeeds
       .mockResolvedValueOnce({
         ok: true,
-        json: async () => [
-          { accountId: 'u-1', displayName: 'Alice', accountType: 'atlassian', active: true },
-          { accountId: 'u-2', displayName: 'Bob', accountType: 'atlassian', active: true },
-        ],
-      });
-
-    const chunkedUsers = await listAssignableUsers(undefined, keys);
-    expect(chunkedUsers.map((u) => u.accountId)).toEqual(['u-1', 'u-2']);
-    expect(mockRequestJira).toHaveBeenCalledTimes(2);
-    expect(String(mockRequestJira.mock.calls[0][0])).toContain('/user/assignable/multiProjectSearch?projectKeys=');
-    expect(String(mockRequestJira.mock.calls[1][0])).toContain('projectKeys=P21,P22');
-
-    // 2. No projectKey & no projectKeys -> queries visible projects, falls back to /users/search when multiProjectSearch fails
-    vi.clearAllMocks();
-    mockRequestJira
-      .mockResolvedValueOnce({
-        ok: true,
+        status: 200,
         json: async () => ({
-          values: [{ id: '1', key: 'REL', name: 'Baton' }],
-          isLast: true,
+          id: '1',
+          key: 'REL-1',
+          fields: { summary: 'Surviving issue', status: { name: 'In Progress', statusCategory: { key: 'indeterminate' } } },
         }),
       })
-      .mockResolvedValueOnce({ ok: false, status: 403 })
+      // Individual fetch for REL-2 returns 404
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+      });
+
+    const issues = await fetchIssuesByKeys(['REL-1', 'REL-2'], {
+      includeRemoteLinks: false,
+      fields: ['summary', 'status'],
+    });
+    expect(issues.map((i) => i.key)).toEqual(['REL-1']);
+    expect(issues[0].summary).toBe('Surviving issue');
+    expect(mockRequestJira).toHaveBeenCalledTimes(3);
+  });
+
+  it('listAssignableUsers paginates /rest/api/3/users/search org-wide without multiProjectSearch intersection', async () => {
+    const page1 = Array.from({ length: 100 }, (_, i) => ({
+      accountId: `u-${i}`,
+      displayName: `User ${i}`,
+      accountType: 'atlassian',
+      active: true,
+    }));
+    mockRequestJira
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => page1,
+      })
       .mockResolvedValueOnce({
         ok: true,
         json: async () => [
-          { accountId: 'u-fallback', displayName: 'Fallback User', accountType: 'atlassian', active: true },
+          { accountId: 'u-100', displayName: 'Maya Chen', accountType: 'atlassian', active: true },
+          { accountId: 'u-inactive', displayName: 'Old User', accountType: 'atlassian', active: false },
         ],
       });
 
-    const fallbackUsers = await listAssignableUsers();
-    expect(fallbackUsers.map((u) => u.accountId)).toEqual(['u-fallback']);
-    expect(String(mockRequestJira.mock.calls[0][0])).toContain('/rest/api/3/project/search');
-    expect(String(mockRequestJira.mock.calls[1][0])).toContain('/user/assignable/multiProjectSearch?projectKeys=REL');
-    expect(String(mockRequestJira.mock.calls[2][0])).toContain('/rest/api/3/users/search');
+    const orgUsers = await listAssignableUsers();
+    expect(orgUsers).toHaveLength(101);
+    expect(orgUsers[100].accountId).toBe('u-100');
+    expect(mockRequestJira).toHaveBeenCalledTimes(2);
+    expect(String(mockRequestJira.mock.calls[0][0])).toBe(
+      '/rest/api/3/users/search?maxResults=100&startAt=0'
+    );
+    expect(String(mockRequestJira.mock.calls[1][0])).toBe(
+      '/rest/api/3/users/search?maxResults=100&startAt=100'
+    );
+  });
 
-    // 3. Explicit empty projectKeys [] skips redundant project/search and goes straight to /users/search
-    vi.clearAllMocks();
-    mockRequestJira.mockResolvedValueOnce({
-      ok: true,
-      json: async () => [
-        { accountId: 'u-empty-proj', displayName: 'Empty Site User', accountType: 'atlassian', active: true },
-      ],
-    });
-    const emptyProjUsers = await listAssignableUsers(undefined, []);
-    expect(emptyProjUsers.map((u) => u.accountId)).toEqual(['u-empty-proj']);
-    expect(mockRequestJira).toHaveBeenCalledTimes(1);
-    expect(String(mockRequestJira.mock.calls[0][0])).toContain('/rest/api/3/users/search');
+  it('reassignJiraIssue and postJiraComment send expected Jira REST payloads and surface HTTP errors', async () => {
+    mockRequestJira
+      .mockResolvedValueOnce({ ok: true, status: 204 })
+      .mockResolvedValueOnce({ ok: false, status: 403, text: async () => 'Assign denied' })
+      .mockResolvedValueOnce({ ok: true, status: 201 })
+      .mockResolvedValueOnce({ ok: false, status: 400, text: async () => 'Invalid body' });
+
+    await reassignJiraIssue('REL-12', 'acc-maya');
+    expect(mockRequestJira).toHaveBeenNthCalledWith(
+      1,
+      '/rest/api/3/issue/REL-12/assignee',
+      expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({ accountId: 'acc-maya' }),
+      })
+    );
+
+    await expect(reassignJiraIssue('REL-12', 'acc-bad')).rejects.toThrow(
+      /Failed to reassign REL-12 \(403\)/
+    );
+
+    await postJiraComment('REL-12', 'Line A\n\nLine B');
+    const [commentPath, commentInit] = mockRequestJira.mock.calls[2] as [
+      string,
+      { method: string; body: string },
+    ];
+    expect(commentPath).toBe('/rest/api/3/issue/REL-12/comment');
+    expect(commentInit.method).toBe('POST');
+    const commentBody = JSON.parse(commentInit.body) as {
+      body: { type: string; content: Array<{ content: Array<{ text: string }> }> };
+    };
+    expect(commentBody.body.type).toBe('doc');
+    expect(commentBody.body.content.map((p) => p.content[0].text)).toEqual(['Line A', 'Line B']);
+
+    await expect(postJiraComment('REL-12', 'Retry')).rejects.toThrow(
+      /Failed to comment on REL-12 \(400\)/
+    );
   });
 
   it('createBackupDocReviewJiraTask links the Confluence page even when pageUrl is empty', async () => {
@@ -752,5 +815,89 @@ describe('confluenceClient — XHTML escaping, status reporting, and contributor
     const body = JSON.parse(String((init as { body?: string }).body));
     expect(body.globalId).toBe('appId=baton&pageId=98765');
     expect(body.object.url).toBe('https://demo.atlassian.net/wiki/pages/98765');
+  });
+
+  it('listConfluenceSpaces prioritizes global team spaces and falls back to all spaces when none exist', async () => {
+    mockRequestConfluence.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        results: [{ id: '10', key: 'ENG', name: 'Engineering' }],
+      }),
+    });
+    const globalResult = await listConfluenceSpaces();
+    expect(globalResult).toEqual({
+      available: true,
+      spaces: [{ id: '10', key: 'ENG', name: 'Engineering' }],
+    });
+    expect(String(mockRequestConfluence.mock.calls[0][0])).toBe(
+      '/wiki/api/v2/spaces?limit=100&status=current&type=global'
+    );
+
+    vi.clearAllMocks();
+    mockRequestConfluence
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ results: [] }) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          results: [{ id: '20', key: '~alex', name: 'Alex Personal' }],
+        }),
+      });
+    const fallbackResult = await listConfluenceSpaces();
+    expect(fallbackResult).toEqual({
+      available: true,
+      spaces: [{ id: '20', key: '~alex', name: 'Alex Personal' }],
+    });
+    expect(mockRequestConfluence).toHaveBeenCalledTimes(2);
+  });
+
+  it('createConfluenceRunbookStub escapes XHTML in summary, blockers, and comments and surfaces errors', async () => {
+    mockRequestConfluence
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          id: '701',
+          title: 'Runbook: REL-5 — Payment <Fix>',
+          _links: { webui: '/spaces/ENG/pages/701' },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        text: async () => 'Space write denied',
+      });
+
+    const created = await createConfluenceRunbookStub({
+      spaceId: '10',
+      issueKey: 'REL-5',
+      summary: '[Baton Sample] Payment <Fix> & "Cutover"',
+      priority: 'Highest',
+      status: 'In Progress',
+      dueDate: '2026-12-20',
+      ownerName: 'Alex <Lead>',
+      blockers: ['blocks REL-6: Checkout <v2>'],
+      comments: [{ author: 'Maya & Co', excerpt: 'Drain <DLQ> first' }],
+    });
+
+    expect(created.id).toBe('701');
+    expect(created.url).toBe('/wiki/spaces/ENG/pages/701');
+    const [, init] = mockRequestConfluence.mock.calls[0] as [string, { body: string }];
+    const parsed = JSON.parse(init.body) as { body: { value: string } };
+    expect(parsed.body.value).toContain('Payment &lt;Fix&gt; &amp; &quot;Cutover&quot;');
+    expect(parsed.body.value).toContain('Alex &lt;Lead&gt;');
+    expect(parsed.body.value).toContain('Checkout &lt;v2&gt;');
+    expect(parsed.body.value).toContain('Drain &lt;DLQ&gt; first');
+
+    await expect(
+      createConfluenceRunbookStub({
+        spaceId: '10',
+        issueKey: 'REL-5',
+        summary: 'Test',
+        priority: 'High',
+        status: 'To Do',
+        ownerName: 'Alex',
+        blockers: [],
+        comments: [],
+      })
+    ).rejects.toThrow(/Confluence runbook creation failed \(403\)/);
   });
 });

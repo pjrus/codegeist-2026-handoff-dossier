@@ -17,6 +17,7 @@ import {
   Strong,
   Text,
 } from '@forge/react';
+import { normalizeIssueKey } from '../engine/queryUtils';
 import { ExecutedHandoffPlan, WelcomeBackDiff } from '../engine/types';
 import { cardRowStyle, tabPanelContentStyle } from './styles';
 
@@ -44,69 +45,14 @@ function isPlanCoordinator(plan: ExecutedHandoffPlan, currentUserAccountId?: str
   );
 }
 
-function normalizeKey(issueKey: string): string {
-  return issueKey.trim().toUpperCase();
-}
-
-function getRolledBackIssueKeySet(plan: ExecutedHandoffPlan | null): Set<string> {
-  if (plan && 'rolledBackIssueKeys' in plan && Array.isArray(plan.rolledBackIssueKeys)) {
-    return new Set(
-      plan.rolledBackIssueKeys
-        .filter((k): k is string => typeof k === 'string')
-        .map(normalizeKey)
-    );
-  }
-  return new Set<string>();
-}
-
-function getReclaimedIssueKeySet(plan: ExecutedHandoffPlan | null): Set<string> {
-  return new Set((plan?.reclaimedIssueKeys ?? []).map(normalizeKey));
-}
-
 function getRemainingRollbackIssueKeys(plan: ExecutedHandoffPlan): string[] {
   const excludedKeys = new Set<string>([
-    ...getRolledBackIssueKeySet(plan),
-    ...getReclaimedIssueKeySet(plan),
+    ...(plan.rolledBackIssueKeys ?? []).map(normalizeIssueKey),
+    ...(plan.reclaimedIssueKeys ?? []).map(normalizeIssueKey),
   ]);
   return plan.tickets
-    .filter((t) => t.reassigned && !excludedKeys.has(normalizeKey(t.issueKey)))
+    .filter((t) => t.reassigned && !excludedKeys.has(normalizeIssueKey(t.issueKey)))
     .map((t) => t.issueKey);
-}
-
-function isDiffFullyReclaimed(diff: WelcomeBackDiff): boolean {
-  return 'isFullyReclaimed' in diff && diff.isFullyReclaimed === true;
-}
-
-function resolveReclaimableCount(
-  diff: WelcomeBackDiff,
-  plan: ExecutedHandoffPlan | null,
-  reclaimableCountOverride?: number
-): number {
-  if (typeof reclaimableCountOverride === 'number') {
-    return reclaimableCountOverride;
-  }
-  if ('reclaimableCount' in diff && typeof diff.reclaimableCount === 'number') {
-    return diff.reclaimableCount;
-  }
-  if (plan?.reclaimedAt || getRolledBackIssueKeySet(plan).size > 0) {
-    const excludedKeys = new Set<string>([
-      ...getReclaimedIssueKeySet(plan),
-      ...getRolledBackIssueKeySet(plan),
-    ]);
-    return diff.tickets.filter((t) => !t.isDone && !excludedKeys.has(normalizeKey(t.issueKey)))
-      .length;
-  }
-  return diff.stillOpenCount;
-}
-
-function isTicketAlreadyReclaimed(
-  ticket: WelcomeBackDiff['tickets'][number],
-  plan: ExecutedHandoffPlan | null
-): boolean {
-  if ('alreadyReclaimed' in ticket && ticket.alreadyReclaimed === true) {
-    return true;
-  }
-  return getReclaimedIssueKeySet(plan).has(normalizeKey(ticket.issueKey));
 }
 
 export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
@@ -158,11 +104,11 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
         <Stack space="space.150">
           {history.map((plan) => {
             const reassignedKeys = new Set(
-              plan.tickets.filter((t) => t.reassigned).map((t) => t.issueKey)
+              plan.tickets.filter((t) => t.reassigned).map((t) => normalizeIssueKey(t.issueKey))
             );
             const totalHandedOff = reassignedKeys.size || plan.reassignedCount;
             const acknowledgedCount = Object.keys(plan.acknowledgments ?? {}).filter((k) =>
-              reassignedKeys.size > 0 ? reassignedKeys.has(k) : true
+              reassignedKeys.size > 0 ? reassignedKeys.has(normalizeIssueKey(k)) : true
             ).length;
             const isRolledBack = Boolean(plan.rolledBackAt);
             const canManagePlan = isPlanCoordinator(plan, currentUserAccountId);
@@ -264,7 +210,6 @@ interface HandoffHistoryModalsProps {
   currentUserAccountId?: string;
   welcomeBackDiff: WelcomeBackDiff | null;
   welcomeBackPlan: ExecutedHandoffPlan | null;
-  reclaimableCount?: number;
   reclaiming: boolean;
   onCloseWelcomeBack: () => void;
   onReclaimOpenTickets: () => void;
@@ -278,7 +223,6 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
   currentUserAccountId,
   welcomeBackDiff,
   welcomeBackPlan,
-  reclaimableCount,
   reclaiming,
   onCloseWelcomeBack,
   onReclaimOpenTickets,
@@ -290,15 +234,14 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
   const canReclaim = Boolean(
     welcomeBackPlan && isPlanCoordinator(welcomeBackPlan, currentUserAccountId)
   );
-  const effectiveReclaimableCount = welcomeBackDiff
-    ? resolveReclaimableCount(welcomeBackDiff, welcomeBackPlan, reclaimableCount)
-    : 0;
-  const hasReclaimedOpenTickets = welcomeBackDiff
-    ? isDiffFullyReclaimed(welcomeBackDiff) ||
-      welcomeBackDiff.tickets.some(
-        (t) => !t.isDone && isTicketAlreadyReclaimed(t, welcomeBackPlan)
-      )
-    : false;
+  const effectiveReclaimableCount = welcomeBackDiff?.reclaimableCount ?? 0;
+  const canCompleteResolvedPlan = Boolean(
+    welcomeBackDiff &&
+      !welcomeBackDiff.isFullyReclaimed &&
+      effectiveReclaimableCount === 0 &&
+      welcomeBackDiff.stillOpenCount === 0
+  );
+  const canSubmitReclaim = effectiveReclaimableCount > 0 || canCompleteResolvedPlan;
   const remainingRollbackKeys = rollbackTargetPlan
     ? getRemainingRollbackIssueKeys(rollbackTargetPlan)
     : [];
@@ -334,7 +277,7 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
                           <Lozenge appearance={t.isDone ? 'success' : 'inprogress'}>
                             {t.currentStatus}
                           </Lozenge>
-                          {isTicketAlreadyReclaimed(t, welcomeBackPlan) ? (
+                          {t.alreadyReclaimed ? (
                             <Lozenge appearance="moved">Reclaimed</Lozenge>
                           ) : null}
                         </Inline>
@@ -358,16 +301,23 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
               {canReclaim ? (
                 <Button
                   appearance="primary"
-                  isDisabled={reclaiming || effectiveReclaimableCount === 0}
+                  isDisabled={reclaiming || !canSubmitReclaim}
                   onClick={onReclaimOpenTickets}
                 >
                   {reclaiming
-                    ? 'Reclaiming Open Tickets...'
-                    : effectiveReclaimableCount === 0 && welcomeBackDiff.stillOpenCount > 0
-                      ? hasReclaimedOpenTickets
-                        ? 'Already Reclaimed'
-                        : 'No Reclaimable Open Tickets'
-                      : `Reclaim ${effectiveReclaimableCount} Still-Open Ticket(s)`}
+                    ? canCompleteResolvedPlan
+                      ? 'Completing Handoff...'
+                      : 'Reclaiming Open Tickets...'
+                    : canCompleteResolvedPlan
+                      ? 'Mark Handoff Complete'
+                      : effectiveReclaimableCount === 0 && welcomeBackDiff.stillOpenCount > 0
+                        ? Boolean(welcomeBackDiff.isFullyReclaimed) ||
+                          welcomeBackDiff.tickets.some((t) => !t.isDone && Boolean(t.alreadyReclaimed))
+                          ? 'Already Reclaimed'
+                          : 'No Reclaimable Open Tickets'
+                        : welcomeBackDiff.isFullyReclaimed
+                          ? 'Handoff Completed'
+                          : `Reclaim ${effectiveReclaimableCount} Still-Open Ticket(s)`}
                 </Button>
               ) : null}
             </ModalFooter>

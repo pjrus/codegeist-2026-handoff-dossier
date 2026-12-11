@@ -37,6 +37,7 @@ import {
   TeamBusFactorReport,
 } from '../engine/types';
 import { MemberContinuityPage } from './MemberContinuityPage';
+import { useProjectUsers } from './useProjectUsers';
 import {
   cardRowStyle as cardStyle,
   flushPressableStyle,
@@ -76,14 +77,31 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
   // Preview-then-Create Continuity Gap Task Modal state
   const [gapTarget, setGapTarget] = useState<BusFactorMemberRow | null>(null);
   const [taskProjectKey, setTaskProjectKey] = useState('');
-  const [taskProjectUsers, setTaskProjectUsers] = useState<JiraUser[]>([]);
-  const [loadingTaskUsers, setLoadingTaskUsers] = useState(false);
   const [taskSummary, setTaskSummary] = useState('');
-  const [taskAssigneeId, setTaskAssigneeId] = useState('');
   const [taskNotes, setTaskNotes] = useState('');
   const [creatingTask, setCreatingTask] = useState(false);
-  const [modalError, setModalError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [taskResult, setTaskResult] = useState<CreateContinuityGapTaskResult | null>(null);
+
+  const {
+    users: taskProjectUsers,
+    loading: loadingTaskUsers,
+    error: usersError,
+    assigneeId: taskAssigneeId,
+    setAssigneeId: setTaskAssigneeId,
+  } = useProjectUsers(
+    Boolean(gapTarget),
+    taskProjectKey,
+    (fetched) => {
+      const preferredId =
+        gapTarget?.topBackup?.accountId ||
+        (gapTarget && !gapTarget.isUnassigned ? gapTarget.accountId : '');
+      const fallbackUser = fetched.find((u) => u.accountId === preferredId) ?? fetched[0];
+      return fallbackUser?.accountId ?? '';
+    },
+    gapTarget?.accountId ?? ''
+  );
+  const modalError = submitError ?? usersError;
 
   const runScan = async () => {
     const reqId = ++scanRequestIdRef.current;
@@ -112,48 +130,9 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
     }
   }, [projectKey, selectedMember]);
 
-  useEffect(() => {
-    if (!gapTarget || !taskProjectKey) {
-      setTaskProjectUsers([]);
-      setLoadingTaskUsers(false);
-      return;
-    }
-    let active = true;
-    setLoadingTaskUsers(true);
-    setModalError(null);
-    void (async () => {
-      try {
-        const fetched = await invoke<JiraUser[]>('listUsers', { projectKey: taskProjectKey });
-        if (!active) return;
-        setTaskProjectUsers(fetched);
-        const preferredId =
-          gapTarget.topBackup?.accountId || (!gapTarget.isUnassigned ? gapTarget.accountId : '');
-        const fallbackUser = fetched.find((u) => u.accountId === preferredId) ?? fetched[0];
-        setTaskAssigneeId((prev) =>
-          fetched.some((u) => u.accountId === prev) ? prev : (fallbackUser?.accountId ?? '')
-        );
-      } catch (err) {
-        if (active) {
-          setTaskProjectUsers([]);
-          setTaskAssigneeId('');
-          setModalError(
-            err instanceof Error
-              ? err.message
-              : `Could not load assignable users for project ${taskProjectKey}.`
-          );
-        }
-      } finally {
-        if (active) setLoadingTaskUsers(false);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [gapTarget, taskProjectKey]);
-
   const closeGapTaskModal = () => {
     setGapTarget(null);
-    setModalError(null);
+    setSubmitError(null);
   };
 
   const openGapTaskModal = (member: BusFactorMemberRow) => {
@@ -164,7 +143,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
       projects[0]?.key ||
       '';
     setGapTarget(member);
-    setModalError(null);
+    setSubmitError(null);
     setTaskProjectKey(inferredProject);
     setTaskSummary(
       `[Baton Continuity] Close Bus Factor gaps for ${member.displayName} (${gapTotal} item${gapTotal === 1 ? '' : 's'})`
@@ -180,12 +159,12 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
   const handleCreateGapTask = async () => {
     if (!gapTarget) return;
     if (!taskProjectKey) {
-      setModalError('Select a target Jira project before creating a Continuity Gap Task.');
+      setSubmitError('Select a target Jira project before creating a Continuity Gap Task.');
       return;
     }
 
     setCreatingTask(true);
-    setModalError(null);
+    setSubmitError(null);
     try {
       const res = await invoke<CreateContinuityGapTaskResult>('createContinuityGapTask', {
         projectKey: taskProjectKey,
@@ -200,7 +179,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
       setTaskResult(res);
       closeGapTaskModal();
     } catch (err) {
-      setModalError(err instanceof Error ? err.message : 'Could not create Continuity Gap Task.');
+      setSubmitError(err instanceof Error ? err.message : 'Could not create Continuity Gap Task.');
     } finally {
       setCreatingTask(false);
     }
@@ -380,17 +359,23 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
           </Inline>
         ) : report ? (
           <Stack space="space.250">
-            {report.truncated || report.membersTruncated ? (
+            {report.truncated || report.docsTruncated || report.membersTruncated ? (
               <SectionMessage
                 appearance="warning"
                 title="Partial Bus Factor Scan — Scope Cap Reached"
               >
                 <Text>
-                  {report.truncated && report.membersTruncated
-                    ? 'This scan analyzed the top 80 highest-priority open issues and top 12 active teammates. Scope by a single Jira project for complete coverage.'
-                    : report.truncated
-                      ? 'This scan analyzed the top 80 highest-priority open issues in this scope. Scope by a single Jira project for complete coverage.'
-                      : 'This scan analyzed the top 12 most active teammates in this scope. Scope by a single Jira project to inspect smaller teams.'}
+                  {[
+                    report.truncated ? 'top 80 highest-priority open issues' : null,
+                    report.docsTruncated
+                      ? 'Confluence doc checks on the first 35 active/high-priority issues'
+                      : null,
+                    report.membersTruncated ? 'top 12 most active teammates' : null,
+                  ]
+                    .filter(Boolean)
+                    .join(', ')
+                    .replace(/^/, 'This scan capped at: ')
+                    .concat('. Scope by a single Jira project for complete coverage.')}
                 </Text>
               </SectionMessage>
             ) : null}

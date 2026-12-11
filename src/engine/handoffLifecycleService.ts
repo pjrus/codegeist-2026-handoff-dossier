@@ -2,6 +2,7 @@ import {
   findLatestActivePlanForIssue,
   findLatestActivePlanForUser,
   getHandoffPlanById,
+  getRawHandoffPlanById,
   HandoffPlanPage,
   hydratePlans,
   listAcknowledgmentsForPlan,
@@ -18,7 +19,7 @@ import {
   postJiraComment,
   reassignJiraIssue,
 } from './jiraClient';
-import { mapWithConcurrency } from './queryUtils';
+import { mapWithConcurrency, normalizeIssueKey } from './queryUtils';
 import {
   getPlanParticipantAccountIds,
   ingestHandoffPlansToTeamworkGraph,
@@ -36,10 +37,6 @@ import {
 
 const MAX_HISTORY_SCAN_PAGES = 8;
 const HISTORY_SCAN_PAGE_SIZE = 50;
-
-function normalizeIssueKey(issueKey: string): string {
-  return issueKey.trim().toUpperCase();
-}
 
 export function isPlanParticipant(plan: ExecutedHandoffPlan, userAccountId: string): boolean {
   return getPlanParticipantAccountIds(plan).includes(userAccountId);
@@ -179,6 +176,12 @@ export async function acknowledgeTicketHandoff(params: {
   if (!ticketEntry || !ticketEntry.reassigned) {
     throw new Error(`Issue ${issueKey} was not reassigned in handoff plan ${plan.id}.`);
   }
+  if (
+    plan.reclaimedAt ||
+    (plan.reclaimedIssueKeys ?? []).some((k) => normalizeIssueKey(k) === issueKey)
+  ) {
+    throw new Error(`Handoff plan ${plan.id} was already reclaimed and cannot be acknowledged.`);
+  }
 
   // Enforce participant authorization + live Jira issue read access
   const isAuthorizedParticipant =
@@ -296,14 +299,20 @@ export async function rollbackHandoffPlan(planId: string): Promise<RollbackResul
   const partial = failedKeys.length > 0;
 
   if (revertedKeys.length > 0) {
+    // Re-read raw stored plan immediately before writing so concurrent TWG ingestion or
+    // partial reclaim updates are preserved and per-ticket acks are never inlined.
+    const latestRaw = (await getRawHandoffPlanById(plan.id)) ?? {
+      ...plan,
+      acknowledgments: undefined,
+    };
     const mergedRolledBackKeys = Array.from(
       new Set([
-        ...(plan.rolledBackIssueKeys ?? []).map(normalizeIssueKey),
+        ...(latestRaw.rolledBackIssueKeys ?? plan.rolledBackIssueKeys ?? []).map(normalizeIssueKey),
         ...revertedKeys.map(normalizeIssueKey),
       ])
     );
     const updatedPlan: ExecutedHandoffPlan = {
-      ...plan,
+      ...latestRaw,
       rolledBackIssueKeys: mergedRolledBackKeys,
       ...(partial
         ? {}
@@ -314,7 +323,10 @@ export async function rollbackHandoffPlan(planId: string): Promise<RollbackResul
           }),
     };
     await saveHandoffPlan(updatedPlan);
-    await ingestHandoffPlansToTeamworkGraph([updatedPlan], { siteBaseUrl }).catch(() => undefined);
+    const planForTwg: ExecutedHandoffPlan = plan.acknowledgments
+      ? { ...updatedPlan, acknowledgments: plan.acknowledgments }
+      : updatedPlan;
+    await ingestHandoffPlansToTeamworkGraph([planForTwg], { siteBaseUrl }).catch(() => undefined);
   }
 
   return {
@@ -473,6 +485,9 @@ export async function reclaimHandoffTickets(params: {
   if (plan.rolledBackAt) {
     throw new Error(`Handoff plan ${plan.id} was rolled back and cannot be reclaimed.`);
   }
+  if (plan.reclaimedAt) {
+    throw new Error(`Handoff plan ${plan.id} was already reclaimed.`);
+  }
 
   const handedOffKeys = plan.tickets
     .filter((t) => t.reassigned)
@@ -531,21 +546,30 @@ export async function reclaimHandoffTickets(params: {
   });
 
   const reclaimedAt = new Date().toISOString();
-  const mergedReclaimedSet = new Set([
-    ...(plan.reclaimedIssueKeys ?? []).map(normalizeIssueKey),
-    ...reclaimedKeys,
-  ]);
-  const allOpenReclaimed =
-    failedKeys.length === 0 && openKeys.every((k) => mergedReclaimedSet.has(k));
 
   if (reclaimedKeys.length > 0 || (openKeys.length === 0 && !plan.reclaimedAt)) {
-    const updatedPlan: ExecutedHandoffPlan = {
+    // Re-read raw stored plan immediately before writing so concurrent TWG ingestion or
+    // partial rollback/reclaim updates are preserved and per-ticket acks are never inlined.
+    const latestRaw = (await getRawHandoffPlanById(plan.id)) ?? {
       ...plan,
+      acknowledgments: undefined,
+    };
+    const mergedReclaimedSet = new Set([
+      ...(latestRaw.reclaimedIssueKeys ?? plan.reclaimedIssueKeys ?? []).map(normalizeIssueKey),
+      ...reclaimedKeys,
+    ]);
+    const allOpenReclaimed =
+      failedKeys.length === 0 && openKeys.every((k) => mergedReclaimedSet.has(k));
+    const updatedPlan: ExecutedHandoffPlan = {
+      ...latestRaw,
       reclaimedIssueKeys: Array.from(mergedReclaimedSet),
-      reclaimedAt: allOpenReclaimed ? reclaimedAt : plan.reclaimedAt,
+      reclaimedAt: allOpenReclaimed ? reclaimedAt : latestRaw.reclaimedAt,
     };
     await saveHandoffPlan(updatedPlan);
-    await ingestHandoffPlansToTeamworkGraph([updatedPlan], { siteBaseUrl }).catch(() => undefined);
+    const planForTwg: ExecutedHandoffPlan = plan.acknowledgments
+      ? { ...updatedPlan, acknowledgments: plan.acknowledgments }
+      : updatedPlan;
+    await ingestHandoffPlansToTeamworkGraph([planForTwg], { siteBaseUrl }).catch(() => undefined);
   }
 
   return {

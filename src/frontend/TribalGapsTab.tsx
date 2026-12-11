@@ -8,26 +8,16 @@ import {
   DynamicTable,
   Heading,
   Inline,
-  Label,
   Link,
   Lozenge,
-  Modal,
-  ModalBody,
-  ModalFooter,
-  ModalHeader,
-  ModalTitle,
-  ModalTransition,
   Pressable,
   ProgressBar,
   SectionMessage,
-  Select,
-  Spinner,
   Stack,
   Strong,
   Tag,
   TagGroup,
   Text,
-  TextArea,
 } from '@forge/react';
 import {
   BulkDraftRunbooksResult,
@@ -35,7 +25,6 @@ import {
   GapRemediationResult,
   HandoffPreview,
   JiraProjectSummary,
-  JiraUser,
   TribalKnowledgeGap,
 } from '../engine/types';
 import {
@@ -47,6 +36,11 @@ import {
   kpiWarningStyle,
   tabPanelContentStyle,
 } from './styles';
+import {
+  AssignBackupReviewModal,
+  LinkExistingDocModal,
+  RemediationBanner,
+} from './TribalGapsModals';
 
 interface TribalGapsTabProps {
   preview: HandoffPreview | null;
@@ -54,19 +48,11 @@ interface TribalGapsTabProps {
   confluenceSpaces: ConfluenceSpaceSummary[];
   projectKey: string;
   projects: JiraProjectSummary[];
-  users: JiraUser[];
   onRemediated: () => void;
   onSelectIssue: (issueKey: string) => void;
 }
 
 type GapFilter = 'all' | 'undocumented' | 'solo_docs' | 'high_severity';
-
-interface SpacePageOption {
-  id: string;
-  title: string;
-  url: string;
-  spaceKey?: string;
-}
 
 export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
   preview,
@@ -74,86 +60,23 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
   confluenceSpaces,
   projectKey,
   projects,
-  users,
   onRemediated,
   onSelectIssue,
 }) => {
   const [filter, setFilter] = useState<GapFilter>('all');
   const [selectedTicketKeys, setSelectedTicketKeys] = useState<Record<string, boolean>>({});
-  const [busyRowId, setBusyRowId] = useState<string | null>(null);
+  const [busyRows, setBusyRows] = useState<Record<string, boolean>>({});
   const [bulkBusy, setBulkBusy] = useState(false);
-  const [banner, setBanner] = useState<{
-    appearance: 'success' | 'information' | 'error';
-    title: string;
-    message: string;
-    linkUrl?: string;
-    linkLabel?: string;
-  } | null>(null);
+  const [banner, setBanner] = useState<RemediationBanner | null>(null);
 
-  // Link Existing Confluence Page Modal
   const [linkModalGap, setLinkModalGap] = useState<TribalKnowledgeGap | null>(null);
-  const [spacePages, setSpacePages] = useState<SpacePageOption[]>([]);
-  const [loadingPages, setLoadingPages] = useState(false);
-  const [chosenPageId, setChosenPageId] = useState<string>('');
-  const [linkingDoc, setLinkingDoc] = useState(false);
-  const [linkModalError, setLinkModalError] = useState<string | null>(null);
-
-  // Assign Backup Doc Review Modal (for Solo Confluence Docs)
   const [reviewModalGap, setReviewModalGap] = useState<TribalKnowledgeGap | null>(null);
-  const [reviewProjectKey, setReviewProjectKey] = useState<string>('');
-  const [reviewProjectUsers, setReviewProjectUsers] = useState<JiraUser[]>([]);
-  const [loadingReviewUsers, setLoadingReviewUsers] = useState(false);
-  const [reviewAssigneeId, setReviewAssigneeId] = useState<string>('');
-  const [reviewNotes, setReviewNotes] = useState<string>('');
-  const [creatingReview, setCreatingReview] = useState(false);
-  const [reviewModalError, setReviewModalError] = useState<string | null>(null);
 
   // Reset selections and stale remediation banner when switching outgoing user or project scope
   useEffect(() => {
     setSelectedTicketKeys({});
     setBanner(null);
   }, [preview?.outgoingUser.accountId, preview?.projectKey]);
-
-  // Load assignable users for the selected project whenever the Backup Doc Review modal is open
-  useEffect(() => {
-    if (!reviewModalGap || !reviewProjectKey) {
-      setReviewProjectUsers([]);
-      setLoadingReviewUsers(false);
-      return;
-    }
-    let active = true;
-    setLoadingReviewUsers(true);
-    setReviewModalError(null);
-    void (async () => {
-      try {
-        const fetched = await invoke<JiraUser[]>('listUsers', {
-          projectKey: reviewProjectKey,
-        });
-        if (!active) return;
-        setReviewProjectUsers(fetched);
-        const outgoingId = preview?.outgoingUser.accountId;
-        const backup = fetched.find((u) => u.accountId !== outgoingId) ?? fetched[0];
-        setReviewAssigneeId((prev) =>
-          fetched.some((u) => u.accountId === prev) ? prev : (backup?.accountId ?? '')
-        );
-      } catch (err) {
-        if (active) {
-          setReviewProjectUsers([]);
-          setReviewAssigneeId('');
-          setReviewModalError(
-            err instanceof Error
-              ? err.message
-              : `Could not load assignable users for project ${reviewProjectKey}.`
-          );
-        }
-      } finally {
-        if (active) setLoadingReviewUsers(false);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [reviewModalGap, reviewProjectKey, preview?.outgoingUser.accountId]);
 
   const selectedSpace = useMemo(
     () => confluenceSpaces.find((s) => s.id === selectedSpaceId) ?? confluenceSpaces[0],
@@ -208,6 +131,14 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
     );
   }
 
+  const setRowBusy = (rowId: string, busy: boolean) => {
+    setBusyRows((prev) => {
+      if (busy) return { ...prev, [rowId]: true };
+      const { [rowId]: _, ...rest } = prev;
+      return rest;
+    });
+  };
+
   const handleDraftAndLink = async (gap: TribalKnowledgeGap) => {
     const issueKey = gap.issueKey ?? gap.id;
     if (!effectiveSpaceId) {
@@ -219,7 +150,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
       return;
     }
 
-    setBusyRowId(gap.id);
+    setRowBusy(gap.id, true);
     setBanner(null);
     try {
       const res = await invoke<GapRemediationResult>('draftAndLinkRunbook', {
@@ -242,7 +173,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
         message: err instanceof Error ? err.message : 'Runbook creation failed.',
       });
     } finally {
-      setBusyRowId(null);
+      setRowBusy(gap.id, false);
     }
   };
 
@@ -265,8 +196,18 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
         spaceId: effectiveSpaceId,
       });
       setBanner({
-        appearance: res.succeeded.length > 0 ? 'success' : 'error',
-        title: 'Bulk Runbook Remediation Complete',
+        appearance:
+          res.succeeded.length === 0
+            ? 'error'
+            : res.failed.length > 0
+              ? 'warning'
+              : 'success',
+        title:
+          res.succeeded.length === 0
+            ? 'Bulk Runbook Remediation Failed'
+            : res.failed.length > 0
+              ? 'Bulk Runbook Remediation Partially Completed'
+              : 'Bulk Runbook Remediation Complete',
         message: res.message,
       });
       setSelectedTicketKeys({});
@@ -282,64 +223,9 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
     }
   };
 
-  const closeLinkModal = () => {
-    setLinkModalGap(null);
-    setLinkModalError(null);
-  };
-
-  const openLinkExistingModal = async (gap: TribalKnowledgeGap) => {
-    setLinkModalGap(gap);
-    setLinkModalError(null);
-    setChosenPageId('');
-    setLoadingPages(true);
-    try {
-      const pages = await invoke<SpacePageOption[]>('listSpacePages', {
-        spaceKey: selectedSpace?.key || undefined,
-      });
-      setSpacePages(pages);
-      if (pages[0]) setChosenPageId(pages[0].id);
-    } catch (err) {
-      setSpacePages([]);
-      setLinkModalError(err instanceof Error ? err.message : 'Could not load Confluence pages.');
-    } finally {
-      setLoadingPages(false);
-    }
-  };
-
-  const handleConfirmLinkExisting = async () => {
-    if (!linkModalGap || !chosenPageId) return;
-    const page = spacePages.find((p) => p.id === chosenPageId);
-    if (!page) return;
-    const issueKey = linkModalGap.issueKey ?? linkModalGap.id;
-
-    setLinkingDoc(true);
-    setLinkModalError(null);
-    try {
-      const res = await invoke<GapRemediationResult>('linkExistingDoc', {
-        issueKey,
-        pageId: page.id,
-        pageTitle: page.title,
-        pageUrl: page.url,
-      });
-      setBanner({
-        appearance: 'success',
-        title: 'Existing Confluence Page Linked',
-        message: res.message,
-        linkUrl: page.url,
-        linkLabel: page.title,
-      });
-      closeLinkModal();
-      onRemediated();
-    } catch (err) {
-      setLinkModalError(err instanceof Error ? err.message : 'Could not attach Confluence page.');
-    } finally {
-      setLinkingDoc(false);
-    }
-  };
-
   const handleNudgeOwner = async (gap: TribalKnowledgeGap) => {
     const issueKey = gap.issueKey ?? gap.id;
-    setBusyRowId(gap.id);
+    setRowBusy(gap.id, true);
     setBanner(null);
     try {
       const res = await invoke<GapRemediationResult>('nudgeOwnerForDoc', {
@@ -360,55 +246,12 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
         message: err instanceof Error ? err.message : 'Comment request failed.',
       });
     } finally {
-      setBusyRowId(null);
+      setRowBusy(gap.id, false);
     }
   };
 
-  const closeReviewModal = () => {
-    setReviewModalGap(null);
-    setReviewModalError(null);
-  };
-
-  const openBackupReviewModal = (gap: TribalKnowledgeGap) => {
-    setReviewModalGap(gap);
-    setReviewModalError(null);
-    const inferredProject =
-      projectKey || preview.tickets[0]?.issue.projectKey || projects[0]?.key || '';
-    setReviewProjectKey(inferredProject);
-    const backup =
-      users.find((u) => u.accountId !== preview.outgoingUser.accountId) ?? users[0];
-    setReviewAssigneeId(backup?.accountId ?? '');
-    setReviewNotes('');
-  };
-
-  const handleCreateBackupReview = async () => {
-    if (!reviewModalGap || !reviewProjectKey) return;
-    setCreatingReview(true);
-    setReviewModalError(null);
-    try {
-      const res = await invoke<GapRemediationResult>('assignBackupDocReview', {
-        projectKey: reviewProjectKey,
-        pageId: reviewModalGap.id,
-        pageTitle: reviewModalGap.title,
-        pageUrl: reviewModalGap.url ?? '',
-        assigneeAccountId: reviewAssigneeId,
-        outgoingDisplayName: preview.outgoingUser.displayName,
-        notes: reviewNotes,
-      });
-      setBanner({
-        appearance: 'success',
-        title: 'Backup Doc Review Assigned',
-        message: res.message,
-        linkUrl: res.createdIssueKey ? `/browse/${res.createdIssueKey}` : undefined,
-        linkLabel: res.createdIssueKey ? `Open ${res.createdIssueKey}` : undefined,
-      });
-      closeReviewModal();
-    } catch (err) {
-      setReviewModalError(err instanceof Error ? err.message : 'Task creation failed.');
-    } finally {
-      setCreatingReview(false);
-    }
-  };
+  const inferredReviewProject =
+    projectKey || preview.tickets[0]?.issue.projectKey || projects[0]?.key || '';
 
   const tableHead = {
     cells: [
@@ -423,7 +266,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
   const tableRows = filteredGaps.map((gap) => {
     const isTicket = gap.kind === 'undocumented_ticket';
     const issueKey = gap.issueKey ?? gap.id;
-    const isRowBusy = busyRowId === gap.id;
+    const isRowBusy = Boolean(busyRows[gap.id]);
 
     return {
       key: `${gap.kind}-${gap.id}`,
@@ -537,7 +380,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
               <Button
                 appearance="default"
                 isDisabled={isRowBusy || bulkBusy || !preview.confluenceAvailable}
-                onClick={() => openLinkExistingModal(gap)}
+                onClick={() => setLinkModalGap(gap)}
               >
                 Link Existing
               </Button>
@@ -554,7 +397,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
               <Button
                 appearance="primary"
                 isDisabled={!hasAnyProject}
-                onClick={() => openBackupReviewModal(gap)}
+                onClick={() => setReviewModalGap(gap)}
               >
                 Assign Backup Review
               </Button>
@@ -569,21 +412,6 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
       ],
     };
   });
-
-  const pageSelectOptions = spacePages.map((p) => ({
-    label: p.spaceKey ? `[${p.spaceKey}] ${p.title}` : p.title,
-    value: p.id,
-  }));
-
-  const userSelectOptions = reviewProjectUsers.map((u) => ({
-    label: u.displayName,
-    value: u.accountId,
-  }));
-
-  const projectSelectOptions = projects.map((p) => ({
-    label: `${p.name} (${p.key})`,
-    value: p.key,
-  }));
 
   return (
     <Box xcss={tabPanelContentStyle}>
@@ -739,158 +567,25 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
           />
         )}
 
-        {/* Modal 1: Link Existing Confluence Page */}
-        <ModalTransition>
-          {linkModalGap ? (
-            <Modal onClose={closeLinkModal}>
-              <ModalHeader>
-                <ModalTitle>
-                  Link Existing Confluence Doc to {linkModalGap.issueKey ?? linkModalGap.id}
-                </ModalTitle>
-              </ModalHeader>
-              <ModalBody>
-                <Stack space="space.200">
-                  {linkModalError ? (
-                    <SectionMessage appearance="error" title="Link Failed">
-                      <Text>{linkModalError}</Text>
-                    </SectionMessage>
-                  ) : null}
-                  <Text>
-                    Choose an existing Confluence page to attach as a Remote Link on{' '}
-                    <Strong>{linkModalGap.issueKey ?? linkModalGap.id}</Strong>. This immediately
-                    closes the documentation gap and reduces the ticket&apos;s risk score.
-                  </Text>
-                  {loadingPages ? (
-                    <Inline space="space.100" alignBlock="center">
-                      <Spinner size="small" />
-                      <Text>Loading Confluence pages...</Text>
-                    </Inline>
-                  ) : pageSelectOptions.length === 0 ? (
-                    <SectionMessage appearance="warning" title="No Confluence pages found">
-                      <Text>
-                        No pages were found in the selected space. Use{' '}
-                        <Strong>Draft &amp; Link Runbook</Strong> instead to generate a fresh page.
-                      </Text>
-                    </SectionMessage>
-                  ) : (
-                    <Stack space="space.050">
-                      <Label labelFor="existing-doc-select">Confluence Page</Label>
-                      <Select
-                        inputId="existing-doc-select"
-                        options={pageSelectOptions}
-                        value={pageSelectOptions.find((o) => o.value === chosenPageId)}
-                        onChange={(opt) => {
-                          if (opt && typeof opt.value === 'string') setChosenPageId(opt.value);
-                        }}
-                      />
-                    </Stack>
-                  )}
-                </Stack>
-              </ModalBody>
-              <ModalFooter>
-                <Button appearance="subtle" onClick={closeLinkModal}>
-                  Cancel
-                </Button>
-                <Button
-                  appearance="primary"
-                  isDisabled={linkingDoc || !chosenPageId}
-                  onClick={handleConfirmLinkExisting}
-                >
-                  {linkingDoc ? 'Linking...' : 'Link Confluence Page'}
-                </Button>
-              </ModalFooter>
-            </Modal>
-          ) : null}
-        </ModalTransition>
+        <LinkExistingDocModal
+          gap={linkModalGap}
+          spaceKey={selectedSpace?.key}
+          onClose={() => setLinkModalGap(null)}
+          onLinked={(nextBanner) => {
+            setBanner(nextBanner);
+            onRemediated();
+          }}
+        />
 
-        {/* Modal 2: Assign Backup Doc Review Task */}
-        <ModalTransition>
-          {reviewModalGap ? (
-            <Modal onClose={closeReviewModal}>
-              <ModalHeader>
-                <ModalTitle>Assign Backup Confluence Doc Reviewer</ModalTitle>
-              </ModalHeader>
-              <ModalBody>
-                <Stack space="space.200">
-                  {reviewModalError ? (
-                    <SectionMessage appearance="error" title="Backup Review Task Error">
-                      <Text>{reviewModalError}</Text>
-                    </SectionMessage>
-                  ) : null}
-                  <SectionMessage appearance="information" title={reviewModalGap.title}>
-                    <Text>
-                      Creates a Jira review task with this solo-maintained Confluence page
-                      remote-linked, so a second teammate co-owns the runbook before handoff.
-                    </Text>
-                  </SectionMessage>
-                  <Stack space="space.050">
-                    <Label labelFor="doc-reviewer-project">Target Jira Project</Label>
-                    <Select
-                      inputId="doc-reviewer-project"
-                      options={projectSelectOptions}
-                      value={projectSelectOptions.find((o) => o.value === reviewProjectKey)}
-                      onChange={(opt) => {
-                        if (opt && typeof opt.value === 'string') setReviewProjectKey(opt.value);
-                      }}
-                    />
-                  </Stack>
-                  <Stack space="space.050">
-                    <Label labelFor="doc-reviewer-select">Backup Reviewer</Label>
-                    {loadingReviewUsers ? (
-                      <Inline space="space.100" alignBlock="center">
-                        <Spinner size="small" />
-                        <Text>Loading project teammates...</Text>
-                      </Inline>
-                    ) : userSelectOptions.length === 0 ? (
-                      !reviewModalError ? (
-                        <SectionMessage
-                          appearance="warning"
-                          title="No assignable teammates found"
-                        >
-                          <Text>
-                            {`No assignable users were returned for project ${reviewProjectKey}. Select a different Jira project to assign a backup reviewer.`}
-                          </Text>
-                        </SectionMessage>
-                      ) : null
-                    ) : (
-                      <Select
-                        inputId="doc-reviewer-select"
-                        options={userSelectOptions}
-                        value={userSelectOptions.find((o) => o.value === reviewAssigneeId)}
-                        onChange={(opt) => {
-                          if (opt && typeof opt.value === 'string') setReviewAssigneeId(opt.value);
-                        }}
-                      />
-                    )}
-                  </Stack>
-                  <Stack space="space.050">
-                    <Label labelFor="doc-reviewer-notes">Optional Review Notes</Label>
-                    <TextArea
-                      id="doc-reviewer-notes"
-                      placeholder="e.g., Verify failover commands and add your on-call contact info."
-                      value={reviewNotes}
-                      onChange={(e) => setReviewNotes(e.target.value)}
-                    />
-                  </Stack>
-                </Stack>
-              </ModalBody>
-              <ModalFooter>
-                <Button appearance="subtle" onClick={closeReviewModal}>
-                  Cancel
-                </Button>
-                <Button
-                  appearance="primary"
-                  isDisabled={
-                    creatingReview || loadingReviewUsers || !reviewAssigneeId || !reviewProjectKey
-                  }
-                  onClick={handleCreateBackupReview}
-                >
-                  {creatingReview ? 'Creating Task...' : 'Create Backup Review Task'}
-                </Button>
-              </ModalFooter>
-            </Modal>
-          ) : null}
-        </ModalTransition>
+        <AssignBackupReviewModal
+          gap={reviewModalGap}
+          defaultProjectKey={inferredReviewProject}
+          projects={projects}
+          outgoingAccountId={preview.outgoingUser.accountId}
+          outgoingDisplayName={preview.outgoingUser.displayName}
+          onClose={() => setReviewModalGap(null)}
+          onAssigned={(nextBanner) => setBanner(nextBanner)}
+        />
       </Stack>
     </Box>
   );

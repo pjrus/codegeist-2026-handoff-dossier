@@ -19,9 +19,10 @@ import {
   Text,
   TextArea,
 } from '@forge/react';
-import { ConfluencePageContinuity, GapRemediationResult, JiraUser } from '../engine/types';
+import { ConfluencePageContinuity, GapRemediationResult } from '../engine/types';
 import { openBatonRovoAgent } from './rovoHelper';
 import { cardRowStyle } from './styles';
+import { useProjectUsers } from './useProjectUsers';
 
 interface ConfluenceBylinePanelProps {
   pageId: string;
@@ -34,14 +35,28 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
 
   const [showAssignForm, setShowAssignForm] = useState(false);
   const [projectKey, setProjectKey] = useState('');
-  const [projectUsers, setProjectUsers] = useState<JiraUser[]>([]);
-  const [loadingUsers, setLoadingUsers] = useState(false);
-  const [assigneeId, setAssigneeId] = useState('');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [result, setResult] = useState<GapRemediationResult | null>(null);
   const [rovoFallbackPrompt, setRovoFallbackPrompt] = useState<string | null>(null);
+
+  const {
+    users: projectUsers,
+    loading: loadingUsers,
+    error: usersError,
+    assigneeId,
+    setAssigneeId,
+  } = useProjectUsers(
+    showAssignForm && Boolean(data),
+    projectKey,
+    (fetched) => {
+      const creatorIds = new Set((data?.contributors ?? []).map((c) => c.accountId));
+      const backupCandidate = fetched.find((u) => !creatorIds.has(u.accountId)) ?? fetched[0];
+      return backupCandidate?.accountId ?? '';
+    },
+    pageId
+  );
 
   useEffect(() => {
     let active = true;
@@ -52,7 +67,6 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
     setRovoFallbackPrompt(null);
     setNotes('');
     setShowAssignForm(false);
-    setProjectUsers([]);
 
     void (async () => {
       try {
@@ -78,32 +92,6 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
       active = false;
     };
   }, [pageId]);
-
-  useEffect(() => {
-    if (!showAssignForm || !projectKey || !data) return;
-    let active = true;
-    setLoadingUsers(true);
-    void (async () => {
-      try {
-        const fetched = await invoke<JiraUser[]>('listUsers', { projectKey });
-        if (!active) return;
-        setProjectUsers(fetched);
-        const creatorIds = new Set(data.contributors.map((c) => c.accountId));
-        const backupCandidate =
-          fetched.find((u) => !creatorIds.has(u.accountId)) ?? fetched[0];
-        setAssigneeId((prev) =>
-          fetched.some((u) => u.accountId === prev) ? prev : (backupCandidate?.accountId ?? '')
-        );
-      } catch {
-        if (active) setProjectUsers([]);
-      } finally {
-        if (active) setLoadingUsers(false);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [showAssignForm, projectKey, data]);
 
   const handleAssignBackup = async () => {
     if (!data || !projectKey || !assigneeId) return;
@@ -276,6 +264,16 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
                     <Spinner size="small" />
                     <Text>Loading project teammates...</Text>
                   </Inline>
+                ) : usersError ? (
+                  <SectionMessage appearance="error" title="Could not load teammates">
+                    <Text>{usersError}</Text>
+                  </SectionMessage>
+                ) : userOptions.length === 0 ? (
+                  <SectionMessage appearance="warning" title="No assignable teammates found">
+                    <Text>
+                      {`No assignable users were returned for project ${projectKey}. Choose another Jira project.`}
+                    </Text>
+                  </SectionMessage>
                 ) : (
                   <Select
                     inputId="byline-reviewer"
@@ -303,7 +301,7 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
               ) : null}
               <Button
                 appearance="primary"
-                isDisabled={submitting || !projectKey || !assigneeId}
+                isDisabled={submitting || loadingUsers || !projectKey || !assigneeId}
                 onClick={handleAssignBackup}
               >
                 {submitting ? 'Creating Jira Task...' : 'Create Backup Review Task'}

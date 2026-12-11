@@ -158,4 +158,42 @@ describe('Forge resolver entrypoints (src/index.ts)', () => {
     expect(mockJiraHelpers.listAssignableUsers).toHaveBeenCalledWith('REL');
     expect(users).toEqual([{ accountId: 'acc-maya', displayName: 'Maya Chen' }]);
   });
+
+  it('validates required fields across all remaining read and write resolvers', async () => {
+    await expect(definedResolvers.get('getTicketBrief')!({ payload: {} })).rejects.toThrow(
+      /issueKey is required/i
+    );
+    await expect(definedResolvers.get('reclaimTickets')!({ payload: {} })).rejects.toThrow(
+      /planId is required/i
+    );
+    await expect(definedResolvers.get('acknowledgeHandoff')!({ payload: {} })).rejects.toThrow(
+      /issueKey is required/i
+    );
+    await expect(definedResolvers.get('rollbackHandoff')!({ payload: {} })).rejects.toThrow(
+      /planId is required/i
+    );
+    await expect(
+      definedResolvers.get('createContinuityGapTask')!({ payload: { projectKey: 'REL' } })
+    ).rejects.toThrow(/targetAccountId is required/i);
+    await expect(
+      definedResolvers.get('draftAndLinkRunbook')!({ payload: { issueKey: 'REL-1' } })
+    ).rejects.toThrow(/spaceId is required/i);
+    await expect(
+      definedResolvers.get('linkExistingDoc')!({ payload: { issueKey: 'REL-1', pageId: '12' } })
+    ).rejects.toThrow(/pageTitle is required/i);
+    await expect(
+      definedResolvers.get('nudgeOwnerForDoc')!({ payload: { issueKey: 'REL-1' } })
+    ).rejects.toThrow(/outgoingDisplayName is required/i);
+    await expect(
+      definedResolvers.get('assignBackupDocReview')!({
+        payload: { projectKey: 'REL', pageId: '12', pageTitle: 'Runbook' },
+      })
+    ).rejects.toThrow(/assigneeAccountId is required/i);
+    await expect(
+      definedResolvers.get('getConfluencePageContinuity')!({ payload: {} })
+    ).rejects.toThrow(/pageId is required/i);
+    await expect(definedResolvers.get('seedSampleScenario')!({ payload: {} })).rejects.toThrow(
+      /projectKey is required/i
+    );
+  });
 });
