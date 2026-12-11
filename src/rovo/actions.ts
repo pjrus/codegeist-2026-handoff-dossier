@@ -1,7 +1,6 @@
 import {
   analyzeTeamBusFactor,
   analyzeUserHandoff,
-  executeBatchHandoff,
   executeSingleTicketHandoff,
   getTicketContinuityBrief,
   getWelcomeBackDiff,
@@ -113,6 +112,8 @@ export async function getTeamBusFactorAction(payload?: { projectKey?: string }) 
       totalSoloDocs: report.totalSoloDocs,
       unassignedHighRiskCount: report.unassignedHighRiskCount,
       singleUserConcentration: report.singleUserConcentration,
+      truncated: Boolean(report.truncated),
+      membersTruncated: Boolean(report.membersTruncated),
       members: report.members.map((m) => ({
         displayName: m.displayName,
         accountId: m.accountId,
@@ -157,7 +158,6 @@ export async function publishHandoffDossierAction(payload?: {
   accountId?: string;
   spaceId?: string;
   projectKey?: string;
-  executeReassignments?: boolean;
 }) {
   if (!payload?.spaceId?.trim()) {
     return { error: 'spaceId is required to publish a Confluence Handoff Dossier.' };
@@ -168,30 +168,12 @@ export async function publishHandoffDossierAction(payload?: {
       payload.projectKey || undefined
     );
 
-    // Non-destructive draft by default unless executeReassignments is explicitly confirmed
-    if (!payload.executeReassignments) {
-      return await publishDraftHandoffDossier({
-        preview,
-        spaceId: payload.spaceId.trim(),
-      });
-    }
-
-    const assignments = preview.tickets
-      .filter((t) => Boolean(t.defaultReplacementAccountId))
-      .map((t) => ({
-        issueKey: t.issue.key,
-        newAssigneeAccountId: t.defaultReplacementAccountId!,
-      }));
-
-    return await executeBatchHandoff(
-      {
-        outgoingAccountId: preview.outgoingUser.accountId,
-        projectKey: payload.projectKey,
-        spaceId: payload.spaceId.trim(),
-        assignments,
-      },
-      preview
-    );
+    // Strictly non-destructive draft dossier: Jira reassignments must go through
+    // explicit per-ticket `execute-ticket-handoff` or the editable Studio preview.
+    return await publishDraftHandoffDossier({
+      preview,
+      spaceId: payload.spaceId.trim(),
+    });
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'Failed to publish Handoff Dossier.' };
   }

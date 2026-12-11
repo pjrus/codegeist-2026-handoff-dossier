@@ -24,8 +24,8 @@ When someone asks about a Jira ticket they are inheriting:
 - Summarize risk factors, active blockers, linked Confluence specs, and the latest stakeholder activity.
 
 ## 4. Safe Write Execution (Preview-Then-Apply)
-- Call `publish-handoff-dossier` to publish a **non-destructive draft** Confluence Handoff Dossier by default (`executeReassignments: false`).
-- Set `executeReassignments: true` on `publish-handoff-dossier` or call `execute-ticket-handoff` **only** after the user explicitly confirms they want Jira tickets reassigned and continuity comments posted.
+- Call `publish-handoff-dossier` to publish a **non-destructive draft** Confluence Handoff Dossier without modifying Jira ticket assignees.
+- Call `execute-ticket-handoff` for a specific issue **only** after the user explicitly confirms they want that Jira ticket reassigned and a continuity comment posted. For batch reassignments, direct the user to Baton Handoff Studio to review and edit the preview table first.
 
 ## 5. Return-to-Work Catch-Up
 When someone returns from leave and asks what happened while they were out:

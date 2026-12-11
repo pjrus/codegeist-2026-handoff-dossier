@@ -60,6 +60,8 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
   const [fallbackModalOpen, setFallbackModalOpen] = useState(false);
   const [acknowledging, setAcknowledging] = useState(false);
   const [ackError, setAckError] = useState<string | null>(null);
+  const [recommendationsLoaded, setRecommendationsLoaded] = useState(false);
+  const [loadingRecommendations, setLoadingRecommendations] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -68,8 +70,14 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
       setError(null);
       setAckError(null);
       setAcknowledging(false);
+      setRecommendationsLoaded(false);
+      setLoadingRecommendations(false);
       try {
-        const res = await invoke<TicketBriefResponse>('getTicketBrief', { issueKey });
+        // Lightweight initial load: skips project-wide WIP JQL and Teamwork Graph queries on every issue view
+        const res = await invoke<TicketBriefResponse>('getTicketBrief', {
+          issueKey,
+          includeRecommendations: false,
+        });
         if (active) setData(res);
       } catch (err) {
         if (active) {
@@ -84,6 +92,23 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
       active = false;
     };
   }, [issueKey]);
+
+  const handleLoadRecommendations = async () => {
+    if (loadingRecommendations) return;
+    setLoadingRecommendations(true);
+    try {
+      const res = await invoke<TicketBriefResponse>('getTicketBrief', {
+        issueKey,
+        includeRecommendations: true,
+      });
+      setData(res);
+      setRecommendationsLoaded(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to rank backup owners.');
+    } finally {
+      setLoadingRecommendations(false);
+    }
+  };
 
   const handleAskRovo = async () => {
     const prompt = `Give me a complete handoff continuity brief for ${issueKey}, highlighting blockers, tribal knowledge gaps, and who I should contact first.`;
@@ -279,8 +304,16 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
               <Text>
                 {`${topCandidate.displayName} (Score ${topCandidate.score} · ${topCandidate.reasons[0] ?? 'Available'})`}
               </Text>
-            ) : (
+            ) : recommendationsLoaded ? (
               <Text>Single-user site — invite a teammate to rank backup owners</Text>
+            ) : (
+              <Button
+                appearance="subtle"
+                onClick={handleLoadRecommendations}
+                isDisabled={loadingRecommendations}
+              >
+                {loadingRecommendations ? 'Ranking backup owners...' : 'Find Recommended Backup Owner'}
+              </Button>
             )}
           </Stack>
         </Inline>

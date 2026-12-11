@@ -111,7 +111,7 @@ export function computeRiskScore(
     });
   }
 
-  if (linkedPagesCount === 0 && isHighOrActiveIssue(issue)) {
+  if (hasTribalKnowledgeGap(issue, linkedPagesCount)) {
     factors.push({ label: 'No linked Confluence spec (tribal knowledge risk)', points: 15 });
   }
 

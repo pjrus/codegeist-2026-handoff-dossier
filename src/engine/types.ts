@@ -229,6 +229,7 @@ export interface ExecutedHandoffPlan {
   confluenceDossierUrl?: string;
   confluenceDossierTitle?: string;
   confluenceDossierError?: string;
+  siteBaseUrl?: string;
   twgIngested: boolean;
   twgEntityId?: string;
   leaveStartDate?: string;
@@ -311,6 +312,8 @@ export interface TeamBusFactorReport {
   totalSoloDocs: number;
   unassignedHighRiskCount: number;
   singleUserConcentration: boolean;
+  truncated?: boolean;
+  membersTruncated?: boolean;
   members: BusFactorMemberRow[];
 }
 

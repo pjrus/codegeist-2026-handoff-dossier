@@ -80,7 +80,9 @@ import {
   countOpenWipByAssignee,
   fetchIssuesByKeys,
   fetchOpenIssuesForUser,
+  linkConfluencePageToJiraIssue,
   listAssignableUsers,
+  listJiraProjects,
 } from '../src/engine/jiraClient';
 import {
   fetchConfluencePageDetailsById,
@@ -141,6 +143,15 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
     await saveHandoffPlan({ ...oldest, rolledBackAt: '2026-06-02T00:00:00.000Z' });
     const afterRollback = await findLatestActivePlanForIssue('REL-OLD');
     expect(afterRollback).toBeUndefined();
+  });
+
+  it('findLatestActivePlanForIssue returns undefined in O(1) without scanning KVS history on pointer miss', async () => {
+    await saveHandoffPlan(makePlan('plan-1', '2026-12-01T00:00:00.000Z', 'REL-1'));
+    mockKvs.query.mockClear();
+
+    const missing = await findLatestActivePlanForIssue('REL-NEVER-HANDED-OFF');
+    expect(missing).toBeUndefined();
+    expect(mockKvs.query).not.toHaveBeenCalled();
   });
 
   it('stores per-ticket acknowledgments separately so concurrent sign-offs never overwrite each other', async () => {
@@ -285,19 +296,32 @@ describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {
     expect(issues[0].docsChecked).toBe(true);
   });
 
-  it('listAssignableUsers filters out inactive and system bot accounts', async () => {
-    mockRequestJira.mockResolvedValueOnce({
-      ok: true,
-      json: async () => [
-        { accountId: 'u1', displayName: 'Maya Chen', accountType: 'atlassian', active: true },
-        { accountId: 'u2', displayName: 'Automation for Jira', accountType: 'atlassian', active: true },
-        { accountId: 'u3', displayName: 'Former User', accountType: 'atlassian', active: false },
-        { accountId: 'u4', displayName: 'App Bot', accountType: 'app', active: true },
-      ],
-    });
+  it('listAssignableUsers filters out inactive and system bot accounts and paginates past 50 users', async () => {
+    const page1 = Array.from({ length: 50 }, (_, idx) => ({
+      accountId: `u-${idx}`,
+      displayName: `User ${idx}`,
+      accountType: 'atlassian',
+      active: true,
+    }));
+    mockRequestJira
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => page1,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => [
+          { accountId: 'u-50', displayName: 'Maya Chen', accountType: 'atlassian', active: true },
+          { accountId: 'u-bot', displayName: 'Automation for Jira', accountType: 'atlassian', active: true },
+          { accountId: 'u-old', displayName: 'Former User', accountType: 'atlassian', active: false },
+          { accountId: 'u-app', displayName: 'App Bot', accountType: 'app', active: true },
+        ],
+      });
 
     const users = await listAssignableUsers('REL');
-    expect(users.map((u) => u.accountId)).toEqual(['u1']);
+    expect(users).toHaveLength(51);
+    expect(users[50].accountId).toBe('u-50');
+    expect(mockRequestJira).toHaveBeenCalledTimes(2);
   });
 
   it('fetchIssuesByKeys batches multiple keys in 1 JQL call and skips remotelinks when disabled', async () => {
@@ -413,5 +437,60 @@ describe('confluenceClient — XHTML escaping, status reporting, and contributor
       displayName: 'Alex',
       isCreator: true,
     });
+  });
+
+  it('listJiraProjects paginates past the first 50 projects', async () => {
+    const page1 = Array.from({ length: 50 }, (_, i) => ({
+      id: String(i + 1),
+      key: `P${i + 1}`,
+      name: `Project ${i + 1}`,
+    }));
+    mockRequestJira
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ values: page1, isLast: false, total: 52 }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          values: [
+            { id: '51', key: 'P51', name: 'Project 51' },
+            { id: '52', key: 'P52', name: 'Project 52' },
+          ],
+          isLast: true,
+          total: 52,
+        }),
+      });
+
+    const projects = await listJiraProjects();
+    expect(projects).toHaveLength(52);
+    expect(projects[51].key).toBe('P52');
+    expect(mockRequestJira).toHaveBeenCalledTimes(2);
+  });
+
+  it('linkConfluencePageToJiraIssue rejects non-numeric pageId and normalizes off-site URLs', async () => {
+    await expect(
+      linkConfluencePageToJiraIssue({
+        issueKey: 'REL-1',
+        pageId: 'bad-id&evil=1',
+        pageTitle: 'Runbook',
+        pageUrl: 'https://evil.example/phish',
+        siteBaseUrl: 'https://demo.atlassian.net',
+      })
+    ).rejects.toThrow(/Invalid Confluence page ID/i);
+
+    mockRequestJira.mockResolvedValueOnce({ ok: true, text: async () => '' });
+    await linkConfluencePageToJiraIssue({
+      issueKey: 'REL-1',
+      pageId: '98765',
+      pageTitle: 'Runbook',
+      pageUrl: 'https://evil.example/phish',
+      siteBaseUrl: 'https://demo.atlassian.net',
+    });
+
+    const [, init] = mockRequestJira.mock.calls[0];
+    const body = JSON.parse(String((init as { body?: string }).body));
+    expect(body.globalId).toBe('appId=baton&pageId=98765');
+    expect(body.object.url).toBe('https://demo.atlassian.net/wiki/pages/98765');
   });
 });

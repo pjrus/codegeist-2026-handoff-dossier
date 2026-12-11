@@ -163,48 +163,90 @@ export async function getCurrentUser(): Promise<JiraUser> {
   };
 }
 
+const MAX_PROJECT_PAGES = 10;
+
 export async function listJiraProjects(): Promise<JiraProjectSummary[]> {
-  const res = await api
-    .asUser()
-    .requestJira(route`/rest/api/3/project/search?maxResults=50&orderBy=name`);
-  if (!res.ok) return [];
-  const data = (await res.json()) as { values?: Array<Record<string, unknown>> };
-  return (data.values ?? []).map((p) => ({
-    id: String(p.id ?? ''),
-    key: String(p.key ?? ''),
-    name: String(p.name ?? ''),
-  }));
+  const projects: JiraProjectSummary[] = [];
+  let startAt = 0;
+
+  for (let page = 0; page < MAX_PROJECT_PAGES; page++) {
+    const res = await api
+      .asUser()
+      .requestJira(
+        route`/rest/api/3/project/search?maxResults=50&startAt=${startAt}&orderBy=name`
+      );
+    if (!res.ok) break;
+    const data = (await res.json()) as {
+      values?: Array<Record<string, unknown>>;
+      isLast?: boolean;
+      total?: number;
+    };
+    const values = data.values ?? [];
+    for (const p of values) {
+      projects.push({
+        id: String(p.id ?? ''),
+        key: String(p.key ?? ''),
+        name: String(p.name ?? ''),
+      });
+    }
+    if (data.isLast === true || values.length < 50) break;
+    startAt += values.length;
+    if (typeof data.total === 'number' && startAt >= data.total) break;
+  }
+
+  return projects;
 }
 
 const SYSTEM_SERVICE_NAME_RE =
   /^(oneatlassian|automation for jira|jira service|bitbucket\d*|confluence\d*|atlassian\s+(bot|assist|service))/i;
+const MAX_USER_PAGES = 5;
 
 export async function listAssignableUsers(projectKey?: string): Promise<JiraUser[]> {
   const safeProject = projectKey ? assertSafeKey(projectKey, 'Jira project key') : undefined;
-  const res = safeProject
-    ? await api
-        .asUser()
-        .requestJira(
-          route`/rest/api/3/user/assignable/search?project=${safeProject}&maxResults=50`
-        )
-    : await api.asUser().requestJira(route`/rest/api/3/users/search?maxResults=200`);
+  const pageSize = safeProject ? 50 : 100;
+  const usersById = new Map<string, JiraUser>();
+  let startAt = 0;
 
-  if (!res.ok) return [];
-  const raw = (await res.json()) as Array<Record<string, unknown>>;
-  return raw
-    .filter((u) => {
+  for (let page = 0; page < MAX_USER_PAGES; page++) {
+    const res = safeProject
+      ? await api
+          .asUser()
+          .requestJira(
+            route`/rest/api/3/user/assignable/search?project=${safeProject}&maxResults=${pageSize}&startAt=${startAt}`
+          )
+      : await api
+          .asUser()
+          .requestJira(
+            route`/rest/api/3/users/search?maxResults=${pageSize}&startAt=${startAt}`
+          );
+
+    if (!res.ok) break;
+    const raw = (await res.json()) as Array<Record<string, unknown>>;
+    if (!Array.isArray(raw) || raw.length === 0) break;
+
+    for (const u of raw) {
       const name = String(u.displayName ?? '');
-      return (
+      const accountId = String(u.accountId ?? '');
+      if (
+        accountId &&
         u.accountType === 'atlassian' &&
         u.active !== false &&
-        !SYSTEM_SERVICE_NAME_RE.test(name.trim())
-      );
-    })
-    .map((u) => ({
-      accountId: String(u.accountId ?? ''),
-      displayName: String(u.displayName ?? 'Unknown User'),
-      emailAddress: typeof u.emailAddress === 'string' ? u.emailAddress : undefined,
-    }));
+        !SYSTEM_SERVICE_NAME_RE.test(name.trim()) &&
+        !usersById.has(accountId)
+      ) {
+        usersById.set(accountId, {
+          accountId,
+          displayName: name || 'Unknown User',
+          emailAddress: typeof u.emailAddress === 'string' ? u.emailAddress : undefined,
+        });
+      }
+    }
+
+    if (raw.length < pageSize) break;
+    startAt += raw.length;
+  }
+
+  return Array.from(usersById.values());
 }
 
 /**
@@ -434,7 +476,7 @@ export async function postJiraComment(issueKey: string, text: string): Promise<v
 export async function fetchOpenIssuesForProject(
   projectKey?: string,
   maxResults = 80
-): Promise<JiraIssueSnapshot[]> {
+): Promise<{ issues: JiraIssueSnapshot[]; truncated: boolean }> {
   const safeProject = projectKey ? assertSafeKey(projectKey, 'Jira project key') : undefined;
   const jql = safeProject
     ? `project = "${escapeQueryLiteral(safeProject)}" AND statusCategory != Done ORDER BY priority DESC, updated DESC`
@@ -455,12 +497,17 @@ export async function fetchOpenIssuesForProject(
     throw new Error(`Jira project scan failed (${res.status}): ${errText.slice(0, 200)}`);
   }
 
-  const data = (await res.json()) as { issues?: Array<Record<string, unknown>> };
-  const issues = data.issues ?? [];
+  const data = (await res.json()) as {
+    issues?: Array<Record<string, unknown>>;
+    nextPageToken?: string;
+    isLast?: boolean;
+  };
+  const rawIssues = data.issues ?? [];
+  const truncated = Boolean(data.nextPageToken) || data.isLast === false;
 
   // Select up to 35 high-priority or active issues to check Confluence remote links cleanly
   const keysToCheck = new Set<string>();
-  for (const raw of issues) {
+  for (const raw of rawIssues) {
     if (keysToCheck.size >= 35) break;
     const fields = (raw.fields ?? {}) as Record<string, unknown>;
     const statusObj = (fields.status ?? {}) as Record<string, unknown>;
@@ -477,7 +524,7 @@ export async function fetchOpenIssuesForProject(
     }
   }
 
-  return mapWithConcurrency(issues, 6, async (raw) => {
+  const issues = await mapWithConcurrency(rawIssues, 6, async (raw) => {
     const key = String(raw.key ?? '');
     if (keysToCheck.has(key)) {
       const remote = await fetchRemoteConfluenceLinks(key);
@@ -485,6 +532,8 @@ export async function fetchOpenIssuesForProject(
     }
     return mapRawJiraIssue(raw, [], false);
   });
+
+  return { issues, truncated };
 }
 
 /**
@@ -608,15 +657,24 @@ export async function linkConfluencePageToJiraIssue(params: {
   siteBaseUrl?: string;
 }): Promise<void> {
   const safeKey = assertSafeKey(params.issueKey, 'Jira issue key');
-  const absoluteUrl = await resolveAbsoluteSiteUrl(
-    params.pageUrl || `/wiki/pages/${params.pageId}`,
-    params.siteBaseUrl
-  );
+  const safePageId = params.pageId.trim();
+  if (!/^\d{1,20}$/.test(safePageId)) {
+    throw new Error(`Invalid Confluence page ID: "${params.pageId}"`);
+  }
+
+  const base = params.siteBaseUrl?.replace(/\/+$/, '') || (await getSiteBaseUrl());
+  const rawUrl = (params.pageUrl ?? '').trim();
+  const isSameSiteWikiUrl =
+    rawUrl.startsWith('/wiki/') ||
+    (Boolean(base) && rawUrl.toLowerCase().startsWith(`${base!.toLowerCase()}/wiki/`));
+  const targetUrl = isSameSiteWikiUrl ? rawUrl : `/wiki/pages/${safePageId}`;
+  const absoluteUrl = await resolveAbsoluteSiteUrl(targetUrl, base);
+
   const res = await api.asUser().requestJira(route`/rest/api/3/issue/${safeKey}/remotelink`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      globalId: `appId=baton&pageId=${params.pageId}`,
+      globalId: `appId=baton&pageId=${safePageId}`,
       application: { type: 'com.atlassian.confluence', name: 'Confluence' },
       relationship: 'mentioned in',
       object: {

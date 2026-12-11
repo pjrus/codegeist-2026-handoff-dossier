@@ -1,0 +1,291 @@
+import { fetchConfluencePagesForUser } from './confluenceClient';
+import {
+  createContinuityGapJiraTask,
+  fetchOpenIssuesForProject,
+  findOpenContinuityGapTask,
+  getCurrentUser,
+  listAssignableUsers,
+} from './jiraClient';
+import { mapWithConcurrency } from './queryUtils';
+import {
+  computeRiskScore,
+  computeTeamResilienceScore,
+  computeWalkAwayRiskScore,
+  hasTribalKnowledgeGap,
+  isSoloMaintainedBy,
+  rankTeamMemberBackup,
+} from './scoring';
+import {
+  BusFactorMemberRow,
+  CreateContinuityGapTaskInput,
+  CreateContinuityGapTaskResult,
+  JiraIssueSnapshot,
+  JiraUser,
+  TeamBusFactorReport,
+} from './types';
+
+/**
+ * Proactive Bus Factor Radar: scans open Jira issues across a project (or site),
+ * inspects solo-maintained Confluence pages for active owners (capped for speed),
+ * and computes deterministic Walk-Away Risk Scores per teammate + Unassigned bucket.
+ */
+export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBusFactorReport> {
+  const [currentUser, teammates, projectScan] = await Promise.all([
+    getCurrentUser(),
+    listAssignableUsers(projectKey),
+    fetchOpenIssuesForProject(projectKey, 80),
+  ]);
+  const { issues: projectIssues, truncated: issuesTruncated } = projectScan;
+
+  const userMap = new Map<string, JiraUser>();
+  userMap.set(currentUser.accountId, currentUser);
+  for (const t of teammates) {
+    if (t.accountId) userMap.set(t.accountId, t);
+  }
+  for (const issue of projectIssues) {
+    if (issue.assignee?.accountId && !userMap.has(issue.assignee.accountId)) {
+      userMap.set(issue.assignee.accountId, issue.assignee);
+    }
+  }
+
+  // Group open issues by assignee (and track Unassigned separately)
+  const issuesByUser = new Map<string, JiraIssueSnapshot[]>();
+  const unassignedIssues: JiraIssueSnapshot[] = [];
+  const wipByAccountId: Record<string, number> = {};
+
+  for (const issue of projectIssues) {
+    const assigneeId = issue.assignee?.accountId;
+    if (!assigneeId) {
+      unassignedIssues.push(issue);
+      continue;
+    }
+    wipByAccountId[assigneeId] = (wipByAccountId[assigneeId] ?? 0) + 1;
+    const list = issuesByUser.get(assigneeId) ?? [];
+    list.push(issue);
+    issuesByUser.set(assigneeId, list);
+  }
+
+  // Scan top 12 assignable users (prioritizing those with open tickets first)
+  const membersTruncated = userMap.size > 12;
+  const sortedUsers = Array.from(userMap.values())
+    .sort((a, b) => (issuesByUser.get(b.accountId)?.length ?? 0) - (issuesByUser.get(a.accountId)?.length ?? 0))
+    .slice(0, 12);
+
+  const allTeammatesList = Array.from(userMap.values());
+  const totalProjectTickets = projectIssues.length;
+
+  // Fetch Confluence solo-doc counts for all scanned users (up to 12) with bounded concurrency
+  const confluenceUserIds = Array.from(new Set(sortedUsers.map((u) => u.accountId)));
+  const confluenceResults = new Map<string, { soloDocTitles: string[] }>();
+
+  await mapWithConcurrency(confluenceUserIds, 4, async (accountId) => {
+    try {
+      const res = await fetchConfluencePagesForUser(accountId);
+      const soloDocs = res.pages.filter((page) => isSoloMaintainedBy(page, accountId));
+      confluenceResults.set(accountId, {
+        soloDocTitles: soloDocs.map((d) => d.title),
+      });
+    } catch {
+      confluenceResults.set(accountId, { soloDocTitles: [] });
+    }
+  });
+
+  const members: BusFactorMemberRow[] = sortedUsers.map((user) => {
+    const ownedIssues = issuesByUser.get(user.accountId) ?? [];
+    let criticalOrHighCount = 0;
+    let blockedOrBlockingCount = 0;
+    const undocumentedTicketKeys: string[] = [];
+
+    for (const issue of ownedIssues) {
+      const { riskLevel } = computeRiskScore(issue, issue.remoteConfluencePageIds.length);
+      if (riskLevel === 'Critical' || riskLevel === 'High') {
+        criticalOrHighCount += 1;
+      }
+      if (issue.links.some((l) => l.isBlocker)) {
+        blockedOrBlockingCount += 1;
+      }
+      if (hasTribalKnowledgeGap(issue, issue.remoteConfluencePageIds.length)) {
+        undocumentedTicketKeys.push(issue.key);
+      }
+    }
+
+    const soloDocTitles = confluenceResults.get(user.accountId)?.soloDocTitles ?? [];
+
+    // Estimate top backup across ALL of the teammate's owned issues + WIP balance
+    const topBackup = rankTeamMemberBackup(
+      ownedIssues,
+      allTeammatesList,
+      wipByAccountId,
+      user.accountId
+    );
+
+    const hasStrongBackup = Boolean(topBackup && topBackup.score >= 8);
+    const shareOfProjectTickets =
+      totalProjectTickets > 0 ? ownedIssues.length / totalProjectTickets : 0;
+
+    const { walkAwayRiskScore, status, riskDrivers, riskBreakdown } = computeWalkAwayRiskScore({
+      openTicketCount: ownedIssues.length,
+      criticalOrHighCount,
+      blockedOrBlockingCount,
+      undocumentedTicketCount: undocumentedTicketKeys.length,
+      soloMaintainedDocCount: soloDocTitles.length,
+      hasStrongBackup,
+      shareOfProjectTickets,
+      totalProjectTickets,
+    });
+
+    return {
+      accountId: user.accountId,
+      displayName: user.displayName,
+      walkAwayRiskScore,
+      status,
+      openTicketCount: ownedIssues.length,
+      criticalOrHighCount,
+      blockedOrBlockingCount,
+      undocumentedTicketCount: undocumentedTicketKeys.length,
+      soloMaintainedDocCount: soloDocTitles.length,
+      undocumentedTicketKeys,
+      soloDocTitles,
+      topBackup,
+      riskDrivers,
+      riskBreakdown,
+    };
+  });
+
+  // Add an Unassigned high-risk bucket if any unassigned issues exist
+  let unassignedHighRiskCount = 0;
+  if (unassignedIssues.length > 0) {
+    let blockedCount = 0;
+    const undocKeys: string[] = [];
+    for (const issue of unassignedIssues) {
+      const { riskLevel } = computeRiskScore(issue, issue.remoteConfluencePageIds.length);
+      if (riskLevel === 'Critical' || riskLevel === 'High') {
+        unassignedHighRiskCount += 1;
+      }
+      if (issue.links.some((l) => l.isBlocker)) blockedCount += 1;
+      if (hasTribalKnowledgeGap(issue, issue.remoteConfluencePageIds.length)) {
+        undocKeys.push(issue.key);
+      }
+    }
+    const { walkAwayRiskScore, status, riskDrivers, riskBreakdown } = computeWalkAwayRiskScore({
+      openTicketCount: unassignedIssues.length,
+      criticalOrHighCount: unassignedHighRiskCount,
+      blockedOrBlockingCount: blockedCount,
+      undocumentedTicketCount: undocKeys.length,
+      soloMaintainedDocCount: 0,
+      hasStrongBackup: false,
+      shareOfProjectTickets:
+        totalProjectTickets > 0 ? unassignedIssues.length / totalProjectTickets : 0,
+      totalProjectTickets,
+    });
+    members.push({
+      accountId: 'unassigned',
+      displayName: 'Unassigned Queue',
+      isUnassigned: true,
+      walkAwayRiskScore,
+      status,
+      openTicketCount: unassignedIssues.length,
+      criticalOrHighCount: unassignedHighRiskCount,
+      blockedOrBlockingCount: blockedCount,
+      undocumentedTicketCount: undocKeys.length,
+      soloMaintainedDocCount: 0,
+      undocumentedTicketKeys: undocKeys,
+      soloDocTitles: [],
+      riskDrivers: ['No owner assigned', ...riskDrivers],
+      riskBreakdown: [{ label: 'Unassigned tickets with no owner', points: 0 }, ...riskBreakdown],
+    });
+  }
+
+  members.sort((a, b) => b.walkAwayRiskScore - a.walkAwayRiskScore);
+
+  const nonUnassignedMembers = members.filter((m) => !m.isUnassigned);
+  const activeMembersWithLoad = nonUnassignedMembers.filter(
+    (m) => m.openTicketCount > 0 || m.soloMaintainedDocCount > 0
+  );
+  const singleUserConcentration =
+    nonUnassignedMembers.length <= 1 && (activeMembersWithLoad.length > 0 || totalProjectTickets > 0);
+
+  const teamResilienceScore = computeTeamResilienceScore(
+    members.filter((m) => m.openTicketCount > 0 || m.soloMaintainedDocCount > 0).map((m) => m.walkAwayRiskScore)
+  );
+
+  return {
+    generatedAt: new Date().toISOString(),
+    projectKey,
+    teamResilienceScore,
+    scannedMemberCount: nonUnassignedMembers.length,
+    criticalSpofCount: members.filter((m) => m.status === 'Critical SPOF').length,
+    totalUndocumentedTickets: members.reduce((sum, m) => sum + m.undocumentedTicketCount, 0),
+    totalSoloDocs: members.reduce((sum, m) => sum + m.soloMaintainedDocCount, 0),
+    unassignedHighRiskCount,
+    singleUserConcentration,
+    truncated: issuesTruncated || undefined,
+    membersTruncated: membersTruncated || undefined,
+    members,
+  };
+}
+
+/**
+ * Preview-then-Create consolidated Jira Task to mitigate a teammate's Bus Factor / Tribal Knowledge gaps,
+ * with automatic duplicate prevention via `baton-continuity-gap` + owner label check.
+ */
+export async function createContinuityGapMitigationTask(
+  input: CreateContinuityGapTaskInput
+): Promise<CreateContinuityGapTaskResult> {
+  const existing = await findOpenContinuityGapTask(input.projectKey, input.targetAccountId);
+  if (existing) {
+    return {
+      created: false,
+      duplicateFound: true,
+      issueKey: existing.key,
+      summary: existing.summary,
+      message: `An open continuity mitigation task already exists (${existing.key}) for ${input.targetDisplayName}.`,
+    };
+  }
+
+  const descriptionLines: string[] = [
+    `Proactive Bus Factor mitigation task created by Baton — Work Handoff & Continuity.`,
+    `At-risk owner: ${input.targetDisplayName}`,
+    '',
+  ];
+
+  if (input.undocumentedTicketKeys.length > 0) {
+    descriptionLines.push(
+      `Undocumented Active/High-Risk Jira Tickets (${input.undocumentedTicketKeys.length}):`
+    );
+    for (const key of input.undocumentedTicketKeys) {
+      descriptionLines.push(`- [ ] Link Confluence spec/runbook for ${key}`);
+    }
+    descriptionLines.push('');
+  }
+
+  if (input.soloDocTitles.length > 0) {
+    descriptionLines.push(
+      `Solo-Maintained Confluence Pages (${input.soloDocTitles.length}):`
+    );
+    for (const title of input.soloDocTitles) {
+      descriptionLines.push(`- [ ] Assign backup co-editor for "${title}"`);
+    }
+    descriptionLines.push('');
+  }
+
+  if (input.notes && input.notes.trim().length > 0) {
+    descriptionLines.push(`Manager Notes: ${input.notes.trim()}`);
+  }
+
+  const created = await createContinuityGapJiraTask({
+    projectKey: input.projectKey,
+    targetAccountId: input.targetAccountId,
+    assigneeAccountId: input.assigneeAccountId,
+    summary: input.summary,
+    descriptionLines,
+  });
+
+  return {
+    created: true,
+    duplicateFound: false,
+    issueKey: created.key,
+    summary: input.summary,
+    message: `Created ${created.key} to close continuity gaps for ${input.targetDisplayName}.`,
+  };
+}

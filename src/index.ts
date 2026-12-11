@@ -25,6 +25,13 @@ import { seedSampleHandoffScenario } from './seeder/sampleScenario';
 
 const resolver = new Resolver();
 
+function requireString(value: unknown, fieldName: string): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new Error(`${fieldName} is required.`);
+  }
+  return value.trim();
+}
+
 resolver.define('getBootstrap', async (req) => {
   const payload = (req.payload ?? {}) as { projectKey?: string };
   return getStudioBootstrapData(payload.projectKey);
@@ -36,18 +43,30 @@ resolver.define('analyzeHandoff', async (req) => {
 });
 
 resolver.define('executeHandoff', async (req) => {
-  const payload = req.payload as ExecuteHandoffInput;
-  return executeBatchHandoff(payload);
+  const payload = (req.payload ?? {}) as Partial<ExecuteHandoffInput>;
+  if (!Array.isArray(payload.assignments) || payload.assignments.length === 0) {
+    throw new Error('assignments must be a non-empty list of ticket selections.');
+  }
+  return executeBatchHandoff({
+    ...payload,
+    outgoingAccountId: payload.outgoingAccountId?.trim() || 'current',
+    assignments: payload.assignments,
+  });
 });
 
 resolver.define('executeSingleHandoff', async (req) => {
-  const payload = req.payload as {
-    issueKey: string;
-    newAssigneeAccountId: string;
+  const payload = (req.payload ?? {}) as {
+    issueKey?: string;
+    newAssigneeAccountId?: string;
     newAssigneeDisplayName?: string;
     handoffNotes?: string;
   };
-  return executeSingleTicketHandoff(payload);
+  return executeSingleTicketHandoff({
+    issueKey: requireString(payload.issueKey, 'issueKey'),
+    newAssigneeAccountId: requireString(payload.newAssigneeAccountId, 'newAssigneeAccountId'),
+    newAssigneeDisplayName: payload.newAssigneeDisplayName,
+    handoffNotes: payload.handoffNotes,
+  });
 });
 
 resolver.define('getHistory', async (req) => {
@@ -56,8 +75,10 @@ resolver.define('getHistory', async (req) => {
 });
 
 resolver.define('getTicketBrief', async (req) => {
-  const payload = (req.payload ?? {}) as { issueKey: string };
-  return getTicketContinuityBrief(payload.issueKey);
+  const payload = (req.payload ?? {}) as { issueKey?: string; includeRecommendations?: boolean };
+  return getTicketContinuityBrief(requireString(payload.issueKey, 'issueKey'), {
+    includeRecommendations: payload.includeRecommendations,
+  });
 });
 
 resolver.define('getWelcomeBackDiff', async (req) => {
@@ -66,27 +87,24 @@ resolver.define('getWelcomeBackDiff', async (req) => {
 });
 
 resolver.define('reclaimTickets', async (req) => {
-  const payload = (req.payload ?? {}) as { planId: string; issueKeys?: string[] };
-  return reclaimHandoffTickets(payload);
+  const payload = (req.payload ?? {}) as { planId?: string; issueKeys?: string[] };
+  return reclaimHandoffTickets({
+    planId: requireString(payload.planId, 'planId'),
+    issueKeys: Array.isArray(payload.issueKeys) ? payload.issueKeys : undefined,
+  });
 });
 
 resolver.define('acknowledgeHandoff', async (req) => {
   const payload = (req.payload ?? {}) as { issueKey?: string; planId?: string };
-  if (!payload.issueKey?.trim()) {
-    throw new Error('issueKey is required to acknowledge a handoff.');
-  }
   return acknowledgeTicketHandoff({
-    issueKey: payload.issueKey.trim(),
+    issueKey: requireString(payload.issueKey, 'issueKey'),
     planId: payload.planId?.trim() || undefined,
   });
 });
 
 resolver.define('rollbackHandoff', async (req) => {
   const payload = (req.payload ?? {}) as { planId?: string };
-  if (!payload.planId?.trim()) {
-    throw new Error('planId is required to roll back a handoff plan.');
-  }
-  return rollbackHandoffPlan(payload.planId.trim());
+  return rollbackHandoffPlan(requireString(payload.planId, 'planId'));
 });
 
 resolver.define('getTeamBusFactor', async (req) => {
@@ -95,8 +113,19 @@ resolver.define('getTeamBusFactor', async (req) => {
 });
 
 resolver.define('createContinuityGapTask', async (req) => {
-  const payload = req.payload as CreateContinuityGapTaskInput;
-  return createContinuityGapMitigationTask(payload);
+  const payload = (req.payload ?? {}) as Partial<CreateContinuityGapTaskInput>;
+  return createContinuityGapMitigationTask({
+    projectKey: requireString(payload.projectKey, 'projectKey'),
+    targetAccountId: requireString(payload.targetAccountId, 'targetAccountId'),
+    targetDisplayName: requireString(payload.targetDisplayName, 'targetDisplayName'),
+    assigneeAccountId: payload.assigneeAccountId?.trim() ?? '',
+    summary: requireString(payload.summary, 'summary'),
+    undocumentedTicketKeys: Array.isArray(payload.undocumentedTicketKeys)
+      ? payload.undocumentedTicketKeys
+      : [],
+    soloDocTitles: Array.isArray(payload.soloDocTitles) ? payload.soloDocTitles : [],
+    notes: payload.notes,
+  });
 });
 
 resolver.define('listSpacePages', async (req) => {
@@ -105,56 +134,78 @@ resolver.define('listSpacePages', async (req) => {
 });
 
 resolver.define('draftAndLinkRunbook', async (req) => {
-  const payload = req.payload as { issueKey: string; spaceId: string };
-  return draftAndLinkRunbookForTicket(payload);
+  const payload = (req.payload ?? {}) as { issueKey?: string; spaceId?: string };
+  return draftAndLinkRunbookForTicket({
+    issueKey: requireString(payload.issueKey, 'issueKey'),
+    spaceId: requireString(payload.spaceId, 'spaceId'),
+  });
 });
 
 resolver.define('bulkDraftRunbooks', async (req) => {
-  const payload = req.payload as { issueKeys: string[]; spaceId: string };
-  return bulkDraftAndLinkRunbooks(payload);
+  const payload = (req.payload ?? {}) as { issueKeys?: string[]; spaceId?: string };
+  if (!Array.isArray(payload.issueKeys) || payload.issueKeys.length === 0) {
+    throw new Error('issueKeys must be a non-empty list.');
+  }
+  return bulkDraftAndLinkRunbooks({
+    issueKeys: payload.issueKeys,
+    spaceId: requireString(payload.spaceId, 'spaceId'),
+  });
 });
 
 resolver.define('linkExistingDoc', async (req) => {
-  const payload = req.payload as {
-    issueKey: string;
-    pageId: string;
-    pageTitle: string;
-    pageUrl: string;
+  const payload = (req.payload ?? {}) as {
+    issueKey?: string;
+    pageId?: string;
+    pageTitle?: string;
+    pageUrl?: string;
   };
-  return linkExistingDocToTicket(payload);
+  return linkExistingDocToTicket({
+    issueKey: requireString(payload.issueKey, 'issueKey'),
+    pageId: requireString(payload.pageId, 'pageId'),
+    pageTitle: requireString(payload.pageTitle, 'pageTitle'),
+    pageUrl: payload.pageUrl?.trim() ?? '',
+  });
 });
 
 resolver.define('nudgeOwnerForDoc', async (req) => {
-  const payload = req.payload as { issueKey: string; outgoingDisplayName: string };
-  return nudgeOwnerForTicketDoc(payload);
+  const payload = (req.payload ?? {}) as { issueKey?: string; outgoingDisplayName?: string };
+  return nudgeOwnerForTicketDoc({
+    issueKey: requireString(payload.issueKey, 'issueKey'),
+    outgoingDisplayName: requireString(payload.outgoingDisplayName, 'outgoingDisplayName'),
+  });
 });
 
 resolver.define('assignBackupDocReview', async (req) => {
-  const payload = req.payload as {
-    projectKey: string;
-    pageId: string;
-    pageTitle: string;
-    pageUrl: string;
-    assigneeAccountId: string;
-    outgoingDisplayName: string;
+  const payload = (req.payload ?? {}) as {
+    projectKey?: string;
+    pageId?: string;
+    pageTitle?: string;
+    pageUrl?: string;
+    assigneeAccountId?: string;
+    outgoingDisplayName?: string;
     notes?: string;
   };
-  return assignBackupDocReview(payload);
+  return assignBackupDocReview({
+    projectKey: requireString(payload.projectKey, 'projectKey'),
+    pageId: requireString(payload.pageId, 'pageId'),
+    pageTitle: requireString(payload.pageTitle, 'pageTitle'),
+    pageUrl: payload.pageUrl?.trim() ?? '',
+    assigneeAccountId: requireString(payload.assigneeAccountId, 'assigneeAccountId'),
+    outgoingDisplayName: requireString(payload.outgoingDisplayName, 'outgoingDisplayName'),
+    notes: payload.notes,
+  });
 });
 
 resolver.define('getConfluencePageContinuity', async (req) => {
   const payload = (req.payload ?? {}) as { pageId?: string };
-  if (!payload.pageId) {
-    throw new Error('pageId is required');
-  }
-  return getConfluencePageContinuity(payload.pageId);
+  return getConfluencePageContinuity(requireString(payload.pageId, 'pageId'));
 });
 
 resolver.define('seedSampleScenario', async (req) => {
-  const payload = (req.payload ?? {}) as { projectKey: string; spaceId?: string };
+  const payload = (req.payload ?? {}) as { projectKey?: string; spaceId?: string };
   return seedSampleHandoffScenario({
-    projectKey: payload.projectKey,
-    spaceId: payload.spaceId,
+    projectKey: requireString(payload.projectKey, 'projectKey'),
+    spaceId: payload.spaceId?.trim() || undefined,
   });
 });
 

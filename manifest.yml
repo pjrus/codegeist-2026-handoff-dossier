@@ -78,7 +78,7 @@ modules:
         4. Use `get-welcome-back-brief` when someone returns from leave and asks what changed while they were out.
         5. Use `get-team-bus-factor` to scan the whole team's proactive walk-away risk, single points of failure (SPOFs), and solo-maintained Confluence docs BEFORE anyone goes on leave.
         6. Use `execute-ticket-handoff` ONLY when the user explicitly confirms reassigning a ticket and posting a continuity brief.
-        7. Use `publish-handoff-dossier` to publish a Confluence Handoff Dossier page (publishes a non-destructive draft by default; set `executeReassignments: true` ONLY if the user explicitly confirms reassigning all tickets).
+        7. Use `publish-handoff-dossier` to publish a non-destructive draft Confluence Handoff Dossier page (it never reassigns Jira tickets; use `execute-ticket-handoff` per ticket only after explicit confirmation, or direct the user to Baton Handoff Studio for batch preview-and-apply).
 
         Be concise, highlight Critical/High risk items first, call out undocumented tribal knowledge explicitly,
         and always recommend concrete next steps.
@@ -112,7 +112,7 @@ modules:
     - key: baton-handoff-connector
       name: Baton Handoff Plans
       capabilities:
-        replicatesPermissions: false
+        replicatesPermissions: true
         syncFidelity: mirror
         supportsIncrementalSync: true
       icons:
@@ -235,10 +235,9 @@ modules:
       function: rovo-publish-dossier
       actionVerb: CREATE
       description: >-
-        Publishes a structured Confluence Handoff Dossier page summarizing an
-        outgoing user's commitments, risk scores, doc gaps, and recommended
-        owners. Publishes a draft without reassigning Jira tickets unless
-        executeReassignments is explicitly set to true.
+        Publishes a structured, non-destructive draft Confluence Handoff Dossier
+        page summarizing an outgoing user's commitments, risk scores, doc gaps,
+        and recommended owners without modifying Jira ticket assignees.
       inputs:
         accountId:
           title: Outgoing User Account ID
@@ -256,11 +255,6 @@ modules:
           type: string
           required: false
           description: Optional Jira project key filter.
-        executeReassignments:
-          title: Execute Jira Reassignments
-          type: boolean
-          required: false
-          description: Set to true ONLY if the user explicitly confirmed reassigning all open tickets in Jira (defaults to false, draft dossier only).
 
   function:
     - key: resolver

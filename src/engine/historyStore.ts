@@ -245,36 +245,30 @@ export async function getHandoffPlanById(id: string): Promise<ExecutedHandoffPla
 /**
  * Finds the most recent active (neither rolled back nor reclaimed) handoff plan
  * in which the given Jira issue key was reassigned.
+ * Uses the O(1) `baton:active-issue:<key>` pointer written by `saveHandoffPlan`
+ * so non-handed-off Jira issues never scan KVS history on every issue view.
  */
 export async function findLatestActivePlanForIssue(
   issueKey: string
 ): Promise<ExecutedHandoffPlan | undefined> {
   if (!issueKey?.trim()) return undefined;
 
-  // 1. O(1) per-issue pointer lookup avoids scanning 50 plans on every Jira issue card load
   try {
     const planId = (await kvs.get(buildActiveIssueKey(issueKey))) as string | undefined;
-    if (planId) {
-      const plan = await getHandoffPlanById(planId);
-      if (
-        plan &&
-        !plan.rolledBackAt &&
-        !plan.reclaimedAt &&
-        plan.tickets.some((t) => t.issueKey === issueKey && t.reassigned)
-      ) {
-        return plan;
-      }
+    if (!planId) return undefined;
+
+    const plan = await getHandoffPlanById(planId);
+    if (
+      plan &&
+      !plan.rolledBackAt &&
+      !plan.reclaimedAt &&
+      plan.tickets.some((t) => t.issueKey === issueKey && t.reassigned)
+    ) {
+      return plan;
     }
-  } catch {
-    // Fall through to history scan
+  } catch (err) {
+    console.warn(`Baton: unable to look up active handoff pointer for ${issueKey}`, err);
   }
 
-  // 2. Backwards-compatible fallback for plans created before per-issue pointers
-  const plans = await listHandoffHistory(50);
-  return plans.find(
-    (p) =>
-      !p.rolledBackAt &&
-      !p.reclaimedAt &&
-      p.tickets.some((t) => t.issueKey === issueKey && t.reassigned)
-  );
+  return undefined;
 }

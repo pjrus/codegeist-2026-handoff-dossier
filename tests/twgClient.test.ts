@@ -9,6 +9,7 @@ const mockKvs = vi.hoisted(() => ({
 
 const mockGraph = vi.hoisted(() => ({
   setObjects: vi.fn(),
+  mapUsers: vi.fn(),
 }));
 
 const mockHistory = vi.hoisted(() => ({
@@ -73,6 +74,10 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     mockKvs.set.mockResolvedValue(undefined);
     mockHistory.listHandoffHistory.mockResolvedValue([]);
     mockHistory.markPlanTwgIngested.mockResolvedValue(undefined);
+    mockGraph.mapUsers.mockResolvedValue({
+      success: true,
+      results: { success: { directMappings: [] }, failures: { directMappings: [] } },
+    });
   });
 
   it('maps an ExecutedHandoffPlan to a searchable atlassian:document without leaking private summaries or notes', () => {
@@ -97,18 +102,40 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     expect(doc['atlassian:document'].content.text).toContain('REL-1 -> Maya Chen');
     expect(doc['atlassian:document'].content.text).toContain('Leave Window: 2026-12-15 to 2026-12-22');
     expect(doc['atlassian:document'].content.text).toContain('Acknowledged by Maya Chen');
-    // Must NOT leak restricted ticket summaries or manager notes into EVERYONE-visible graph objects
+    // Must restrict visibility to plan participants only (never EVERYONE)
+    expect(doc.permissions).toEqual([
+      {
+        accessControls: [
+          {
+            principals: [
+              { type: 'USER', id: 'baton-user-acc-alex' },
+              { type: 'USER', id: 'baton-user-acc-mgr' },
+              { type: 'USER', id: 'baton-user-acc-maya' },
+            ],
+          },
+        ],
+      },
+    ]);
+    // Must NOT leak restricted ticket summaries or manager notes
     expect(doc['atlassian:document'].content.text).not.toContain('Confidential Enterprise Renewal Terms');
     expect(doc['atlassian:document'].content.text).not.toContain('Confidential HR layoff details');
   });
 
-  it('resolves relative Confluence dossier URLs against siteBaseUrl instead of falling back to atlassian.com', () => {
+  it('resolves relative Confluence dossier URLs against siteBaseUrl or stored plan.siteBaseUrl', () => {
     const plan = makePlan({
       confluenceDossierUrl: '/wiki/spaces/ENG/pages/55',
     });
 
     const doc = buildHandoffPlanGraphObject(plan, 'https://demo.atlassian.net');
     expect(doc.url).toBe('https://demo.atlassian.net/wiki/spaces/ENG/pages/55');
+
+    const backfillDoc = buildHandoffPlanGraphObject(
+      makePlan({
+        confluenceDossierUrl: undefined,
+        siteBaseUrl: 'https://stored.atlassian.net',
+      })
+    );
+    expect(backfillDoc.url).toBe('https://stored.atlassian.net/jira');
   });
 
   it('degrades gracefully when no active TWG connector connection is configured', async () => {
@@ -135,6 +162,17 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     expect(res.acceptedCount).toBe(1);
     expect(res.rejectedCount).toBe(0);
     expect(res.entityIds).toEqual(['twg:conn-abc:plan-100']);
+    expect(mockGraph.mapUsers).toHaveBeenCalledTimes(1);
+    expect(mockGraph.mapUsers).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connectionId: 'conn-abc',
+        directMappings: expect.arrayContaining([
+          expect.objectContaining({ externalId: 'baton-user-acc-alex', accountId: 'acc-alex' }),
+          expect.objectContaining({ externalId: 'baton-user-acc-mgr', accountId: 'acc-mgr' }),
+          expect.objectContaining({ externalId: 'baton-user-acc-maya', accountId: 'acc-maya' }),
+        ]),
+      })
+    );
     expect(mockGraph.setObjects).toHaveBeenCalledTimes(1);
     expect(mockGraph.setObjects).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -180,6 +218,17 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     });
     expect(createRes.success).toBe(true);
     expect(mockKvs.set).toHaveBeenCalledWith('baton:twg:connections:v1', ['conn-xyz']);
+    expect(mockGraph.mapUsers).toHaveBeenCalledTimes(1);
+    expect(mockGraph.mapUsers).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connectionId: 'conn-xyz',
+        directMappings: expect.arrayContaining([
+          expect.objectContaining({ externalId: 'baton-user-acc-alex', accountId: 'acc-alex' }),
+          expect.objectContaining({ externalId: 'baton-user-acc-mgr', accountId: 'acc-mgr' }),
+          expect.objectContaining({ externalId: 'baton-user-acc-maya', accountId: 'acc-maya' }),
+        ]),
+      })
+    );
     expect(mockGraph.setObjects).toHaveBeenCalledTimes(1);
     expect(mockHistory.markPlanTwgIngested).toHaveBeenCalledWith(
       'plan-hist-1',

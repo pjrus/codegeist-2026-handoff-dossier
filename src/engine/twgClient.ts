@@ -6,6 +6,30 @@ import { ExecutedHandoffPlan, TwgCollaborationEdge } from './types';
 
 const TWG_CONNECTIONS_KEY = 'baton:twg:connections:v1';
 const TWG_INGEST_BATCH_SIZE = 100;
+const TWG_USER_MAPPING_BATCH_SIZE = 100;
+const TWG_USER_EXTERNAL_ID_PREFIX = 'baton-user-';
+
+/** Connector-scoped external user ID that we map 1:1 to an Atlassian accountId via `graph.mapUsers`. */
+export function toTwgUserExternalId(accountId: string): string {
+  return `${TWG_USER_EXTERNAL_ID_PREFIX}${accountId}`;
+}
+
+/**
+ * Everyone who is allowed to see a handoff plan in Baton: outgoing owner, executor,
+ * and every incoming backup owner. Graph objects are restricted to exactly these users.
+ */
+export function getPlanParticipantAccountIds(plan: ExecutedHandoffPlan): string[] {
+  const ids = new Set<string>();
+  for (const id of [
+    plan.outgoingAccountId,
+    plan.executedByAccountId,
+    ...plan.tickets.map((t) => t.newAssigneeAccountId),
+  ]) {
+    const trimmed = id?.trim();
+    if (trimmed) ids.add(trimmed);
+  }
+  return Array.from(ids);
+}
 
 interface TeamworkGraphCapableUser {
   requestTeamworkGraph?: (
@@ -250,8 +274,8 @@ function buildSearchablePlanContent(plan: ExecutedHandoffPlan): string {
     lines.push(`Reclaimed At: ${plan.reclaimedAt}`);
   }
 
-  // Omit private Jira ticket summaries and raw manager notes because connector documents
-  // use site-wide visibility (`replicatesPermissions: false`).
+  // Objects are restricted to plan participants, but still omit Jira ticket summaries and raw
+  // manager notes so issue-level security and free-text notes never leave Jira/Baton.
   if (plan.tickets.length > 0) {
     lines.push('Tickets:');
     for (const t of plan.tickets) {
@@ -284,7 +308,7 @@ export function buildHandoffPlanGraphObject(
   // Incorporate acknowledgment count so acknowledgment updates advance updateSequenceNumber monotonically.
   const updateSequenceNumber = (Number.isNaN(parsedUpdateMs) ? Date.now() : parsedUpdateMs) + ackCount;
 
-  const cleanBase = siteBaseUrl?.trim().replace(/\/+$/, '');
+  const cleanBase = (siteBaseUrl ?? plan.siteBaseUrl)?.trim().replace(/\/+$/, '');
   const fallbackUrl = cleanBase ? `${cleanBase}/jira` : 'https://www.atlassian.com/software/jira';
   const rawDossierUrl = plan.confluenceDossierUrl?.trim();
   const url =
@@ -319,11 +343,16 @@ export function buildHandoffPlanGraphObject(
     url,
     createdAt: plan.executedAt,
     lastUpdatedAt,
+    // Participant-only ACL (OR within one access control). External IDs are mapped to
+    // Atlassian accountIds by `ensureParticipantUserMappings` before ingestion.
     permissions: [
       {
         accessControls: [
           {
-            principals: [{ type: 'EVERYONE' }],
+            principals: getPlanParticipantAccountIds(plan).map((accountId) => ({
+              type: 'USER' as const,
+              id: toTwgUserExternalId(accountId),
+            })),
           },
         ],
       },
@@ -340,6 +369,44 @@ export function buildHandoffPlanGraphObject(
       labels,
     },
   };
+}
+
+/**
+ * Links each participant's connector external ID to their Atlassian accountId so the
+ * participant-only ACL on plan objects can be enforced for Rovo Search / Chat.
+ */
+async function ensureParticipantUserMappings(
+  connectionId: string,
+  accountIds: string[],
+  errors: string[]
+): Promise<void> {
+  const now = Date.now();
+  for (let i = 0; i < accountIds.length; i += TWG_USER_MAPPING_BATCH_SIZE) {
+    const batch = accountIds.slice(i, i + TWG_USER_MAPPING_BATCH_SIZE);
+    try {
+      const result = await graph.mapUsers({
+        connectionId,
+        directMappings: batch.map((accountId) => ({
+          externalId: toTwgUserExternalId(accountId),
+          accountId,
+          updateSequenceNumber: now,
+          updatedAt: now,
+        })),
+      });
+      const failures = result.results?.failures?.directMappings ?? [];
+      if (!result.success || failures.length > 0) {
+        console.warn('Baton: Teamwork Graph user mapping reported failures', {
+          connectionId,
+          failureCount: failures.length,
+        });
+        errors.push(`connection ${connectionId}: ${failures.length} user mapping(s) failed`);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn('Baton: Teamwork Graph mapUsers threw an error', { connectionId, error: message });
+      errors.push(`connection ${connectionId}: user mapping failed (${message})`);
+    }
+  }
 }
 
 /**
@@ -382,7 +449,11 @@ export async function ingestHandoffPlansToTeamworkGraph(
   const errors: string[] = [];
   const entityIds: string[] = [];
 
+  const participantIds = Array.from(new Set(plans.flatMap(getPlanParticipantAccountIds)));
+
   for (const connectionId of connectionIds) {
+    // Mapping failures fail closed: objects stay invisible rather than becoming site-wide.
+    await ensureParticipantUserMappings(connectionId, participantIds, errors);
     for (let i = 0; i < objects.length; i += TWG_INGEST_BATCH_SIZE) {
       const batch = objects.slice(i, i + TWG_INGEST_BATCH_SIZE);
       try {

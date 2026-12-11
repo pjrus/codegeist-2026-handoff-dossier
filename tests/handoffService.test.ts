@@ -336,28 +336,31 @@ describe('Handoff service orchestration', () => {
   });
 
   it('scans full teammate workload for Bus Factor backup ranking and skips unchecked docs', async () => {
-    mockJira.fetchOpenIssuesForProject.mockResolvedValue([
-      makeIssue({ key: 'REL-1', assignee: alex, comments: [], docsChecked: true }),
-      makeIssue({
-        key: 'REL-2',
-        assignee: alex,
-        docsChecked: false, // Past scan budget -> should NOT be falsely marked undocumented
-        comments: [
-          {
-            authorAccountId: 'acc-maya',
-            authorDisplayName: 'Maya Chen',
-            created: '2026-12-08T10:00:00Z',
-            excerpt: 'Covered the runbook step',
-          },
-          {
-            authorAccountId: 'acc-maya',
-            authorDisplayName: 'Maya Chen',
-            created: '2026-12-09T10:00:00Z',
-            excerpt: 'Ready to back up',
-          },
-        ],
-      }),
-    ]);
+    mockJira.fetchOpenIssuesForProject.mockResolvedValue({
+      truncated: false,
+      issues: [
+        makeIssue({ key: 'REL-1', assignee: alex, comments: [], docsChecked: true }),
+        makeIssue({
+          key: 'REL-2',
+          assignee: alex,
+          docsChecked: false, // Past scan budget -> should NOT be falsely marked undocumented
+          comments: [
+            {
+              authorAccountId: 'acc-maya',
+              authorDisplayName: 'Maya Chen',
+              created: '2026-12-08T10:00:00Z',
+              excerpt: 'Covered the runbook step',
+            },
+            {
+              authorAccountId: 'acc-maya',
+              authorDisplayName: 'Maya Chen',
+              created: '2026-12-09T10:00:00Z',
+              excerpt: 'Ready to back up',
+            },
+          ],
+        }),
+      ],
+    });
 
     const report = await analyzeTeamBusFactor('REL');
     const alexRow = report.members.find((m) => m.accountId === 'acc-alex');
@@ -948,5 +951,217 @@ describe('Handoff service orchestration', () => {
 
     expect(plan.confluenceDossierUrl).toBeUndefined();
     expect(plan.confluenceDossierError).toContain('could not be published');
+  });
+
+  it('blocks non-participants from rolling back or reclaiming another user handoff plan', async () => {
+    const plan: ExecutedHandoffPlan = {
+      id: 'plan-authz-1',
+      executedAt: '2026-12-10T08:00:00Z',
+      executedByAccountId: maya.accountId,
+      outgoingAccountId: alex.accountId,
+      outgoingDisplayName: alex.displayName,
+      projectKey: 'REL',
+      totalTickets: 1,
+      reassignedCount: 1,
+      criticalOrHighRiskCount: 1,
+      tribalKnowledgeGapCount: 0,
+      twgIngested: false,
+      tickets: [
+        {
+          issueKey: 'REL-1',
+          summary: 'Sensitive ticket',
+          riskLevel: 'High',
+          riskScore: 70,
+          newAssigneeAccountId: sam.accountId,
+          newAssigneeDisplayName: sam.displayName,
+          reassigned: true,
+          commentPosted: true,
+        },
+      ],
+    };
+
+    mockHistory.getHandoffPlanById.mockResolvedValue(plan);
+    mockJira.getCurrentUser.mockResolvedValue({
+      accountId: 'acc-outsider',
+      displayName: 'Outsider',
+    });
+
+    await expect(rollbackHandoffPlan('plan-authz-1')).rejects.toThrow(
+      /Only the handoff coordinator or outgoing owner/i
+    );
+    await expect(reclaimHandoffTickets({ planId: 'plan-authz-1' })).rejects.toThrow(
+      /Only the outgoing owner .* or handoff coordinator/i
+    );
+    expect(mockJira.reassignJiraIssue).not.toHaveBeenCalled();
+    expect(mockHistory.saveHandoffPlan).not.toHaveBeenCalled();
+  });
+
+  it('redacts notes, leave dates, and ticket summaries for non-participant project viewers and hidden Welcome Back issues', async () => {
+    const plan: ExecutedHandoffPlan = {
+      id: 'plan-redact-1',
+      executedAt: '2026-12-10T08:00:00Z',
+      executedByAccountId: maya.accountId,
+      outgoingAccountId: alex.accountId,
+      outgoingDisplayName: alex.displayName,
+      projectKey: 'REL',
+      totalTickets: 1,
+      reassignedCount: 1,
+      criticalOrHighRiskCount: 1,
+      tribalKnowledgeGapCount: 0,
+      twgIngested: false,
+      leaveStartDate: '2026-12-15',
+      returnDate: '2026-12-22',
+      notes: 'Confidential medical leave note',
+      tickets: [
+        {
+          issueKey: 'REL-9',
+          summary: 'Secret Security-Level Summary',
+          riskLevel: 'High',
+          riskScore: 72,
+          newAssigneeAccountId: sam.accountId,
+          newAssigneeDisplayName: sam.displayName,
+          reassigned: true,
+          commentPosted: true,
+        },
+      ],
+    };
+
+    mockJira.getCurrentUser.mockResolvedValue({
+      accountId: 'acc-viewer',
+      displayName: 'Project Viewer',
+    });
+    mockJira.listJiraProjects.mockResolvedValue([{ id: '1', key: 'REL', name: 'Baton' }]);
+    mockHistory.listHandoffHistory.mockResolvedValue([plan]);
+    mockHistory.getHandoffPlanById.mockResolvedValue(plan);
+    mockJira.fetchIssuesByKeys.mockResolvedValue([]); // Hidden by Issue Security Level
+
+    const history = await listHandoffHistory(10);
+    expect(history).toHaveLength(1);
+    expect(history[0].notes).toBeUndefined();
+    expect(history[0].leaveStartDate).toBeUndefined();
+    expect(history[0].returnDate).toBeUndefined();
+    expect(history[0].tickets[0].summary).toContain('Restricted');
+
+    const diff = await getWelcomeBackDiff('plan-redact-1');
+    expect(diff.tickets[0].summary).toBe('(Restricted or unavailable issue)');
+    expect(diff.tickets[0].currentAssigneeName).toBe('Restricted');
+  });
+
+  it('getTicketContinuityBrief skips heavy WIP/TWG queries when includeRecommendations is false', async () => {
+    mockJira.fetchSingleIssue.mockResolvedValue(
+      makeIssue({ key: 'REL-77', remoteConfluencePageIds: [] })
+    );
+    mockHistory.findLatestActivePlanForIssue.mockResolvedValue(undefined);
+
+    const res = await getTicketContinuityBrief('REL-77', { includeRecommendations: false });
+    expect(res.analyzed.issue.key).toBe('REL-77');
+    expect(res.analyzed.recommendedReplacements).toEqual([]);
+    expect(mockJira.listAssignableUsers).not.toHaveBeenCalled();
+    expect(mockJira.countOpenWipByAssignee).not.toHaveBeenCalled();
+    expect(mockTwg.fetchTeamworkGraphContext).not.toHaveBeenCalled();
+  });
+
+  it('executeBatchHandoff skips Confluence, TWG, and KVS history when 0 tickets are reassigned', async () => {
+    mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue({ key: 'REL-1' })]);
+    mockJira.reassignJiraIssue.mockRejectedValue(new Error('403 Forbidden'));
+
+    const plan = await executeBatchHandoff({
+      outgoingAccountId: 'acc-alex',
+      projectKey: 'REL',
+      spaceId: 'space-1',
+      assignments: [{ issueKey: 'REL-1', newAssigneeAccountId: 'acc-maya' }],
+    });
+
+    expect(plan.reassignedCount).toBe(0);
+    expect(mockConfluence.publishConfluenceHandoffDossier).not.toHaveBeenCalled();
+    expect(mockTwg.ingestHandoffPlansToTeamworkGraph).not.toHaveBeenCalled();
+    expect(mockHistory.saveHandoffPlan).not.toHaveBeenCalled();
+  });
+
+  it('reclaimHandoffTickets skips deleted/unavailable tickets, avoids listJiraProjects, and persists partial reclaimedIssueKeys', async () => {
+    mockHistory.getHandoffPlanById.mockResolvedValue({
+      id: 'plan-deleted-ticket',
+      executedAt: '2026-12-01T00:00:00Z',
+      executedByAccountId: 'acc-alex',
+      outgoingAccountId: 'acc-alex',
+      outgoingDisplayName: 'Alex Rivera',
+      totalTickets: 2,
+      reassignedCount: 2,
+      criticalOrHighRiskCount: 1,
+      tribalKnowledgeGapCount: 0,
+      twgIngested: false,
+      tickets: [
+        {
+          issueKey: 'REL-1',
+          summary: 'Still live',
+          riskLevel: 'High',
+          riskScore: 60,
+          newAssigneeAccountId: 'acc-maya',
+          newAssigneeDisplayName: 'Maya Chen',
+          reassigned: true,
+          commentPosted: true,
+        },
+        {
+          issueKey: 'REL-DELETED',
+          summary: 'Deleted in Jira',
+          riskLevel: 'Low',
+          riskScore: 10,
+          newAssigneeAccountId: 'acc-maya',
+          newAssigneeDisplayName: 'Maya Chen',
+          reassigned: true,
+          commentPosted: true,
+        },
+      ],
+    });
+    // Only REL-1 comes back from Jira; REL-DELETED is missing
+    mockJira.fetchIssuesByKeys.mockResolvedValue([
+      makeIssue({ key: 'REL-1', status: 'In Progress', statusCategory: 'indeterminate' }),
+    ]);
+    mockJira.reassignJiraIssue.mockResolvedValue(undefined);
+    mockJira.postJiraComment.mockResolvedValue(undefined);
+
+    const res = await reclaimHandoffTickets({ planId: 'plan-deleted-ticket' });
+    expect(res.reclaimedKeys).toEqual(['REL-1']);
+    expect(res.failedKeys).toEqual([]);
+    expect(mockJira.listJiraProjects).not.toHaveBeenCalled();
+    const saved = mockHistory.saveHandoffPlan.mock.calls[0][0];
+    expect(saved.reclaimedAt).toBeDefined();
+    expect(saved.reclaimedIssueKeys).toEqual(['REL-1']);
+  });
+
+  it('executeSingleTicketHandoff skips heavy WIP and Teamwork Graph queries', async () => {
+    mockJira.fetchSingleIssue.mockResolvedValue(
+      makeIssue({ key: 'REL-88', remoteConfluencePageIds: [] })
+    );
+    mockHistory.findLatestActivePlanForIssue.mockResolvedValue(undefined);
+    mockJira.reassignJiraIssue.mockResolvedValue(undefined);
+    mockJira.postJiraComment.mockResolvedValue(undefined);
+
+    const res = await executeSingleTicketHandoff({
+      issueKey: 'REL-88',
+      newAssigneeAccountId: 'acc-maya',
+      newAssigneeDisplayName: 'Maya Chen',
+    });
+
+    expect(res.reassigned).toBe(true);
+    expect(mockJira.countOpenWipByAssignee).not.toHaveBeenCalled();
+    expect(mockTwg.fetchTeamworkGraphContext).not.toHaveBeenCalled();
+  });
+
+  it('analyzeTeamBusFactor reports truncated and membersTruncated flags when caps are reached', async () => {
+    const manyUsers = Array.from({ length: 15 }, (_, idx) => ({
+      accountId: `acc-${idx}`,
+      displayName: `Teammate ${idx}`,
+    }));
+    mockJira.listAssignableUsers.mockResolvedValue(manyUsers);
+    mockJira.fetchOpenIssuesForProject.mockResolvedValue({
+      truncated: true,
+      issues: [makeIssue({ key: 'REL-1', assignee: manyUsers[0], docsChecked: true })],
+    });
+
+    const report = await analyzeTeamBusFactor('REL');
+    expect(report.truncated).toBe(true);
+    expect(report.membersTruncated).toBe(true);
+    expect(report.scannedMemberCount).toBe(12);
   });
 });

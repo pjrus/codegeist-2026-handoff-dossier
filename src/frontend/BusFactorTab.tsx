@@ -332,6 +332,21 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
           </Inline>
         ) : report ? (
           <Stack space="space.250">
+            {report.truncated || report.membersTruncated ? (
+              <SectionMessage
+                appearance="warning"
+                title="Partial Bus Factor Scan — Scope Cap Reached"
+              >
+                <Text>
+                  {report.truncated && report.membersTruncated
+                    ? 'This scan analyzed the top 80 highest-priority open issues and top 12 active teammates. Scope by a single Jira project for complete coverage.'
+                    : report.truncated
+                      ? 'This scan analyzed the top 80 highest-priority open issues in this scope. Scope by a single Jira project for complete coverage.'
+                      : 'This scan analyzed the top 12 most active teammates in this scope. Scope by a single Jira project to inspect smaller teams.'}
+                </Text>
+              </SectionMessage>
+            ) : null}
+
             {report.singleUserConcentration ? (
               <SectionMessage
                 appearance="warning"
