@@ -31,6 +31,7 @@ export async function analyzeUserHandoffAction(payload?: {
         soloMaintainedDocCount: preview.soloMaintainedDocCount,
         twgSignalCount: preview.twgSignalCount,
         twgPartial: Boolean(preview.twgPartial),
+        confluencePartial: Boolean(preview.confluencePartial),
         wipPartial: Boolean(preview.wipPartial),
         truncated: Boolean(preview.truncated),
       },

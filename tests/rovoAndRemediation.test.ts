@@ -215,6 +215,7 @@ describe('Rovo & MCP action handlers (src/rovo/actions.ts)', () => {
           soloMaintainedDocCount: 1,
           twgSignalCount: 4,
           twgPartial: false,
+          confluencePartial: false,
           wipPartial: false,
           truncated: true,
         },

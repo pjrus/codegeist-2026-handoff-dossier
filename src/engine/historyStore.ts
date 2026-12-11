@@ -1,3 +1,4 @@
+import { isActiveHandoff } from './scoring';
 import { randomUUID } from 'node:crypto';
 import { Filter, FilterConditions, kvs, WhereConditions } from '@forge/kvs';
 import { clampLimit, mapWithConcurrency, normalizeIssueKey } from './queryUtils';
@@ -329,9 +330,9 @@ export async function saveHandoffPlan(plan: ExecutedHandoffPlan): Promise<void> 
     if (userPtrKey) {
       const currentId = await kvs.get<string>(userPtrKey);
       const active = currentId && currentId !== plan.id ? await getRawHandoffPlanById(currentId) : undefined;
-      if (!isActiveUserHandoff(plan)) {
+      if (!isActiveHandoff(plan)) {
         if (currentId === plan.id) transaction.delete(userPtrKey);
-      } else if (!active || !isActiveUserHandoff(active) ||
+      } else if (!active || !isActiveHandoff(active) ||
                  buildPlanKey(plan) < buildPlanKey(active)) {
         transaction.set(userPtrKey, plan.id);
       }
@@ -449,10 +450,6 @@ export async function findLatestActivePlanForIssue(
   return undefined;
 }
 
-function isActiveUserHandoff(plan: ExecutedHandoffPlan): boolean {
-  return plan.reassignedCount > 0 && !plan.pendingExecution && !plan.rolledBackAt && !plan.reclaimedAt;
-}
-
 /**
  * Finds the most recent active (neither rolled back nor reclaimed) handoff plan
  * where the given user is the outgoing owner, in O(1) via `baton:user-active:<accountId>`.
@@ -471,7 +468,7 @@ export async function findLatestActivePlanForUser(
     if (
       plan &&
       plan.outgoingAccountId === trimmed &&
-      isActiveUserHandoff(plan)
+      isActiveHandoff(plan)
     ) {
       return plan;
     }

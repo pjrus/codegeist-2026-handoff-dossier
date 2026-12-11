@@ -144,6 +144,7 @@ import {
   countOpenWipByAssignee,
   createBackupDocReviewJiraTask,
   fetchIssuesByKeys,
+  getProjectId,
   fetchOpenIssuesForUser,
   hasHandoffComment,
   linkConfluencePageToJiraIssue,
@@ -526,6 +527,23 @@ describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {
     };
     expect(doc.content).toHaveLength(2);
     expect(doc.content[1].content[0].text).toBe('Line 2');
+  });
+
+  it('resolves a stable Jira project ID and rejects missing IDs', async () => {
+    mockRequestJira.mockResolvedValueOnce({ ok: true, json: async () => ({ id: '1234' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+    expect(await getProjectId('REL')).toBe('1234');
+    expect(String(mockRequestJira.mock.calls[0][0])).toContain('/rest/api/3/project/REL');
+    await expect(getProjectId('OTHER')).rejects.toThrow(/project ID/);
+  });
+
+  it('distinguishes hidden issues from a failed dashboard permission check', async () => {
+    mockRequestJira.mockResolvedValueOnce({ ok: false, status: 400 })
+      .mockResolvedValueOnce({ ok: false, status: 404 })
+      .mockResolvedValueOnce({ ok: false, status: 400 })
+      .mockResolvedValueOnce({ ok: false, status: 503 });
+    expect(await fetchIssuesByKeys(['REL-1'], { strict: true })).toEqual([]);
+    await expect(fetchIssuesByKeys(['REL-2'], { strict: true })).rejects.toThrow(/verify issue access/);
   });
 
   it('paginates countOpenWipByAssignee across nextPageToken pages', async () => {
@@ -921,6 +939,15 @@ describe('confluenceClient — XHTML escaping, status reporting, and contributor
       title: 'Baton Handoff Dossier — plan-1',
       body: { value: '<p>Review assignments, risk scores, and handoff notes in Baton using your Jira access.</p><p><a href="https://demo.atlassian.net/jira/apps/app/env?x=1&amp;y=2">Open Baton Handoff Studio</a></p>' },
     });
+  });
+
+  it('distinguishes truncated Confluence search, denied access and temporary failures', async () => {
+    mockRequestConfluence.mockResolvedValueOnce({ ok: true, json: async () => ({ _links: { next: '/next' } }) })
+      .mockResolvedValueOnce({ ok: false, status: 403 })
+      .mockResolvedValueOnce({ ok: false, status: 503 });
+    expect((await fetchConfluencePagesForUser('alex')).truncated).toBe(true);
+    expect((await fetchConfluencePagesForUser('alex')).accessDenied).toBe(true);
+    expect((await fetchConfluencePagesForUser('alex')).accessDenied).toBe(false);
   });
 
   it('deduplicates contributors and includes the latest editor across both page queries', async () => {

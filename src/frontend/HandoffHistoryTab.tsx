@@ -203,7 +203,7 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
                     </Inline>
                   </Inline>
                   <Text>
-                    {`Scope: ${plan.projectKey ?? 'All Projects'} · High/Critical Risk: ${plan.criticalOrHighRiskCount} · Tribal Gaps: ${plan.tribalKnowledgeGapCount}${plan.leaveStartDate || plan.returnDate ? ` · Leave: ${plan.leaveStartDate ?? 'TBD'} → ${plan.returnDate ?? 'TBD'}` : ''}`}
+                    {`Scope: ${plan.projectKey ?? 'All Projects'} · High/Critical Risk: ${plan.criticalOrHighRiskCount} · Tribal Gaps: ${plan.tribalKnowledgeGapCount ?? 'Unavailable'}${plan.leaveStartDate || plan.returnDate ? ` · Leave: ${plan.leaveStartDate ?? 'TBD'} → ${plan.returnDate ?? 'TBD'}` : ''}`}
                   </Text>
                   {canManagePlan && plan.tickets.some((ticket) => ticket.assignmentUnverified) ? (
                     <Text>Verify these assignments in Jira: {plan.tickets.filter((ticket) => ticket.assignmentUnverified).map((ticket) => ticket.issueKey).join(', ')}.</Text>

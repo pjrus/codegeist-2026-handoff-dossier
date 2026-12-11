@@ -92,6 +92,8 @@ export async function listConfluenceSpaces(): Promise<{
 export async function fetchConfluencePagesForUser(accountId: string): Promise<{
   available: boolean;
   pages: ConfluencePageSnapshot[];
+  truncated?: boolean;
+  accessDenied?: boolean;
 }> {
   try {
     const safeId = escapeQueryLiteral(accountId);
@@ -101,10 +103,10 @@ export async function fetchConfluencePagesForUser(accountId: string): Promise<{
       .requestConfluence(
         route`/wiki/rest/api/content/search?cql=${cql}&limit=50&expand=history,history.contributors.publishers.users,version,space`
       );
-    if (!res.ok) return { available: false, pages: [] };
+    if (!res.ok) return { available: false, pages: [], accessDenied: res.status === 401 || res.status === 403 };
 
     const data = (await res.json()) as {
-      _links?: { base?: string };
+      _links?: { base?: string; next?: string };
       results?: Array<Record<string, unknown>>;
     };
     const base = data._links?.base ?? '';
@@ -129,7 +131,7 @@ export async function fetchConfluencePagesForUser(accountId: string): Promise<{
       };
     });
 
-    return { available: true, pages };
+    return { available: true, pages, truncated: Boolean(data._links?.next) };
   } catch {
     return { available: false, pages: [] };
   }

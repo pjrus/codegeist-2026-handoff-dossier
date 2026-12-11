@@ -138,6 +138,7 @@ export async function analyzeUserHandoff(
     twgSignalCount: twgEdges.length + twgContext.connectedWorkItemCount,
     twgPartial: !twgContext.connected || twgContext.partial,
     confluenceAvailable: confluenceResult.available,
+    confluencePartial: !confluenceResult.available || confluenceResult.truncated || undefined,
     singleUserMode,
     truncated,
     tickets: analyzedTickets,
@@ -211,7 +212,7 @@ export async function getTicketContinuityBrief(
   const pageById = new Map(confluenceResult.pages.map((p) => [p.id, p]));
   const linkedPages = resolveLinkedConfluencePages(issue, pageById);
 
-  const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, linkedPages.length, undefined, (await readThresholds(issue.projectKey)).urgencyDays);
+  const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, linkedPages.length, undefined, (await readThresholds(issue.projectKey, issue.projectId)).urgencyDays);
   const hasGap = hasTribalKnowledgeGap(issue, linkedPages.length);
 
   const recommendedReplacements = includeRecommendations

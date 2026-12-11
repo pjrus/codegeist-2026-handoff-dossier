@@ -57,7 +57,7 @@ export function computeProjectedWorkloads(
   for (const ticket of tickets) {
     if (!selectedSet.has(ticket.issue.key)) continue;
     const assigneeId = assignments[ticket.issue.key];
-    if (!assigneeId) continue;
+    if (!assigneeId || assigneeId === ticket.issue.assignee?.accountId) continue;
     assignedCountById[assigneeId] = (assignedCountById[assigneeId] ?? 0) + 1;
     if (ticket.riskLevel === 'Critical' || ticket.riskLevel === 'High') {
       highRiskCountById[assigneeId] = (highRiskCountById[assigneeId] ?? 0) + 1;
@@ -162,6 +162,7 @@ export function autoBalanceAssignments(
     }
 
     balanced[ticket.issue.key] = best.accountId;
+    if (best.accountId === ticket.issue.assignee?.accountId) continue;
     runningWip[best.accountId] = (runningWip[best.accountId] ?? 0) + 1;
     if (isHighRisk) {
       runningHighRisk[best.accountId] = (runningHighRisk[best.accountId] ?? 0) + 1;

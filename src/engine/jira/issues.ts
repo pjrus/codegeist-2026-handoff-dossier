@@ -78,6 +78,7 @@ function mapRawJiraIssue(
     summary: String(fields.summary ?? ''),
     description: description ? description.slice(0, 1500) : undefined,
     projectKey: String(projectObj.key ?? ''),
+    projectId: projectObj.id ? String(projectObj.id) : undefined,
     status: String(statusObj.name ?? 'To Do'),
     statusCategory: String(statusCat.key ?? 'new'),
     priority: String(priorityObj.name ?? 'Medium'),
@@ -207,7 +208,7 @@ export async function fetchOpenIssuesForUser(
  */
 export async function fetchIssuesByKeys(
   issueKeys: string[],
-  options?: { includeRemoteLinks?: boolean; fields?: string[] }
+  options?: { includeRemoteLinks?: boolean; fields?: string[]; strict?: boolean }
 ): Promise<JiraIssueSnapshot[]> {
   const uniqueSafeKeys = Array.from(
     new Set(issueKeys.map((k) => assertSafeKey(k, 'Jira issue key')))
@@ -244,9 +245,15 @@ export async function fetchIssuesByKeys(
               const singleRes = await api
                 .asUser()
                 .requestJira(route`/rest/api/3/issue/${key}?fields=${fieldsParam}`);
-              if (!singleRes.ok) return null;
+              if (!singleRes.ok) {
+                if (options?.strict && ![403, 404].includes(singleRes.status)) {
+                  throw new Error('Jira could not verify issue access.');
+                }
+                return null;
+              }
               return (await singleRes.json()) as Record<string, unknown>;
-            } catch {
+            } catch (error) {
+              if (options?.strict) throw error;
               return null;
             }
           });

@@ -5,7 +5,7 @@ import { isActiveHandoff } from '../scoring';
 
 export async function getContinuityDashboard() {
   const [report, history, site] = await Promise.all([
-    analyzeTeamBusFactor(), listHandoffHistory(10).catch(() => null), getSiteBaseUrl(),
+    analyzeTeamBusFactor(), listHandoffHistory(10, true).catch(() => null), getSiteBaseUrl(),
   ]);
   return {
     resilience: report.teamResilienceScore,

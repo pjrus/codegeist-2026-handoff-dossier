@@ -16,7 +16,7 @@ export async function getCurrentUser(): Promise<JiraUser> {
 
 const MAX_PROJECT_PAGES = 10;
 
-export async function listJiraProjects(): Promise<JiraProjectSummary[]> {
+export async function listJiraProjects(strict = false): Promise<JiraProjectSummary[]> {
   const projects: JiraProjectSummary[] = [];
   let startAt = 0;
 
@@ -26,6 +26,7 @@ export async function listJiraProjects(): Promise<JiraProjectSummary[]> {
       .requestJira(
         route`/rest/api/3/project/search?maxResults=50&startAt=${startAt}&orderBy=name`
       );
+    if (!res.ok && strict) throw new Error('Could not verify visible Jira projects.');
     if (!res.ok) break;
     const data = (await res.json()) as {
       values?: Array<Record<string, unknown>>;
@@ -145,4 +146,12 @@ export async function canAdministerProject(projectKey: string): Promise<boolean>
   if (!response.ok) throw new Error('Could not verify Jira project permissions.');
   const data = await response.json() as { permissions?: { ADMINISTER_PROJECTS?: { havePermission?: boolean } } };
   return data.permissions?.ADMINISTER_PROJECTS?.havePermission === true;
+}
+
+export async function getProjectId(projectKey: string): Promise<string> {
+  const response = await api.asUser().requestJira(route`/rest/api/3/project/${projectKey}`);
+  if (!response.ok) throw new Error('Could not resolve the Jira project.');
+  const project = await response.json() as { id?: string };
+  if (!project.id) throw new Error('Jira did not return a project ID.');
+  return project.id;
 }

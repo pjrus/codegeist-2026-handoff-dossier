@@ -6,6 +6,7 @@ import {
 } from '../src/engine/queryUtils';
 import {
   computeRiskScore,
+  computeProjectedWorkloads,
   isHighOrActiveIssue,
   STRONG_BACKUP_SCORE_THRESHOLD,
 } from '../src/engine/scoring';
@@ -19,6 +20,7 @@ vi.mock('@forge/api', () => ({
 
 const mockJira = vi.hoisted(() => ({
   canAdministerProject: vi.fn(),
+  getProjectId: vi.fn(async (key: string) => key === 'REL' ? '10001' : '10002'),
   getCurrentUser: vi.fn(),
   getSiteBaseUrl: vi.fn(async () => 'https://demo.atlassian.net'),
   getStudioUrl: vi.fn(() => 'https://demo.atlassian.net/jira/apps/app-id/env-id'),
@@ -306,7 +308,30 @@ describe('Handoff service orchestration', () => {
     mockJira.fetchOpenIssuesForUser.mockResolvedValue({ issues: [makeIssue({ dueDate })], truncated: false });
     const preview = await analyzeUserHandoff('acc-alex', 'REL');
     expect(preview.wipThreshold).toBe(4);
+    const workloads = computeProjectedWorkloads(preview.tickets, { 'REL-1': sam.accountId }, ['REL-1'],
+      preview.availableTeammates, { wipByAccountId: preview.wipByAccountId, wipThreshold: preview.wipThreshold });
+    expect(workloads[sam.accountId]).toMatchObject({ projectedWip: 5, isOverloaded: true });
     expect(preview.tickets[0].riskScore).toBe(35);
+  });
+
+  it('migrates key-based settings and follows a project rename without mixing projects', async () => {
+    mockJira.canAdministerProject.mockResolvedValue(true);
+    const settings = { urgencyDays: 9, wipThreshold: 8 };
+    mitigationTasks.set('risk-thresholds:REL', settings);
+    expect(await projectThresholds('REL')).toEqual(settings);
+    mockJira.getProjectId.mockResolvedValueOnce('10001');
+    expect(await projectThresholds('RENAMED')).toEqual(settings);
+    expect(await projectThresholds('OTHER')).toEqual({ urgencyDays: 7, wipThreshold: 6 });
+    expect(await projectThresholds('REL')).toEqual(settings);
+  });
+
+  it('keeps dashboard history unavailable on a storage failure, even on later pages', async () => {
+    mockJira.fetchOpenIssuesForProject.mockResolvedValue({ issues: [], truncated: false });
+    mockHistory.queryHandoffPlans.mockResolvedValueOnce({ plans: [], nextCursor: 'next' })
+      .mockRejectedValueOnce(new Error('Storage unavailable'));
+    expect(await getContinuityDashboard()).toMatchObject({ empty: true, active: null });
+    expect(mockHistory.queryHandoffPlans).toHaveBeenNthCalledWith(1, expect.objectContaining({ requireStorage: true }));
+    expect(mockHistory.queryHandoffPlans).toHaveBeenNthCalledWith(2, expect.objectContaining({ requireStorage: true }));
   });
 
   it('counts only undocumented high-risk issues and active visible handoffs in the gadget', async () => {
@@ -323,6 +348,8 @@ describe('Handoff service orchestration', () => {
       undocumented: 1, active: 1, historyCount: 2, partial: true, empty: false,
       studioUrl: 'https://demo.atlassian.net/jira/apps/app-id/env-id',
     });
+    expect(mockHistory.hydratePlans).not.toHaveBeenCalled();
+    expect(mockJira.fetchIssuesByKeys).toHaveBeenCalledTimes(1);
   });
 
   it('counts a teammate-authored linked Confluence page as documented (even when absent from user top-50 pages)', async () => {
@@ -1820,11 +1847,17 @@ describe('Handoff service orchestration', () => {
         },
       ],
     } satisfies HandoffPlanPage;
-    mockHistory.queryHandoffPlans.mockResolvedValue(page);
+    mockHistory.queryHandoffPlans.mockResolvedValueOnce({
+      plans: Array.from({ length: 50 }, (_, i) => ({
+        ...page.plans[1], id: 'other-' + i, outgoingAccountId: sam.accountId,
+      })),
+      nextCursor: 'older',
+    }).mockResolvedValueOnce(page);
     mockHistory.getHandoffPlanById.mockImplementation(async (id: string) => page.plans.find((plan) => plan.id === id));
     mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue({ key: 'REL-1', assignee: maya })]);
 
     const diff = await getWelcomeBackDiff();
+    expect(mockHistory.queryHandoffPlans).toHaveBeenCalledTimes(2);
     expect(diff.planId).toBe('plan-active');
     expect(diff.reclaimableCount).toBe(1);
     expect(diff.isFullyReclaimed).toBe(false);
@@ -2162,6 +2195,11 @@ describe('Handoff service orchestration', () => {
     const visible = await getStudioBootstrapData(undefined, undefined, plan.id);
     expect(visible.openedDossierId).toBe(plan.id);
     expect(visible.history[0].tickets.map((ticket) => ticket.issueKey)).toEqual(['REL-1']);
+    expect(visible.history[0].tribalKnowledgeGapCount).toBeNull();
+    plan.tickets.forEach(ticket => { ticket.hasTribalKnowledgeGap = true; });
+    plan.tribalKnowledgeGapCount = 2;
+    const counted = await getStudioBootstrapData(undefined, undefined, plan.id);
+    expect(counted.history[0].tribalKnowledgeGapCount).toBe(1);
 
     mockJira.fetchIssuesByKeys.mockResolvedValue([]);
     const hidden = await getStudioBootstrapData(undefined, undefined, plan.id);
@@ -2347,6 +2385,25 @@ describe('Handoff service orchestration', () => {
     expect(preview.wipByAccountId).toEqual({ 'acc-user-0': 2, 'acc-user-25': 5 });
   });
 
+  it('continues scanning other owners after an isolated Confluence failure', async () => {
+    const team = [alex, maya, sam, ...Array.from({ length: 4 }, (_, i) => ({
+      accountId: 'extra-' + i, displayName: 'Extra ' + i,
+    }))];
+    mockJira.listAssignableUsers.mockResolvedValue(team);
+    mockJira.fetchOpenIssuesForProject.mockResolvedValue({ issues: [], truncated: false });
+    mockConfluence.fetchConfluencePagesForUser.mockRejectedValueOnce(new Error('Temporary failure'));
+    expect((await analyzeTeamBusFactor()).confluencePartial).toBe(true);
+    expect(mockConfluence.fetchConfluencePagesForUser).toHaveBeenCalledTimes(team.length);
+  });
+
+  it('reports partial Confluence results for the preview and radar', async () => {
+    mockConfluence.fetchConfluencePagesForUser.mockResolvedValue({ available: true, pages: [], truncated: true });
+    mockJira.fetchOpenIssuesForProject.mockResolvedValue({ issues: [], truncated: false });
+    mockJira.fetchOpenIssuesForUser.mockResolvedValue({ issues: [], truncated: false });
+    expect((await analyzeTeamBusFactor()).confluencePartial).toBe(true);
+    expect((await analyzeUserHandoff('current')).confluencePartial).toBe(true);
+  });
+
   it('analyzeTeamBusFactor short-circuits Confluence queries when Confluence is unavailable', async () => {
     const team = [
       alex,
@@ -2361,6 +2418,7 @@ describe('Handoff service orchestration', () => {
       truncated: false,
     });
     mockConfluence.fetchConfluencePagesForUser.mockResolvedValue({
+      accessDenied: true,
       available: false,
       pages: [],
     });

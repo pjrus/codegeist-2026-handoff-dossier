@@ -1,5 +1,6 @@
 import {
   findLatestActivePlanForUser,
+  queryHandoffPlans,
   getActiveIssuePlanId,
   getHandoffPlanById,
 } from '../historyStore';
@@ -16,34 +17,35 @@ import {
   WelcomeBackDiff,
   WelcomeBackTicketDiff,
 } from '../types';
-import { listHandoffHistory, canUserViewPlan } from './historyReads';
+import { isActiveHandoff } from '../scoring';
+import { canStartHandoffWork } from './invocationBudget';
+import { canUserViewPlan } from './historyReads';
 
 export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDiff> {
   let plan: ExecutedHandoffPlan | undefined;
-  let hasFullPlan = true;
   if (planId) {
     plan = await getHandoffPlanById(planId);
   } else {
     const currentUser = await getCurrentUser();
     // O(1) lookup for the caller's own active handoff even if >50 plans occurred in other teams
     plan = await findLatestActivePlanForUser(currentUser.accountId);
-    if (!plan) {
-      const visiblePlans = (await listHandoffHistory(20)).filter((entry) =>
-        !entry.executionPending && entry.reassignedCount > 0
-      );
-      plan =
-        visiblePlans.find(
-          (p) => p.outgoingAccountId === currentUser.accountId && !p.rolledBackAt && !p.reclaimedAt
-        ) ??
-        visiblePlans.find(
-          (p) => p.outgoingAccountId === currentUser.accountId && !p.rolledBackAt
-        ) ??
-        visiblePlans.find((p) => !p.rolledBackAt && !p.reclaimedAt) ??
-        visiblePlans.find((p) => !p.rolledBackAt) ??
-        visiblePlans[0];
-      const fullPlan = plan && await getHandoffPlanById(plan.id);
-      hasFullPlan = Boolean(fullPlan);
-      plan = fullPlan ?? plan;
+    // Closing the newest plan can leave an older handoff without a user pointer.
+    let cursor: string | undefined;
+    while (!plan) {
+      if (!canStartHandoffWork()) {
+        throw new Error('History scan incomplete. Open the handoff directly from Handoff History.');
+      }
+      const page = await queryHandoffPlans({ cursor, limit: 50, requireStorage: true });
+      for (const entry of page.plans) {
+        if (entry.outgoingAccountId !== currentUser.accountId || !isActiveHandoff(entry)) continue;
+        const current = await getHandoffPlanById(entry.id);
+        if (current?.outgoingAccountId === currentUser.accountId && isActiveHandoff(current)) {
+          plan = current;
+          break;
+        }
+      }
+      if (!page.nextCursor) break;
+      cursor = page.nextCursor;
     }
   }
 
@@ -119,7 +121,7 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
   const resolvedCount = tickets.filter((t) => t.isDone).length;
   const stillOpenCount = tickets.length - resolvedCount;
   const reclaimableCount = tickets.filter((ticket) => ticket.canReclaim).length;
-  const canComplete = hasFullPlan && !plan.rolledBackAt && !planFullyReclaimed && handedOffTickets.length > 0 &&
+  const canComplete = !plan.rolledBackAt && !planFullyReclaimed && handedOffTickets.length > 0 &&
     handedOffTickets.every((ticket) => {
       const key = normalizeIssueKey(ticket.issueKey);
       return reclaimedSet.has(key) || rolledBackSet.has(key) ||

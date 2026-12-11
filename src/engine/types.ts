@@ -45,6 +45,7 @@ export interface JiraIssueSnapshot {
   summary: string;
   description?: string;
   projectKey: string;
+  projectId?: string;
   status: string;
   statusCategory: string;
   priority: string;
@@ -133,6 +134,7 @@ export interface HandoffPreview {
   twgSignalCount: number;
   twgPartial?: boolean;
   confluenceAvailable: boolean;
+  confluencePartial?: boolean;
   singleUserMode: boolean;
   truncated?: boolean;
   tickets: AnalyzedTicket[];
@@ -177,6 +179,7 @@ export interface ExecutedTicketResult {
   reassigned: boolean;
   commentPosted: boolean;
   previousAssigneeAccountId?: string | null;
+  hasTribalKnowledgeGap?: boolean;
   assignmentUnverified?: boolean;
   error?: string;
 }
@@ -184,7 +187,6 @@ export interface ExecutedTicketResult {
 export interface PendingHandoffTicket extends ExecutedTicketResult {
   previousPlanId?: string | null;
   brief: string;
-  hasTribalKnowledgeGap?: boolean;
   assignmentStarted?: boolean;
   commentStarted?: boolean;
   finished?: boolean;
@@ -251,7 +253,7 @@ export interface ExecutedHandoffPlan {
   totalTickets: number;
   reassignedCount: number;
   criticalOrHighRiskCount: number;
-  tribalKnowledgeGapCount: number;
+  tribalKnowledgeGapCount: number | null;
   confluenceDossierUrl?: string;
   confluenceDossierTitle?: string;
   confluenceDossierError?: string;

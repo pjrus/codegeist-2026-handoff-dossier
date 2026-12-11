@@ -2,7 +2,6 @@ import { HandoffPlanPage, hydratePlans, queryHandoffPlans } from '../historyStor
 import { fetchIssuesByKeys, getCurrentUser, listJiraProjects } from '../jiraClient';
 import {
   clampLimit,
-  mapWithConcurrency,
   normalizeIssueKey,
   normalizeProjectKey,
 } from '../queryUtils';
@@ -40,6 +39,16 @@ export function canUserViewPlan(
   return ticketProjects.length > 0 && ticketProjects.every((pk) => visibleProjectKeys.has(pk));
 }
 
+async function readVisibleKeys(plans: ExecutedHandoffPlan[], strict = false) {
+  const keys = plans.flatMap(plan => plan.pendingExecution ? [] : plan.tickets.map(ticket => ticket.issueKey));
+  if (!keys.length) return new Set<string>();
+  const issues = await fetchIssuesByKeys([...new Set(keys)], { fields: ['status'], strict }).catch(error => {
+    if (strict) throw error;
+    return [];
+  });
+  return new Set(issues.map(issue => normalizeIssueKey(issue.key)));
+}
+
 /**
  * Jira issue permissions gate ticket metadata. Plan participants also receive private plan fields.
  */
@@ -47,14 +56,18 @@ export async function redactPlanForViewer(
   plan: ExecutedHandoffPlan,
   userAccountId: string
 ): Promise<ExecutedHandoffPlan> {
+  return projectVisiblePlan(plan, userAccountId, await readVisibleKeys([plan]));
+}
+
+function projectVisiblePlan(
+  plan: ExecutedHandoffPlan,
+  userAccountId: string,
+  visibleKeys: Set<string>
+): ExecutedHandoffPlan {
   if (plan.pendingExecution) {
     return { ...plan, pendingExecution: undefined, executionPending: true, notes: undefined, tickets: [] };
   }
   const participant = isPlanParticipant(plan, userAccountId);
-  const readable = await fetchIssuesByKeys(plan.tickets.map((ticket) => ticket.issueKey), {
-    fields: ['status'],
-  }).catch(() => []);
-  const visibleKeys = new Set(readable.map((issue) => normalizeIssueKey(issue.key)));
   const tickets = plan.tickets.filter((ticket) => visibleKeys.has(normalizeIssueKey(ticket.issueKey)))
     .map((ticket) => participant ? ticket : {
       ...ticket,
@@ -72,7 +85,9 @@ export async function redactPlanForViewer(
     totalTickets: tickets.length,
     reassignedCount: tickets.filter((ticket) => ticket.reassigned).length,
     criticalOrHighRiskCount: tickets.filter((ticket) => ['Critical', 'High'].includes(ticket.riskLevel)).length,
-    tribalKnowledgeGapCount: tickets.length === plan.tickets.length ? plan.tribalKnowledgeGapCount : 0,
+    tribalKnowledgeGapCount: tickets.length === plan.tickets.length ? plan.tribalKnowledgeGapCount
+      : tickets.every(ticket => ticket.hasTribalKnowledgeGap !== undefined)
+        ? tickets.filter(ticket => ticket.hasTribalKnowledgeGap).length : null,
     reclaimedIssueKeys: plan.reclaimedIssueKeys?.filter((key) => visibleKeys.has(normalizeIssueKey(key))),
     rolledBackIssueKeys: plan.rolledBackIssueKeys?.filter((key) => visibleKeys.has(normalizeIssueKey(key))),
     acknowledgments: plan.acknowledgments && Object.fromEntries(
@@ -83,14 +98,15 @@ export async function redactPlanForViewer(
 
 /**
  * Pages through stored handoff plans until `limit` plans visible to the caller are found
- * (bounded to 8 pages of 50), then hydrates acknowledgments ONLY on the final visible
- * non-rolled-back slice.
+ * bounded to 8 pages of 50. Dashboard summaries skip acknowledgment reads.
+ * Fetch issue visibility once per batch, then filter each plan separately.
  */
 export async function listVisibleHandoffHistory(
   limit: number,
   userAccountId: string,
   visibleProjectKeys: Set<string>,
-  firstPage?: HandoffPlanPage
+  firstPage?: HandoffPlanPage,
+  summaryOnly = false
 ): Promise<ExecutedHandoffPlan[]> {
   const capped = clampLimit(limit, 10, 1, 50);
   const visible: ExecutedHandoffPlan[] = [];
@@ -104,6 +120,7 @@ export async function listVisibleHandoffHistory(
         : await queryHandoffPlans({
             limit: HISTORY_SCAN_PAGE_SIZE,
             cursor,
+            requireStorage: summaryOnly,
           });
     const candidates = res.plans.filter((plan) => {
       if (!plan?.id || seenIds.has(plan.id)) return false;
@@ -114,11 +131,15 @@ export async function listVisibleHandoffHistory(
     while (offset < candidates.length && visible.length < capped) {
       const batch = candidates.slice(offset, offset + capped - visible.length);
       offset += batch.length;
-      const hydrated = await hydratePlans(batch);
-      const projected = await mapWithConcurrency(hydrated, 4, (plan) => redactPlanForViewer(plan, userAccountId));
+      const hydrated = summaryOnly ? batch : await hydratePlans(batch);
+      const readable = await readVisibleKeys(hydrated, summaryOnly);
+      const projected = hydrated.map(plan => projectVisiblePlan(plan, userAccountId, readable));
       visible.push(...projected.filter((plan) => plan.totalTickets > 0 || isPlanParticipant(plan, userAccountId)));
     }
     if (visible.length >= capped || !res.nextCursor) break;
+    if (summaryOnly && page === MAX_HISTORY_SCAN_PAGES - 1) {
+      throw new Error('Could not verify recent visible handoffs within the history scan limit.');
+    }
     cursor = res.nextCursor;
   }
 
@@ -129,14 +150,14 @@ export async function listVisibleHandoffHistory(
  * Lists recent Handoff Plans visible to the current Jira user (filtering out private
  * project handoffs that the caller does not have permission to view).
  */
-export async function listHandoffHistory(limit = 10): Promise<ExecutedHandoffPlan[]> {
+export async function listHandoffHistory(limit = 10, summaryOnly = false): Promise<ExecutedHandoffPlan[]> {
   const [currentUser, visibleProjects, firstPage] = await Promise.all([
     getCurrentUser(),
-    listJiraProjects().catch(() => []),
-    queryHandoffPlans({ limit: HISTORY_SCAN_PAGE_SIZE }),
+    summaryOnly ? listJiraProjects(true) : listJiraProjects().catch(() => []),
+    queryHandoffPlans({ limit: HISTORY_SCAN_PAGE_SIZE, requireStorage: summaryOnly }),
   ]);
   const visibleProjectKeys = new Set(
     visibleProjects.map((p) => normalizeProjectKey(p.key)).filter((k): k is string => Boolean(k))
   );
-  return listVisibleHandoffHistory(limit, currentUser.accountId, visibleProjectKeys, firstPage);
+  return listVisibleHandoffHistory(limit, currentUser.accountId, visibleProjectKeys, firstPage, summaryOnly);
 }

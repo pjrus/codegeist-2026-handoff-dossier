@@ -1,5 +1,4 @@
 import { readThresholds, thresholdsByProject } from './thresholds';
-import { fetchConfluencePagesForUser } from '../confluenceClient';
 import {
   clearExecutionTickets,
   discardPendingHandoff,
@@ -23,7 +22,7 @@ import {
   postJiraComment,
   reassignJiraIssue,
 } from '../jiraClient';
-import { computeRiskScore, detectTribalKnowledgeGaps, hasTribalKnowledgeGap } from '../scoring';
+import { computeRiskScore, hasTribalKnowledgeGap } from '../scoring';
 import {
   jiraRejectedWrite,
   mapWithConcurrency,
@@ -32,11 +31,9 @@ import {
 } from '../queryUtils';
 import {
   AnalyzedTicket,
-  ConfluencePageSnapshot,
   ExecuteHandoffInput,
   ExecutedHandoffPlan,
   ExecutedTicketResult,
-  HandoffPreview,
   JiraUser,
   PendingHandoffTicket,
   TicketAssignmentSelection,
@@ -70,7 +67,7 @@ export async function executeSingleTicketHandoff(params: TicketAssignmentSelecti
   const linkedPages = resolveLinkedConfluencePages(issue, new Map());
   const analyzed = {
     issue,
-    ...computeRiskScore(issue, linkedPages.length, undefined, (await readThresholds(issue.projectKey)).urgencyDays),
+    ...computeRiskScore(issue, linkedPages.length, undefined, (await readThresholds(issue.projectKey, issue.projectId)).urgencyDays),
     linkedPages,
     hasTribalKnowledgeGap: hasTribalKnowledgeGap(issue, linkedPages.length),
     recommendedReplacements: [],
@@ -96,7 +93,7 @@ export async function executeSingleTicketHandoff(params: TicketAssignmentSelecti
 async function buildLightweightExecutionPreview(
   input: ExecuteHandoffInput,
   executor: JiraUser
-): Promise<HandoffPreview> {
+) {
   const outgoingAccountId =
     !input.outgoingAccountId || input.outgoingAccountId === 'current'
       ? executor.accountId
@@ -106,12 +103,9 @@ async function buildLightweightExecutionPreview(
     .map((s) => normalizeIssueKey(s.issueKey));
 
   const normalizedProjectKey = normalizeProjectKey(input.projectKey);
-  const [fetchedIssues, teammates, confluenceResult] = await Promise.all([
+  const [fetchedIssues, teammates] = await Promise.all([
     fetchIssuesByKeys(requestedKeys, { includeRemoteLinks: true }),
     listAssignableUsers(normalizedProjectKey),
-    input.spaceId
-      ? fetchConfluencePagesForUser(outgoingAccountId)
-      : Promise.resolve({ available: false, pages: [] as ConfluencePageSnapshot[] }),
   ]);
 
   const openSelectedIssues = fetchedIssues.filter(
@@ -128,10 +122,9 @@ async function buildLightweightExecutionPreview(
       ? executor
       : { accountId: outgoingAccountId, displayName: 'Selected User' });
 
-  const pageById = new Map(confluenceResult.pages.map((p) => [p.id, p]));
   const thresholds = await thresholdsByProject(openSelectedIssues);
   const analyzedTickets: AnalyzedTicket[] = openSelectedIssues.map((issue) => {
-    const linkedPages = resolveLinkedConfluencePages(issue, pageById);
+    const linkedPages = resolveLinkedConfluencePages(issue, new Map());
     const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, linkedPages.length, undefined, thresholds.get(issue.projectKey)?.urgencyDays);
     return {
       issue,
@@ -144,31 +137,13 @@ async function buildLightweightExecutionPreview(
     };
   });
 
-  const { gaps, soloDocs } = detectTribalKnowledgeGaps(
-    analyzedTickets,
-    confluenceResult.pages,
-    outgoingAccountId
-  );
-
   const otherTeammates = teammates.filter((t) => t.accountId !== outgoingAccountId);
   const singleUserMode = otherTeammates.length === 0;
 
   return {
-    generatedAt: new Date().toISOString(),
     outgoingUser,
     projectKey: normalizedProjectKey,
-    totalOpenTickets: analyzedTickets.length,
-    criticalOrHighRiskCount: analyzedTickets.filter(
-      (t) => t.riskLevel === 'Critical' || t.riskLevel === 'High'
-    ).length,
-    tribalKnowledgeGapCount: gaps.filter((g) => g.kind === 'undocumented_ticket').length,
-    soloMaintainedDocCount: soloDocs.length,
-    twgSignalCount: 0,
-    confluenceAvailable: confluenceResult.available,
-    singleUserMode,
     tickets: analyzedTickets,
-    gaps,
-    soloDocs,
     availableTeammates: singleUserMode ? [executor] : otherTeammates,
   };
 }
@@ -189,7 +164,7 @@ export async function executeBatchHandoff(
       return {
         ...selection, issueKey, summary: 'Issue unavailable or changed',
         riskLevel: 'Low' as const, riskScore: 0,
-        newAssigneeDisplayName: selection.newAssigneeAccountId,
+        newAssigneeDisplayName: selection.newAssigneeAccountId, hasTribalKnowledgeGap: false,
         reassigned: false, commentPosted: false, brief: '', finished: true,
         error: 'Issue unavailable, closed, or assigned to someone else. Refresh the preview.',
       };

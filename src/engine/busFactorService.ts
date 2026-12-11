@@ -98,26 +98,29 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
   // short-circuiting immediately if Confluence is unavailable on this tenant.
   const confluenceUserIds = Array.from(new Set(sortedUsers.map((u) => u.accountId)));
   const confluenceResults = new Map<string, { soloDocTitles: string[] }>();
-  let confluenceUnavailable = false;
+  let accessDenied = false;
+  let confluencePartial = false;
 
   await mapWithConcurrency(confluenceUserIds, 4, async (accountId) => {
-    if (confluenceUnavailable) {
+    if (accessDenied) {
       confluenceResults.set(accountId, { soloDocTitles: [] });
       return;
     }
     try {
       const res = await fetchConfluencePagesForUser(accountId);
       if (!res.available) {
-        confluenceUnavailable = true;
+        accessDenied ||= Boolean(res.accessDenied);
+        confluencePartial = true;
         confluenceResults.set(accountId, { soloDocTitles: [] });
         return;
       }
+      confluencePartial ||= Boolean(res.truncated);
       const soloDocs = res.pages.filter((page) => isSoloMaintainedBy(page, accountId));
       confluenceResults.set(accountId, {
         soloDocTitles: soloDocs.map((d) => d.title),
       });
     } catch {
-      confluenceUnavailable = true;
+      confluencePartial = true;
       confluenceResults.set(accountId, { soloDocTitles: [] });
     }
   });
@@ -253,7 +256,7 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
     singleUserConcentration,
     truncated: issuesTruncated || undefined,
     docsTruncated: docsTruncated || undefined,
-    confluencePartial: confluenceUnavailable || undefined,
+    confluencePartial: confluencePartial || undefined,
     membersTruncated: membersTruncated || undefined,
     members,
   };

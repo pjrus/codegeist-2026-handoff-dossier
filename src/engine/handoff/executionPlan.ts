@@ -38,7 +38,7 @@ export function planTicket(
 }
 
 export function ticketResult(ticket: PendingHandoffTicket): ExecutedTicketResult {
-  const { brief, assignmentStarted, previousPlanId, commentStarted, finished, hasTribalKnowledgeGap, ...result } = ticket;
+  const { brief, assignmentStarted, previousPlanId, commentStarted, finished, ...result } = ticket;
   return result;
 }
 

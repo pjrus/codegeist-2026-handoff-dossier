@@ -155,6 +155,11 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
           </SectionMessage>
         ) : null}
 
+        {preview.confluencePartial ? (
+          <SectionMessage appearance="warning" title="Confluence coverage is incomplete">
+            <Text>Baton checks up to 50 recent pages per person. Older or inaccessible pages may be missing from gap counts.</Text>
+          </SectionMessage>
+        ) : null}
         <GapCoverageSummary
           preview={preview}
           gapCount={gaps.length}
@@ -213,11 +218,9 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
 
         {/* Full-Width Remediation Table */}
         {gaps.length === 0 ? (
-          <SectionMessage appearance="success" title="Zero Tribal Knowledge Gaps Detected">
-            <Text>
-              Every active high-priority commitment has linked Confluence documentation, and no
-              solo-maintained Confluence pages were flagged for {preview.outgoingUser.displayName}.
-            </Text>
+          <SectionMessage appearance={preview.confluencePartial || preview.truncated ? 'information' : 'success'}
+            title="No gaps found in the scanned work">
+            <Text>Baton found no undocumented active or high-priority tickets or solo-maintained pages in the data it could check.</Text>
           </SectionMessage>
         ) : (
           <GapRemediationTable

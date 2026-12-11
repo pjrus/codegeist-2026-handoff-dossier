@@ -125,7 +125,7 @@ export function rankReplacementCandidates(
     const currentWip = wipByAccountId ? wipByAccountId[member.accountId] ?? 0 : undefined;
     if (currentWip !== undefined) {
       score = Math.max(0, score - Math.min(10, Math.floor(currentWip / 2)));
-      reasons.push(`${currentWip <= 3 ? 'Balanced WIP' : 'High WIP'} (${currentWip} open)`);
+      reasons.push(`Current WIP: ${currentWip} open`);
     }
 
     return {

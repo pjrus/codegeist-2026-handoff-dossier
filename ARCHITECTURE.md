@@ -38,6 +38,7 @@ flowchart LR
 | Module | Purpose | Bonus Track |
 | :--- | :--- | :--- |
 | `jira:globalPage` / `jira:projectPage` | Hosts **Handoff Studio** (Forge UI Kit) | Core Product / Design |
+| `jira:dashboardGadget` | Shows resilience, critical dependencies, undocumented high-risk work and active handoffs among the last 10 visible plans | Core Product / Design |
 | `jira:issuePanel` | Shows the issue continuity card and handoff acknowledgment | Core Product / Design |
 | `confluence:globalPage` / `confluence:contentBylineItem` | Opens Studio from Confluence and shows document continuity information | Core Product / Design |
 | `rovo:agent` | **Handoff Concierge** conversational agent | Best Agents (Rovo) |
@@ -55,6 +56,8 @@ Public callers keep importing the entry modules. Those files re-export the imple
 
 | Module | Responsibility |
 | :--- | :--- |
+| [handoff/dashboard.ts](src/engine/handoff/dashboard.ts) | Combines the Bus Factor scan with permission-filtered history. Summary reads batch Jira checks, skip acknowledgments and report unavailable counts on failure. |
+| [handoff/thresholds.ts](src/engine/handoff/thresholds.ts) | Stores urgency and workload settings by Jira project ID. The first read copies existing project-key settings without overwriting newer values. Only project admins can change settings. |
 | [handoff/studio.ts](src/engine/handoff/studio.ts) | Studio bootstrap and preparing a ticket handoff inside Studio |
 | [handoff/analysis.ts](src/engine/handoff/analysis.ts) | User handoff analysis and the ticket continuity brief |
 | [handoff/linkedPages.ts](src/engine/handoff/linkedPages.ts) | Linked Confluence pages shared by analysis and execution |
@@ -69,7 +72,7 @@ Public callers keep importing the entry modules. Those files re-export the imple
 | [handoff/invocationBudget.ts](src/engine/handoff/invocationBudget.ts) | Remaining Forge runtime check shared by execution and dossier publication |
 | [handoff/historyReads.ts](src/engine/handoff/historyReads.ts) | Participant checks, plan redaction, and history queries |
 | [handoff/acknowledgment.ts](src/engine/handoff/acknowledgment.ts) | Ticket acknowledgment |
-| [handoff/welcomeBack.ts](src/engine/handoff/welcomeBack.ts) | Welcome Back comparison against live Jira |
+| [handoff/welcomeBack.ts](src/engine/handoff/welcomeBack.ts) | Welcome Back comparison against live Jira. If the owner lookup is missing, scan history for that owner’s active plan within the invocation budget. |
 | [handoff/restoration.ts](src/engine/handoff/restoration.ts) | Rollback and reclaim |
 
 ### Jira, scoring, and Teamwork Graph
@@ -88,6 +91,7 @@ Public callers keep importing the entry modules. Those files re-export the imple
 | :--- | :--- |
 | [studio/HandoffStudio.tsx](src/frontend/studio/HandoffStudio.tsx) | Studio state, tabs, and seed, resume, and Rovo actions |
 | [studio/useStudioBootstrap.ts](src/frontend/studio/useStudioBootstrap.ts) | Bootstrap load, project users, and draft links |
+| [studio/RiskSettings.tsx](src/frontend/studio/RiskSettings.tsx) | Project administrator controls for urgency days and workload warnings |
 | [studio/StudioControls.tsx](src/frontend/studio/StudioControls.tsx) | Teammate, project, and Confluence space controls |
 | [studio/ActiveHandoffs.tsx](src/frontend/studio/ActiveHandoffs.tsx) | Active handoff and Welcome Back banner |
 | [studio/ConfirmHandoffModal.tsx](src/frontend/studio/ConfirmHandoffModal.tsx) | Execution confirmation |

@@ -70,6 +70,27 @@ const criticalIssue: JiraIssueSnapshot = {
 };
 
 describe('Baton deterministic scoring engine', () => {
+  it.each([[2, 25], [3, 15], [4, 15], [5, 0]])('uses the custom urgency bands at day %i', (day, points) => {
+    const dueDate = new Date(now.getTime() + day * 86400000).toISOString().slice(0, 10);
+    const result = computeRiskScore({ ...criticalIssue, dueDate }, 0, now, 2);
+    expect(result.riskFactors.find(factor => factor.label.startsWith('Due in'))?.points ?? 0).toBe(points);
+  });
+
+  it('does not count self-handoffs as new work or new high-risk assignments', () => {
+    const tickets: AnalyzedTicket[] = Array.from({ length: 4 }, (_, index) => ({
+      issue: { ...criticalIssue, key: 'REL-' + index }, riskScore: 90, riskLevel: 'Critical',
+      riskFactors: [], linkedPages: [], hasTribalKnowledgeGap: true, recommendedReplacements: [],
+    }));
+    const keys = tickets.map(ticket => ticket.issue.key);
+    const assignments = Object.fromEntries(keys.map(key => [key, outgoingUser.accountId]));
+    const workload = computeProjectedWorkloads(tickets, assignments, keys, [outgoingUser], {
+      wipByAccountId: { [outgoingUser.accountId]: 4 },
+    });
+    expect(workload[outgoingUser.accountId]).toMatchObject({
+      projectedWip: 4, assignedCount: 0, assignedHighRiskCount: 0, isOverloaded: false,
+    });
+  });
+
   it('computes Critical risk score for urgent, blocked, undocumented high-priority issues', () => {
     const result = computeRiskScore(criticalIssue, 0, now);
     expect(result.riskScore).toBe(100);
