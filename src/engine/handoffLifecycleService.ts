@@ -297,7 +297,10 @@ export async function rollbackHandoffPlan(planId: string): Promise<RollbackResul
 
   if (revertedKeys.length > 0) {
     const mergedRolledBackKeys = Array.from(
-      new Set([...(plan.rolledBackIssueKeys ?? []), ...revertedKeys])
+      new Set([
+        ...(plan.rolledBackIssueKeys ?? []).map(normalizeIssueKey),
+        ...revertedKeys.map(normalizeIssueKey),
+      ])
     );
     const updatedPlan: ExecutedHandoffPlan = {
       ...plan,
@@ -366,6 +369,7 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
   const handedOffTickets = plan.tickets.filter((t) => t.reassigned);
   const planFullyReclaimed = Boolean(plan.reclaimedAt);
   const reclaimedSet = new Set((plan.reclaimedIssueKeys ?? []).map(normalizeIssueKey));
+  const rolledBackSet = new Set((plan.rolledBackIssueKeys ?? []).map(normalizeIssueKey));
 
   // Batch-fetch all handed-off tickets in 1 JQL request (skipping unused `/remotelink` calls)
   const liveByKey = new Map<string, JiraIssueSnapshot>();
@@ -422,9 +426,15 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
 
   const resolvedCount = tickets.filter((t) => t.isDone).length;
   const stillOpenCount = tickets.length - resolvedCount;
-  const reclaimableCount = tickets.filter(
-    (t) => !t.isDone && !t.alreadyReclaimed && liveByKey.has(normalizeIssueKey(t.issueKey))
-  ).length;
+  const reclaimableCount = tickets.filter((t) => {
+    const normKey = normalizeIssueKey(t.issueKey);
+    return (
+      !t.isDone &&
+      !t.alreadyReclaimed &&
+      !rolledBackSet.has(normKey) &&
+      liveByKey.has(normKey)
+    );
+  }).length;
   const totalNewComments = tickets.reduce((sum, t) => sum + t.newCommentsCount, 0);
 
   return {

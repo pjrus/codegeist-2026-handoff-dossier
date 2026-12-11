@@ -549,6 +549,19 @@ describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {
     expect(String(mockRequestJira.mock.calls[0][0])).toContain('/rest/api/3/project/search');
     expect(String(mockRequestJira.mock.calls[1][0])).toContain('/user/assignable/multiProjectSearch?projectKeys=REL');
     expect(String(mockRequestJira.mock.calls[2][0])).toContain('/rest/api/3/users/search');
+
+    // 3. Explicit empty projectKeys [] skips redundant project/search and goes straight to /users/search
+    vi.clearAllMocks();
+    mockRequestJira.mockResolvedValueOnce({
+      ok: true,
+      json: async () => [
+        { accountId: 'u-empty-proj', displayName: 'Empty Site User', accountType: 'atlassian', active: true },
+      ],
+    });
+    const emptyProjUsers = await listAssignableUsers(undefined, []);
+    expect(emptyProjUsers.map((u) => u.accountId)).toEqual(['u-empty-proj']);
+    expect(mockRequestJira).toHaveBeenCalledTimes(1);
+    expect(String(mockRequestJira.mock.calls[0][0])).toContain('/rest/api/3/users/search');
   });
 
   it('createBackupDocReviewJiraTask links the Confluence page even when pageUrl is empty', async () => {

@@ -831,10 +831,10 @@ describe('Handoff service orchestration', () => {
     expect(savedPartial.rolledBackIssueKeys).toEqual(['REL-1']);
     expect(savedPartial.rolledBackAt).toBeUndefined();
 
-    // Retry after partial rollback only attempts REL-2 and stamps rolledBackAt once complete
+    // Retry after partial rollback only attempts REL-2, normalizes prior rolledBackIssueKeys, and stamps rolledBackAt once complete
     const partiallySavedPlan: ExecutedHandoffPlan = {
       ...plan,
-      rolledBackIssueKeys: ['REL-1'],
+      rolledBackIssueKeys: [' rel-1 '],
     };
     vi.clearAllMocks();
     mockHistory.getHandoffPlanById.mockResolvedValue(partiallySavedPlan);
@@ -1496,6 +1496,15 @@ describe('Handoff service orchestration', () => {
     expect(diff.isFullyReclaimed).toBe(false);
     expect(diff.tickets.find((t) => t.issueKey === 'REL-2')?.alreadyReclaimed).toBe(true);
     expect(diff.tickets.find((t) => t.issueKey === 'REL-3')?.alreadyReclaimed).toBe(false);
+
+    // Partially rolled-back tickets must also be excluded from reclaimableCount
+    mockHistory.getHandoffPlanById.mockResolvedValue({
+      ...plan,
+      rolledBackIssueKeys: ['rel-3'],
+    });
+    const afterPartialRollback = await getWelcomeBackDiff('plan-wb-reclaim');
+    expect(afterPartialRollback.reclaimableCount).toBe(0);
+    expect(afterPartialRollback.isFullyReclaimed).toBe(false);
 
     // When plan.reclaimedAt is stamped, all tickets are marked alreadyReclaimed and reclaimableCount is 0
     mockHistory.getHandoffPlanById.mockResolvedValue({

@@ -256,7 +256,7 @@ export async function listAssignableUsers(
   // Org-wide mode: prefer Jira's multiProjectSearch across visible projects so non-assignable
   // org accounts (e.g. Confluence-only / inactive-in-Jira users) are excluded.
   let targetProjectKeys: string[] = [];
-  if (projectKeys && projectKeys.length > 0) {
+  if (projectKeys !== undefined) {
     targetProjectKeys = Array.from(
       new Set(
         projectKeys
