@@ -438,7 +438,11 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
             </SectionMessage>
           ) : null}
 
-          {executionResult
+          {executionResult?.executionPending ? (
+            <SectionMessage appearance="warning" title="Handoff paused">
+              <Text>{`${executionResult.reassignedCount} of ${executionResult.totalTickets} tickets reassigned. Open Handoff History and select Resume handoff.`}</Text>
+            </SectionMessage>
+          ) : executionResult
             ? (() => {
                 const failedTickets = executionResult.tickets.filter(
                   (t) => !t.reassigned || !t.commentPosted || Boolean(t.error)

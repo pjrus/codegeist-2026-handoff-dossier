@@ -60,11 +60,16 @@ function buildAdfComment(text: string): Record<string, unknown> {
 
 function mapJiraComment(comment: Record<string, unknown>): IssueCommentSummary {
   const author = (comment.author ?? {}) as Record<string, unknown>;
+  const body = extractTextFromAdf(comment.body);
+  const batonPlanId = body.startsWith('[Baton Work Handoff Brief]')
+    ? body.match(/\[Baton plan ([a-zA-Z0-9-]+)\]$/)?.[1]
+    : undefined;
   return {
     authorAccountId: String(author.accountId ?? ''),
     authorDisplayName: String(author.displayName ?? 'Unknown'),
     created: String(comment.created ?? ''),
-    excerpt: extractTextFromAdf(comment.body).replace(/\s+/g, ' ').trim().slice(0, 160),
+    ...(batonPlanId ? { batonPlanId } : {}),
+    excerpt: body.replace(/\s+/g, ' ').trim().slice(0, 160),
   };
 }
 
@@ -163,7 +168,6 @@ export async function getCurrentUser(): Promise<JiraUser> {
   return {
     accountId: String(data.accountId ?? ''),
     displayName: String(data.displayName ?? 'Current User'),
-    emailAddress: typeof data.emailAddress === 'string' ? data.emailAddress : undefined,
   };
 }
 
@@ -223,7 +227,6 @@ function addValidUsers(
       usersById.set(accountId, {
         accountId,
         displayName: name || 'Unknown User',
-        emailAddress: typeof u.emailAddress === 'string' ? u.emailAddress : undefined,
       });
     }
   }
@@ -298,6 +301,10 @@ async function fetchRemoteConfluenceLinks(
         const obj = (link.object ?? {}) as Record<string, unknown>;
         const url = String(obj.url ?? '');
         const title = String(obj.title ?? 'Linked Confluence Page');
+
+        const application = link.application as { type?: string } | undefined;
+        const isConfluenceUrl = /^https:\/\/[^/]+\/wiki\/(?:spaces\/[^/]+\/)?pages\/\d+(?:[/?#]|$)/i.test(url);
+        if (application?.type !== 'com.atlassian.confluence' && !isConfluenceUrl) continue;
 
         const matchGlobal = globalId.match(/pageId=(\d+)/);
         const matchUrl = url.match(/\/pages\/(\d+)/);

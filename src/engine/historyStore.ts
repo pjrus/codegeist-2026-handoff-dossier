@@ -119,6 +119,23 @@ export async function readRovoHandoffDraft(id: string, accountId: string): Promi
   return entry?.accountId === accountId ? entry.draft : undefined;
 }
 
+interface DossierDraft {
+  accountId: string;
+  projectKey?: string;
+}
+
+export async function saveDossierDraft(id: string, owner: string, draft: DossierDraft) {
+  await kvs.set(`baton:dossier-draft:${id}`, { owner, draft }, {
+    ttl: { value: 30, unit: 'DAYS' },
+  });
+}
+
+export async function readDossierDraft(id: string, owner: string): Promise<DossierDraft | undefined> {
+  if (!/^[\da-f-]{36}$/i.test(id)) return undefined;
+  const entry = await kvs.get<{ owner: string; draft: DossierDraft }>(`baton:dossier-draft:${id}`);
+  return entry?.owner === owner ? entry.draft : undefined;
+}
+
 export interface HandoffPlanPage {
   plans: ExecutedHandoffPlan[];
   nextCursor?: string;
@@ -167,10 +184,25 @@ export async function listAcknowledgmentsForPlan(
   return merged;
 }
 
+async function readVersionedAcknowledgments(plan: ExecutedHandoffPlan) {
+  const acknowledgments = { ...plan.acknowledgments };
+  const keys = [...new Set(plan.tickets.filter((ticket) => ticket.reassigned)
+    .map((ticket) => buildAckKey(plan.id, ticket.issueKey)))];
+  for (let index = 0; index < keys.length; index += 25) {
+    const batch = keys.slice(index, index + 25).map((key) => ({ key }));
+    const { successfulKeys, failedKeys } = await kvs.batchGet<HandoffAcknowledgment>(batch);
+    const retried = await mapWithConcurrency(failedKeys, 6, ({ key }) => kvs.get<HandoffAcknowledgment>(key));
+    for (const acknowledgment of [...successfulKeys.map(({ value }) => value), ...retried]) {
+      if (acknowledgment?.issueKey) acknowledgments[normalizeIssueKey(acknowledgment.issueKey)] = acknowledgment;
+    }
+  }
+  return acknowledgments;
+}
+
 async function hydratePlan(plan: ExecutedHandoffPlan): Promise<ExecutedHandoffPlan> {
   if (plan.pendingExecution) return plan;
   const [acknowledgments, entityId] = await Promise.all([
-    listAcknowledgmentsForPlan(plan.id, plan.acknowledgments),
+    plan.twgRevision ? readVersionedAcknowledgments(plan) : listAcknowledgmentsForPlan(plan.id, plan.acknowledgments),
     kvs.get<string>(`baton:twg-ingested:${plan.id}`).catch(() => undefined),
   ]);
   return {
@@ -193,6 +225,10 @@ export async function hydratePlans(
   );
 }
 
+function nextGraphRevision(plan: ExecutedHandoffPlan): number {
+  return Math.max(Date.now() * 1000 + 200, (plan.twgRevision ?? 0) + 1);
+}
+
 /**
  * Writes a single ticket's acknowledgment to its own KVS key so concurrent sign-offs
  * by different backup owners never overwrite one another.
@@ -200,12 +236,19 @@ export async function hydratePlans(
 export async function saveTicketAcknowledgment(
   planId: string,
   acknowledgment: HandoffAcknowledgment
-): Promise<void> {
+): Promise<number | undefined> {
+  const plan = await getRawHandoffPlanById(planId);
   const normalizedKey = normalizeIssueKey(acknowledgment.issueKey);
-  await kvs.transact()
+  const transaction = kvs.transact()
     .set(buildAckKey(planId, normalizedKey), { ...acknowledgment, issueKey: normalizedKey })
-    .set(twgChangeKey(), planId, undefined, { ttl: { value: 30, unit: 'DAYS' } })
-    .execute();
+    .set(twgChangeKey(), planId, undefined, { ttl: { value: 30, unit: 'DAYS' } });
+  const twgRevision = plan && nextGraphRevision(plan);
+  if (plan) {
+    const key = buildPlanKey(plan);
+    transaction.set(key, { ...plan, twgRevision }).set(buildPlanIdIndexKey(plan.id), key);
+  }
+  await transaction.execute();
+  return twgRevision;
 }
 
 /**
@@ -273,31 +316,32 @@ export async function queryHandoffPlans(options?: {
  */
 export async function saveHandoffPlan(plan: ExecutedHandoffPlan): Promise<void> {
   const planKey = buildPlanKey(plan);
-  const transaction = kvs.transact().set(planKey, plan).set(buildPlanIdIndexKey(plan.id), planKey);
-  if (plan.reassignedCount > 0) {
-    transaction.set(twgChangeKey(), plan.id, undefined, { ttl: { value: 30, unit: 'DAYS' } });
-  }
-  await transaction.execute();
-
-  // Keep the most recent handoff pointer even after restore so older plans cannot regain ownership.
-  const isActive = !plan.rolledBackAt && !plan.reclaimedAt;
-
-  // Maintain O(1) active-handoff pointer for the outgoing user
-  if (plan.outgoingAccountId?.trim()) {
-    try {
-      const userPtrKey = buildUserActiveKey(plan.outgoingAccountId.trim());
-      if (isActive) {
-        await kvs.set(userPtrKey, plan.id);
-      } else {
-        const currentPtr = (await kvs.get(userPtrKey)) as string | undefined;
-        if (currentPtr === plan.id) {
-          await kvs.delete(userPtrKey);
-        }
-      }
-    } catch {
-      // Non-fatal index maintenance error
+  const write = async (userPtrKey?: string) => {
+    const current = await getRawHandoffPlanById(plan.id);
+    const twgRevision = nextGraphRevision({ ...plan, twgRevision: current?.twgRevision ?? plan.twgRevision });
+    const transaction = kvs.transact()
+      .set(planKey, { ...plan, twgRevision })
+      .set(buildPlanIdIndexKey(plan.id), planKey);
+    if (plan.reassignedCount > 0) {
+      transaction.set(twgChangeKey(), plan.id, undefined, { ttl: { value: 30, unit: 'DAYS' } });
     }
-  }
+    if (userPtrKey) {
+      const currentId = await kvs.get<string>(userPtrKey);
+      const active = currentId && currentId !== plan.id ? await getRawHandoffPlanById(currentId) : undefined;
+      if (plan.rolledBackAt || plan.reclaimedAt) {
+        if (currentId === plan.id) transaction.delete(userPtrKey);
+      } else if (!active || active.rolledBackAt || active.reclaimedAt ||
+                 buildPlanKey(plan) < buildPlanKey(active)) {
+        transaction.set(userPtrKey, plan.id);
+      }
+    }
+    await transaction.execute();
+    plan.twgRevision = twgRevision;
+  };
+  const accountId = plan.outgoingAccountId?.trim();
+  if (!accountId) return write();
+  const key = buildUserActiveKey(accountId);
+  await withHandoffLock(key, () => write(key));
 }
 
 export function getActiveIssuePlanId(issueKey: string) {

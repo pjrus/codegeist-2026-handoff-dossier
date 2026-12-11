@@ -3,6 +3,7 @@ import {
   Box,
   Button,
   ButtonGroup,
+  Heading,
   Inline,
   Link,
   Lozenge,
@@ -37,6 +38,7 @@ interface HandoffHistoryTabProps {
   onSelectRollback: (plan: ExecutedHandoffPlan) => void;
   resumingPlanId: string | null;
   onResume: (planId: string) => void;
+  openedDossierId?: string;
 }
 
 function isPlanCoordinator(plan: ExecutedHandoffPlan, currentUserAccountId?: string): boolean {
@@ -68,6 +70,7 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
   onSelectRollback,
   resumingPlanId,
   onResume,
+  openedDossierId,
 }) => (
   <Box xcss={tabPanelContentStyle}>
     <Stack space="space.200">
@@ -209,6 +212,17 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
                     <Text>
                       {`Rolled back on ${plan.rolledBackAt.slice(0, 16).replace('T', ' ')}${plan.rolledBackByDisplayName ? ` by ${plan.rolledBackByDisplayName}` : ''}.`}
                     </Text>
+                  ) : null}
+                  {plan.id === openedDossierId ? (
+                    <Stack space="space.100">
+                      <Heading as="h3">Dossier tickets</Heading>
+                      {plan.tickets.map((ticket) => (
+                        <Inline key={ticket.issueKey} space="space.100">
+                          <Link href={`/browse/${ticket.issueKey}`} openNewTab>{ticket.issueKey}</Link>
+                          <Text>{`${ticket.riskLevel} risk · ${ticket.reassigned ? ticket.newAssigneeDisplayName : 'Assignment unchanged'}`}</Text>
+                        </Inline>
+                      ))}
+                    </Stack>
                   ) : null}
                   {plan.confluenceDossierUrl ? (
                     <Link href={plan.confluenceDossierUrl} openNewTab>

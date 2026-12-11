@@ -3,7 +3,6 @@ export type RiskLevel = 'Critical' | 'High' | 'Medium' | 'Low';
 export interface JiraUser {
   accountId: string;
   displayName: string;
-  emailAddress?: string;
 }
 
 export interface JiraProjectSummary {
@@ -19,6 +18,7 @@ export interface ConfluenceSpaceSummary {
 }
 
 export interface IssueCommentSummary {
+  batonPlanId?: string;
   authorAccountId: string;
   authorDisplayName: string;
   created: string;
@@ -242,6 +242,7 @@ export interface ExecutedHandoffPlan {
   id: string;
   executedAt: string;
   updatedAt?: string;
+  twgRevision?: number;
   executedByAccountId: string;
   outgoingAccountId: string;
   outgoingDisplayName: string;
@@ -381,6 +382,7 @@ export interface GapRemediationResult {
 }
 
 export interface BulkDraftRunbooksResult {
+  skippedIssueKeys: string[];
   succeeded: Array<{ issueKey: string; pageTitle: string; pageUrl: string }>;
   failed: Array<{ issueKey: string; error: string }>;
   message: string;

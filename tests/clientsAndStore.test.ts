@@ -20,6 +20,11 @@ function checkCondition(entry: unknown, condition?: MockCondition) {
 
 const mockKvs = vi.hoisted(() => ({
   get: vi.fn(async (key: string) => kvsStore.get(key)),
+  batchGet: vi.fn(async (items: Array<{ key: string }>) => ({
+    successfulKeys: items.filter(({ key }) => kvsStore.has(key))
+      .map(({ key }) => ({ key, value: kvsStore.get(key) })),
+    failedKeys: [],
+  })),
   set: vi.fn(async (key: string, value: unknown) => {
     kvsStore.set(key, value);
   }),
@@ -195,6 +200,34 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
   beforeEach(() => {
     kvsStore.clear();
     vi.clearAllMocks();
+  });
+
+  it('keeps the newer Welcome Back plan when an older plan is edited', async () => {
+    const older = makePlan('plan-older', '2026-12-01T10:00:00.000Z', 'REL-1');
+    const newer = makePlan('plan-newer', '2026-12-02T10:00:00.000Z', 'REL-2');
+    await saveHandoffPlan(older);
+    await saveHandoffPlan(newer);
+    await saveHandoffPlan({ ...older, reclaimedIssueKeys: ['REL-1'] });
+    expect((await findLatestActivePlanForUser(older.outgoingAccountId))?.id).toBe(newer.id);
+  });
+
+  it('advances graph revisions across an acknowledgment and rollback in the same millisecond', async () => {
+    const plan = makePlan('plan-revision', '2026-12-01T10:00:00.000Z', 'REL-1');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-01T11:00:00.000Z'));
+    try {
+      await saveHandoffPlan(plan);
+      const acknowledged = await saveTicketAcknowledgment(plan.id, {
+        issueKey: 'REL-1', acknowledgedAt: '2026-12-01T11:00:00.000Z',
+        acknowledgedByAccountId: 'maya', acknowledgedByDisplayName: 'Maya',
+      });
+      const rolledBack = { ...plan, rolledBackAt: '2026-12-01T11:00:00.000Z' };
+      await saveHandoffPlan(rolledBack);
+      expect(acknowledged).toBeGreaterThan(plan.twgRevision!);
+      expect(rolledBack.twgRevision).toBeGreaterThan(acknowledged!);
+      expect((await getHandoffPlanById(plan.id))?.acknowledgments?.['REL-1']).toBeDefined();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('finds plans past the 50-plan boundary in O(1) via plan-id index and active-issue pointer', async () => {
@@ -459,8 +492,8 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
     const hydrated = await hydratePlans([...page1.plans, ...page2.plans]);
     expect(hydrated[0].acknowledgments?.['REL-1']?.acknowledgedByAccountId).toBe('acc-maya');
     expect(hydrated[1].acknowledgments).toBeUndefined();
-    // Only 1 ack query (for activePlan); rolledBackPlan was skipped
-    expect(mockKvs.query).toHaveBeenCalledTimes(1);
+    // Versioned plans use strictly consistent per-ticket reads.
+    expect(mockKvs.query).not.toHaveBeenCalled();
   });
 });
 
@@ -556,6 +589,10 @@ describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {
         ok: true,
         status: 200,
         json: async () => [
+          {
+            globalId: 'appId=other&pageId=888',
+            object: { url: 'https://example.com/pages/888', title: 'External page' },
+          },
           {
             globalId: 'appId=abc&pageId=777',
             object: { url: 'https://demo.atlassian.net/wiki/pages/777', title: 'Runbook' },

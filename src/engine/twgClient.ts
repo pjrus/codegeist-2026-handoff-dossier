@@ -9,7 +9,7 @@ import { ExecutedHandoffPlan, TwgCollaborationEdge } from './types';
 const TWG_CONNECTION_PREFIX = 'baton:twg:conn:';
 const LEGACY_TWG_CONNECTIONS_KEY = 'baton:twg:connections:v1';
 const TWG_INGEST_BATCH_SIZE = 100;
-const PLAN_GRAPH_SCHEMA = 1;
+const PLAN_GRAPH_SCHEMA = 2;
 
 function buildTwgConnectionKey(connectionId: string): string {
   const safeId = connectionId.trim().replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, 128);
@@ -348,7 +348,7 @@ export function buildHandoffPlanGraphObject(
   const lastUpdatedAt = new Date(updateMs).toISOString();
   const ackCount = acks.length;
   // Reserve space above the legacy acknowledgment count so existing objects are replaced.
-  const updateSequenceNumber = updateMs * 1000 + Math.min(99, ackCount) + PLAN_GRAPH_SCHEMA * 100;
+  const updateSequenceNumber = plan.twgRevision ?? updateMs * 1000 + Math.min(99, ackCount) + PLAN_GRAPH_SCHEMA * 100;
 
   const cleanBase = (siteBaseUrl ?? plan.siteBaseUrl)?.trim().replace(/\/+$/, '');
   const fallbackUrl = cleanBase ? `${cleanBase}/jira` : 'https://www.atlassian.com/software/jira';

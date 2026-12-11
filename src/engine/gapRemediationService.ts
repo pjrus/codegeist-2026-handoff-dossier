@@ -109,6 +109,7 @@ export async function bulkDraftAndLinkRunbooks(params: {
   return {
     succeeded,
     failed,
+    skippedIssueKeys: uniqueKeys.slice(MAX_BULK_RUNBOOKS),
     message: `${parts.join(' · ')}.`,
   };
 }

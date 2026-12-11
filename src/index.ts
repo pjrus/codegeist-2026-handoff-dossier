@@ -51,8 +51,10 @@ function handoffNotes(value: unknown): string | undefined {
 }
 
 defineLicensed('getBootstrap', async (req) => {
-  const payload = (req.payload ?? {}) as { projectKey?: string; draftId?: string };
-  return getStudioBootstrapData(payload.projectKey, payload.draftId);
+  const payload = (req.payload ?? {}) as {
+    projectKey?: string; draftId?: string; dossierPlanId?: string; dossierDraftId?: string;
+  };
+  return getStudioBootstrapData(payload.projectKey, payload.draftId, payload.dossierPlanId, payload.dossierDraftId);
 });
 
 defineLicensed('listUsers', async (req) => {

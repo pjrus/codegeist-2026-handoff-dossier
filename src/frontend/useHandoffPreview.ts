@@ -238,6 +238,11 @@ export function useHandoffPreview({
 
       setExecutionResult(plan);
       setSelectedKeys({});
+      if (plan.executionPending) {
+        setAnalysisReady(false);
+        setHistory((current) => [plan, ...current.filter((entry) => entry.id !== plan.id)]);
+        return;
+      }
       if (plan.reassignedCount > 0) {
         clearHandoffMetadata();
       }

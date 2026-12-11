@@ -199,18 +199,21 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
         appearance:
           res.succeeded.length === 0
             ? 'error'
-            : res.failed.length > 0
+            : res.failed.length > 0 || res.skippedIssueKeys.length > 0
               ? 'warning'
               : 'success',
         title:
           res.succeeded.length === 0
             ? 'Bulk Runbook Remediation Failed'
-            : res.failed.length > 0
+            : res.failed.length > 0 || res.skippedIssueKeys.length > 0
               ? 'Bulk Runbook Remediation Partially Completed'
               : 'Bulk Runbook Remediation Complete',
         message: res.message,
       });
-      setSelectedTicketKeys({});
+      setSelectedTicketKeys(Object.fromEntries([
+        ...res.skippedIssueKeys,
+        ...res.failed.map((entry) => entry.issueKey),
+      ].map((issueKey) => [issueKey, true])));
       onRemediated();
     } catch (err) {
       setBanner({

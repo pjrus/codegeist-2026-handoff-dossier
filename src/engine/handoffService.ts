@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { getAppContext } from '@forge/api';
 import {
   fetchConfluencePagesForUser,
   listConfluenceSpaces,
@@ -11,6 +12,9 @@ import {
   getExecutionTicket,
   getRawHandoffPlanById,
   readRovoHandoffDraft,
+  readDossierDraft,
+  saveDossierDraft,
+  getHandoffPlanById,
   saveExecutionTicket,
   savePendingHandoff,
   saveRovoHandoffDraft,
@@ -21,6 +25,8 @@ import {
 } from './historyStore';
 import {
   isPlanParticipant,
+  canUserViewPlan,
+  redactPlanForViewer,
   listVisibleHandoffHistory,
 } from './handoffLifecycleService';
 import {
@@ -136,7 +142,9 @@ function resolveLinkedConfluencePages(
 
 const MAX_RECOMMENDED_REPLACEMENTS = 20;
 
-export async function getStudioBootstrapData(scopedProjectKey?: string, draftId?: string) {
+export async function getStudioBootstrapData(
+  scopedProjectKey?: string, draftId?: string, dossierPlanId?: string, dossierDraftId?: string,
+) {
   const [currentUser, projects, users, confluenceSpaces, firstHistoryPage] =
     await Promise.all([
       getCurrentUser(),
@@ -147,12 +155,21 @@ export async function getStudioBootstrapData(scopedProjectKey?: string, draftId?
     ]);
 
   const visibleProjectKeys = new Set(projects.map((p) => p.key));
-  const history = await listVisibleHandoffHistory(
-    10,
-    currentUser.accountId,
-    visibleProjectKeys,
-    firstHistoryPage
-  );
+  const [history, dossierPlan, dossierDraft] = await Promise.all([
+    listVisibleHandoffHistory(
+      10,
+      currentUser.accountId,
+      visibleProjectKeys,
+      firstHistoryPage
+    ),
+    dossierPlanId ? getHandoffPlanById(dossierPlanId) : undefined,
+    dossierDraftId ? readDossierDraft(dossierDraftId, currentUser.accountId) : undefined,
+  ]);
+  const openedPlan = dossierPlan && canUserViewPlan(dossierPlan, currentUser.accountId, visibleProjectKeys)
+    ? await redactPlanForViewer(dossierPlan, currentUser.accountId)
+    : undefined;
+  const visibleDossier = openedPlan &&
+    (openedPlan.tickets.length > 0 || isPlanParticipant(openedPlan, currentUser.accountId)) ? openedPlan : undefined;
 
   const uniqueUsers = new Map<string, JiraUser>();
   uniqueUsers.set(currentUser.accountId, currentUser);
@@ -166,7 +183,10 @@ export async function getStudioBootstrapData(scopedProjectKey?: string, draftId?
     users: Array.from(uniqueUsers.values()),
     confluenceAvailable: confluenceSpaces.available,
     confluenceSpaces: confluenceSpaces.spaces,
-    history,
+    history: visibleDossier ? [visibleDossier, ...history.filter((plan) => plan.id !== visibleDossier.id)] : history,
+    openedDossierId: visibleDossier?.id,
+    dossierDraft,
+    dossierUnavailable: Boolean((dossierPlanId && !visibleDossier) || (dossierDraftId && !dossierDraft)),
     rovoDraft: draftId ? await readRovoHandoffDraft(draftId, currentUser.accountId) : undefined,
   };
 }
@@ -467,6 +487,9 @@ export async function executeSingleTicketHandoff(params: TicketAssignmentSelecti
   });
   await savePendingHandoff(plan);
   const result = await resumeBatchHandoff(plan.id, executor);
+  if (result.executionPending) {
+    throw new Error('Handoff paused. Open Handoff History and select Resume handoff.');
+  }
   return result.tickets[0];
 }
 
@@ -486,11 +509,18 @@ export async function publishDraftHandoffDossier(params: {
   message: string;
 }> {
   const { preview, spaceId } = params;
-  const siteBaseUrl = await getSiteBaseUrl();
+  const [siteBaseUrl, owner] = await Promise.all([getSiteBaseUrl(), getCurrentUser()]);
+  const studioUrl = getStudioUrl(siteBaseUrl);
+  if (!studioUrl) throw new Error('Could not create a link to Baton Handoff Studio.');
+  const id = randomUUID();
+  await saveDossierDraft(id, owner.accountId, {
+    accountId: preview.outgoingUser.accountId,
+    projectKey: preview.projectKey,
+  });
   const dossier = await publishConfluenceHandoffDossier({
     spaceId,
-    titleSuffix: randomUUID().slice(0, 8),
-    studioUrl: getStudioUrl(siteBaseUrl),
+    titleSuffix: id,
+    studioUrl: `${studioUrl}?dossierDraft=${id}`,
   });
   const absoluteDossierUrl = dossier?.url
     ? await resolveAbsoluteSiteUrl(dossier.url, siteBaseUrl)
@@ -768,6 +798,12 @@ async function executePendingTicket(plan: ExecutedHandoffPlan, initial: PendingH
   });
 }
 
+const MIN_TICKET_TIME_MS = 6_000;
+
+function canStartHandoffWork(): boolean {
+  return getAppContext().invocationRemainingTimeInMillis() > MIN_TICKET_TIME_MS;
+}
+
 export async function resumeBatchHandoff(planId: string, authenticatedExecutor?: JiraUser): Promise<ExecutedHandoffPlan> {
   const executor = authenticatedExecutor ?? await getCurrentUser();
   return withHandoffLock(`plan:${planId}`, async () => {
@@ -782,6 +818,10 @@ export async function resumeBatchHandoff(planId: string, authenticatedExecutor?:
     const { spaceId, tickets } = plan.pendingExecution;
     const outcomes = await mapWithConcurrency(tickets, 4, async (ticket) => {
       try {
+        if (!ticket.finished && !canStartHandoffWork()) {
+          const receipt = await getExecutionTicket(plan.id, ticket.issueKey);
+          return { ticket: receipt ?? ticket, paused: !receipt?.finished };
+        }
         return { ticket: await executePendingTicket(plan, ticket) };
       } catch (error) {
         return { error };
@@ -801,6 +841,9 @@ export async function resumeBatchHandoff(planId: string, authenticatedExecutor?:
       tickets: outcomes.flatMap((outcome) => outcome.ticket ? [ticketResult(outcome.ticket)] : []),
     };
     result.reassignedCount = result.tickets.filter((ticket) => ticket.reassigned).length;
+    if (outcomes.some((outcome) => outcome.paused)) {
+      return { ...result, pendingDossierSpaceId: undefined, executionPending: true };
+    }
     if (!result.reassignedCount && !result.tickets.some((ticket) => ticket.assignmentUnverified)) {
       await discardPendingHandoff(plan);
       await clearExecutionTickets(plan.id, tickets).catch(() => undefined);
@@ -815,11 +858,15 @@ export async function resumeBatchHandoff(planId: string, authenticatedExecutor?:
 }
 
 async function publishPendingDossier(result: ExecutedHandoffPlan, recovering = false): Promise<ExecutedHandoffPlan> {
+  if (result.pendingDossierSpaceId && !canStartHandoffWork()) {
+    return { ...result, pendingDossierSpaceId: undefined, executionPending: true };
+  }
   if (result.pendingDossierSpaceId) {
+    const studioUrl = getStudioUrl(result.siteBaseUrl);
     const dossier = await publishConfluenceHandoffDossier({
       spaceId: result.pendingDossierSpaceId,
       titleSuffix: result.id,
-      studioUrl: getStudioUrl(result.siteBaseUrl),
+      studioUrl: studioUrl ? `${studioUrl}?dossierPlan=${encodeURIComponent(result.id)}` : undefined,
       ...(recovering ? { recoverExisting: true } : {}),
     });
     if (dossier?.url) {
@@ -833,8 +880,10 @@ async function publishPendingDossier(result: ExecutedHandoffPlan, recovering = f
     result.updatedAt = new Date().toISOString();
     await saveHandoffPlan(result);
   }
+  if (!canStartHandoffWork()) return result;
   try {
-    const ingestion = await ingestHandoffPlansToTeamworkGraph([result], { siteBaseUrl: result.siteBaseUrl });
+    const latest = result.twgRevision ? await getHandoffPlanById(result.id) : result;
+    const ingestion = await ingestHandoffPlansToTeamworkGraph(latest ? [latest] : [], { siteBaseUrl: result.siteBaseUrl });
     if (ingestion.ingested) {
       result.twgIngested = true;
       result.twgEntityId = ingestion.entityIds[0];

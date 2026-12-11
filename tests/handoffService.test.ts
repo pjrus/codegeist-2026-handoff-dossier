@@ -11,6 +11,11 @@ import {
 } from '../src/engine/scoring';
 import { ExecutedHandoffPlan, JiraIssueSnapshot, JiraUser, PendingHandoffTicket } from '../src/engine/types';
 
+const remainingTime = vi.hoisted(() => vi.fn(() => 25_000));
+vi.mock('@forge/api', () => ({
+  getAppContext: () => ({ invocationRemainingTimeInMillis: remainingTime }),
+}));
+
 const mockJira = vi.hoisted(() => ({
   getCurrentUser: vi.fn(),
   getSiteBaseUrl: vi.fn(async () => 'https://demo.atlassian.net'),
@@ -75,6 +80,8 @@ const mockHistory = vi.hoisted(() => ({
   getExecutionTicket: vi.fn(),
   saveExecutionTicket: vi.fn(),
   saveRovoHandoffDraft: vi.fn(),
+  saveDossierDraft: vi.fn(),
+  readDossierDraft: vi.fn(),
   withHandoffLock: vi.fn((_key: string, operation: () => Promise<unknown>) => operation()),
   markPlanTwgIngested: vi.fn(async () => undefined),
   saveTicketAcknowledgment: vi.fn(),
@@ -191,6 +198,7 @@ describe('Handoff service orchestration', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    remainingTime.mockReset().mockReturnValue(25_000);
     mockJira.getCurrentUser.mockResolvedValue(alex);
     mockJira.getSiteBaseUrl.mockResolvedValue('https://demo.atlassian.net');
     mockJira.listJiraProjects.mockResolvedValue([{ id: '1', key: 'REL', name: 'Baton' }]);
@@ -357,6 +365,20 @@ describe('Handoff service orchestration', () => {
     expect(storedPlans.get(planId)?.pendingExecution).toBeUndefined();
   });
 
+  it('pauses a batch before starting the next Jira write and resumes the stored plan', async () => {
+    mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue()]);
+    remainingTime.mockReturnValue(5_000);
+    const paused = await executeBatchHandoff({
+      outgoingAccountId: alex.accountId,
+      assignments: [{ issueKey: 'REL-1', newAssigneeAccountId: maya.accountId }],
+    });
+    expect(paused).toMatchObject({ executionPending: true, reassignedCount: 0 });
+    expect(mockJira.reassignJiraIssue).not.toHaveBeenCalled();
+    remainingTime.mockReturnValue(25_000);
+    await expect(resumeBatchHandoff(paused.id)).resolves.toMatchObject({ reassignedCount: 1 });
+    expect(mockJira.reassignJiraIssue).toHaveBeenCalledOnce();
+  });
+
   it('skips a newer assignee and restores a previously unassigned issue during rollback', async () => {
     const ticket = {
       issueKey: 'REL-1', summary: 'Issue', riskLevel: 'Low', riskScore: 5,
@@ -464,6 +486,7 @@ describe('Handoff service orchestration', () => {
     mockJira.fetchJiraCommentsSince.mockResolvedValueOnce([
       latestComment,
       { ...latestComment, created: '2026-12-02T12:00:00Z', excerpt: 'Read the handoff' },
+      { ...latestComment, batonPlanId: savedPlan.id, excerpt: 'Original Baton brief' },
     ]);
     mockJira.reassignJiraIssue.mockResolvedValue(undefined);
     mockJira.postJiraComment.mockResolvedValue(undefined);
@@ -600,7 +623,10 @@ describe('Handoff service orchestration', () => {
       'https://demo.atlassian.net/wiki/spaces/ENG/pages/77'
     );
     expect(mockJira.reassignJiraIssue).not.toHaveBeenCalled();
-    expect(mockConfluence.publishConfluenceHandoffDossier).toHaveBeenCalledTimes(1);
+    const [draftId] = mockHistory.saveDossierDraft.mock.calls[0];
+    expect(mockConfluence.publishConfluenceHandoffDossier).toHaveBeenCalledWith(expect.objectContaining({
+      studioUrl: `https://demo.atlassian.net/jira/apps/app-id/env-id?dossierDraft=${draftId}`,
+    }));
   });
 
   it('computes Confluence Page Byline Bus Factor and staleness accurately', async () => {
@@ -735,6 +761,7 @@ describe('Handoff service orchestration', () => {
     const res = await bulkDraftAndLinkRunbooks({ issueKeys: twelveKeys, spaceId: 'space-1' });
     expect(res.succeeded).toHaveLength(10);
     expect(res.message).toContain('2 remaining');
+    expect(res.skippedIssueKeys).toEqual(['REL-11', 'REL-12']);
     expect(mockJira.getSiteBaseUrl).toHaveBeenCalledTimes(1);
   });
 
@@ -764,7 +791,7 @@ describe('Handoff service orchestration', () => {
       expect.stringContaining('Leave Window: 2026-12-15 to 2026-12-23')
     );
     expect(mockConfluence.publishConfluenceHandoffDossier).toHaveBeenCalledWith(
-      { spaceId: 'space-1', titleSuffix: plan.id, studioUrl: 'https://demo.atlassian.net/jira/apps/app-id/env-id' }
+      { spaceId: 'space-1', titleSuffix: plan.id, studioUrl: `https://demo.atlassian.net/jira/apps/app-id/env-id?dossierPlan=${plan.id}` }
     );
   });
 
@@ -820,6 +847,7 @@ describe('Handoff service orchestration', () => {
     expect(brief.activeHandoff?.acknowledged).toBe(false);
 
     mockJira.getCurrentUser.mockResolvedValue(maya);
+    mockHistory.getHandoffPlanById.mockResolvedValueOnce(activePlan);
     const ackRes = await acknowledgeTicketHandoff({ issueKey: 'REL-1' });
     expect(ackRes.planId).toBe('plan-ack-1');
     expect(ackRes.issueKey).toBe('REL-1');
@@ -1757,6 +1785,7 @@ describe('Handoff service orchestration', () => {
     expect(brief.activeHandoff?.planId).toBe('plan-lower');
 
     mockJira.getCurrentUser.mockResolvedValue(maya);
+    mockHistory.getHandoffPlanById.mockResolvedValueOnce(plan);
     const ack = await acknowledgeTicketHandoff({ issueKey: 'rel-1' });
     expect(ack.issueKey).toBe('REL-1');
 
@@ -1845,6 +1874,31 @@ describe('Handoff service orchestration', () => {
     expect(boot.history.map((p) => p.id)).toEqual(['plan-rel-page2']);
     expect(mockJira.listAssignableUsers).toHaveBeenCalledWith();
     expect(mockHistory.hydratePlans).toHaveBeenCalledWith([visiblePlan]);
+  });
+
+  it('opens the exact dossier outside recent history and checks the viewer’s issue access', async () => {
+    const plan: ExecutedHandoffPlan = {
+      id: 'plan-old-dossier', executedAt: '2026-12-01T10:00:00Z', executedByAccountId: alex.accountId,
+      outgoingAccountId: alex.accountId, outgoingDisplayName: alex.displayName, projectKey: 'REL',
+      totalTickets: 2, reassignedCount: 2, criticalOrHighRiskCount: 0, tribalKnowledgeGapCount: 0, twgIngested: false,
+      tickets: ['REL-1', 'REL-2'].map((issueKey) => ({
+        issueKey, summary: 'Handoff ticket', riskLevel: 'Low', riskScore: 5,
+        newAssigneeAccountId: maya.accountId, newAssigneeDisplayName: maya.displayName,
+        reassigned: true, commentPosted: true,
+      })),
+    };
+    mockConfluence.listConfluenceSpaces.mockResolvedValue({ available: false, spaces: [] });
+    mockHistory.getHandoffPlanById.mockResolvedValue(plan);
+    mockJira.getCurrentUser.mockResolvedValue(sam);
+    mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue({ key: 'REL-1' })]);
+    const visible = await getStudioBootstrapData(undefined, undefined, plan.id);
+    expect(visible.openedDossierId).toBe(plan.id);
+    expect(visible.history[0].tickets.map((ticket) => ticket.issueKey)).toEqual(['REL-1']);
+
+    mockJira.fetchIssuesByKeys.mockResolvedValue([]);
+    const hidden = await getStudioBootstrapData(undefined, undefined, plan.id);
+    expect(hidden.dossierUnavailable).toBe(true);
+    expect(hidden.history).toEqual([]);
   });
 
   it('redacts plan for assignee whose ticket reassignment failed (reassigned: false)', async () => {

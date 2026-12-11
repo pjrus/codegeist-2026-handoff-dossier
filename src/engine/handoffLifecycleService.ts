@@ -6,7 +6,6 @@ import {
   getRawHandoffPlanById,
   HandoffPlanPage,
   hydratePlans,
-  listAcknowledgmentsForPlan,
   queryHandoffPlans,
   saveHandoffPlan,
   saveTicketAcknowledgment,
@@ -78,7 +77,7 @@ export function canUserViewPlan(
 /**
  * Jira issue permissions gate ticket metadata. Plan participants also receive private plan fields.
  */
-async function redactPlanForViewer(
+export async function redactPlanForViewer(
   plan: ExecutedHandoffPlan,
   userAccountId: string
 ): Promise<ExecutedHandoffPlan> {
@@ -186,15 +185,16 @@ export async function acknowledgeTicketHandoff(params: {
   planId?: string;
 }): Promise<AcknowledgeHandoffResult> {
   const issueKey = normalizeIssueKey(params.issueKey);
-  if (!issueKey) {
-    throw new Error('issueKey is required to acknowledge a handoff.');
-  }
+  if (!issueKey) throw new Error('issueKey is required to acknowledge a handoff.');
+  const planId = params.planId ?? (await findLatestActivePlanForIssue(issueKey))?.id;
+  if (!planId) throw new Error(`No active handoff plan found for issue ${issueKey}.`);
+  return withHandoffLock(`plan:${planId}`, () => performAcknowledgment(issueKey, planId));
+}
 
+async function performAcknowledgment(issueKey: string, planId: string): Promise<AcknowledgeHandoffResult> {
   const [currentUser, plan, siteBaseUrl] = await Promise.all([
     getCurrentUser(),
-    params.planId
-      ? getHandoffPlanById(params.planId)
-      : findLatestActivePlanForIssue(issueKey),
+    getHandoffPlanById(planId),
     getSiteBaseUrl(),
   ]);
 
@@ -237,14 +237,15 @@ export async function acknowledgeTicketHandoff(params: {
     acknowledgedAt: new Date().toISOString(),
   };
 
-  await saveTicketAcknowledgment(plan.id, acknowledgment);
-  const acknowledgments = await listAcknowledgmentsForPlan(plan.id, {
-    ...(plan.acknowledgments ?? {}),
+  const twgRevision = await saveTicketAcknowledgment(plan.id, acknowledgment);
+  const acknowledgments = {
+    ...plan.acknowledgments,
     [issueKey]: acknowledgment,
-  });
+  };
 
   const updatedPlan: ExecutedHandoffPlan = {
     ...plan,
+    twgRevision,
     acknowledgments,
   };
   await ingestHandoffPlansToTeamworkGraph([updatedPlan], { siteBaseUrl }).catch(() => undefined);
@@ -467,9 +468,10 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
     const live = liveByKey.get(normKey);
     if (!live) return undefined;
 
-    const newComments = live.commentsTruncated
+    const comments = live.commentsTruncated
       ? await fetchJiraCommentsSince(live.key, executedMs)
       : live.comments.filter((comment) => Date.parse(comment.created) > executedMs);
+    const newComments = comments.filter((comment) => comment.batonPlanId !== plan.id);
     const latest = newComments.reduce<(typeof newComments)[number] | undefined>(
       (latest, comment) => !latest || Date.parse(comment.created) > Date.parse(latest.created) ? comment : latest,
       undefined,

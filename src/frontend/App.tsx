@@ -62,6 +62,9 @@ interface BootstrapData {
   confluenceSpaces: ConfluenceSpaceSummary[];
   history: ExecutedHandoffPlan[];
   rovoDraft?: RovoHandoffDraft;
+  openedDossierId?: string;
+  dossierDraft?: { accountId: string; projectKey?: string };
+  dossierUnavailable?: boolean;
 }
 
 interface SelectOption {
@@ -110,6 +113,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
   const [loadingBootstrap, setLoadingBootstrap] = useState(true);
   const [resumingPlanId, setResumingPlanId] = useState<string | null>(null);
   const hasOpenedRovoDraft = useRef(false);
+  const hasOpenedDossierDraft = useRef(false);
 
   const [selectedUserId, setSelectedUserId] = useState<string>('');
   const [selectedProjectKey, setSelectedProjectKey] = useState<string>('');
@@ -204,15 +208,28 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
     setErrorMessage(null);
     try {
       const page = await view.createHistory().catch(() => undefined);
-      const draftId = new URLSearchParams(page?.location.search).get('handoff');
+      const query = new URLSearchParams(page?.location.search);
       const data = await invoke<BootstrapData>('getBootstrap', {
         projectKey: projectScope || undefined,
-        draftId: draftId ?? undefined,
+        draftId: query.get('handoff') ?? undefined,
+        dossierPlanId: query.get('dossierPlan') ?? undefined,
+        dossierDraftId: query.get('dossierDraft') ?? undefined,
       });
       if (reqId !== bootstrapRequestIdRef.current) return;
       currentUserIdRef.current = data.currentUser.accountId;
       setBootstrap(data);
       setHistory(data.history ?? []);
+      if (data.openedDossierId) setActiveTab(3);
+      if (data.dossierUnavailable) {
+        setErrorMessage('This dossier has expired or is unavailable with your current Jira access.');
+      }
+      if (data.dossierDraft && !hasOpenedDossierDraft.current) {
+        hasOpenedDossierDraft.current = true;
+        setSelectedUserId(data.dossierDraft.accountId);
+        setSelectedProjectKey(data.dossierDraft.projectKey ?? '');
+        setActiveTab(0);
+        void runAnalysis(data.dossierDraft.accountId, data.dossierDraft.projectKey ?? '');
+      }
       if (data.rovoDraft && !hasOpenedRovoDraft.current) {
         hasOpenedRovoDraft.current = true;
         setSelectedIssueKey(data.rovoDraft.issueKey);
@@ -269,6 +286,9 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
     setErrorMessage(null);
     try {
       const plan = await invoke<ExecutedHandoffPlan>('resumeHandoff', { planId });
+      if (plan.executionPending) {
+        setErrorMessage(`Handoff paused after ${plan.reassignedCount} reassignment(s). Select Resume handoff to continue.`);
+      }
       if (plan.confluenceDossierError) setErrorMessage(plan.confluenceDossierError);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to resume the handoff.');
@@ -606,6 +626,7 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
           <TabPanel>
             <HandoffHistoryTab
               history={history}
+              openedDossierId={bootstrap?.openedDossierId}
               currentUserAccountId={bootstrap?.currentUser.accountId}
               welcomeBackLoading={welcomeBackLoading}
               rollingBack={rollingBack}
