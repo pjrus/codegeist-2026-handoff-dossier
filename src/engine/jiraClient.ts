@@ -22,3 +22,4 @@ export {
   createBackupDocReviewJiraTask,
 } from './jira/remediation';
 export { getSiteBaseUrl, getStudioUrl, resolveAbsoluteSiteUrl } from './jira/urls';
+export { canAdministerProject } from './jira/directory';

@@ -139,6 +139,7 @@ export interface HandoffPreview {
   gaps: TribalKnowledgeGap[];
   soloDocs: ConfluencePageSnapshot[];
   availableTeammates: JiraUser[];
+  wipThreshold?: number;
   wipByAccountId?: Record<string, number>;
   wipPartial?: boolean;
 }
@@ -341,7 +342,13 @@ export interface BusFactorMemberRow {
   riskBreakdown: RiskFactor[];
 }
 
+export interface RiskThresholds {
+  urgencyDays: number;
+  wipThreshold: number;
+}
+
 export interface TeamBusFactorReport {
+  undocumentedHighRiskCount: number;
   generatedAt: string;
   projectKey?: string;
   teamResilienceScore: number;

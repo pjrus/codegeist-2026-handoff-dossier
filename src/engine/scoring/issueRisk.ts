@@ -1,6 +1,7 @@
 import { JiraIssueSnapshot, RiskFactor, RiskLevel } from '../types';
 import { hasTribalKnowledgeGap } from './knowledgeGaps';
 
+export const DEFAULT_URGENCY_DAYS = 7;
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
 
 export function mapScoreToRiskLevel(score: number): RiskLevel {
@@ -16,7 +17,8 @@ export function mapScoreToRiskLevel(score: number): RiskLevel {
 export function computeRiskScore(
   issue: JiraIssueSnapshot,
   linkedPagesCount: number,
-  now: Date = new Date()
+  now: Date = new Date(),
+  urgencyDays = DEFAULT_URGENCY_DAYS
 ): { riskScore: number; riskLevel: RiskLevel; riskFactors: RiskFactor[] } {
   if (issue.statusCategory.toLowerCase() === 'done') {
     return { riskScore: 0, riskLevel: 'Low', riskFactors: [] };
@@ -50,9 +52,9 @@ export function computeRiskScore(
         factors.push({ label: 'Overdue commitment', points: 25 });
       } else if (daysUntilDue === 0) {
         factors.push({ label: 'Due today', points: 25 });
-      } else if (daysUntilDue <= 7) {
+      } else if (daysUntilDue <= urgencyDays) {
         factors.push({ label: `Due in ${daysUntilDue}d`, points: 25 });
-      } else if (daysUntilDue <= 14) {
+      } else if (daysUntilDue <= urgencyDays * 2) {
         factors.push({ label: `Due in ${daysUntilDue}d`, points: 15 });
       }
     }

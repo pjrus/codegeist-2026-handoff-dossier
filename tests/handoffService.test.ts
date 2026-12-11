@@ -18,6 +18,7 @@ vi.mock('@forge/api', () => ({
 }));
 
 const mockJira = vi.hoisted(() => ({
+  canAdministerProject: vi.fn(),
   getCurrentUser: vi.fn(),
   getSiteBaseUrl: vi.fn(async () => 'https://demo.atlassian.net'),
   getStudioUrl: vi.fn(() => 'https://demo.atlassian.net/jira/apps/app-id/env-id'),
@@ -115,6 +116,8 @@ vi.mock('../src/engine/twgClient', () => mockTwg);
 vi.mock('../src/engine/historyStore', () => mockHistory);
 
 import {
+  projectThresholds,
+  getContinuityDashboard,
   acknowledgeTicketHandoff,
   analyzeTeamBusFactor,
   analyzeUserHandoff,
@@ -285,6 +288,41 @@ describe('Handoff service orchestration', () => {
       return active?.tickets.some((ticket) => ticket.issueKey.toUpperCase() === issueKey) ? active.id : undefined;
     });
     mockHistory.getRawHandoffPlanById.mockImplementation(async (planId: string) => structuredClone(storedPlans.get(planId)));
+  });
+
+  it('restricts project settings to administrators and rejects out-of-range values', async () => {
+    mockJira.canAdministerProject.mockResolvedValueOnce(false).mockResolvedValue(true);
+    await expect(projectThresholds('REL', { urgencyDays: 2, wipThreshold: 4 })).rejects.toThrow(/permission/);
+    await expect(projectThresholds('REL', { urgencyDays: 0, wipThreshold: 4 })).rejects.toThrow(/whole numbers/);
+    await expect(projectThresholds('REL', { urgencyDays: 2, wipThreshold: 1.5 })).rejects.toThrow(/whole numbers/);
+    expect(mitigationTasks.size).toBe(0);
+  });
+
+  it('uses project-specific urgency and projected WIP settings without changing other projects', async () => {
+    mockJira.canAdministerProject.mockResolvedValue(true);
+    await projectThresholds('REL', { urgencyDays: 2, wipThreshold: 4 });
+    expect(await projectThresholds('OTHER')).toEqual({ urgencyDays: 7, wipThreshold: 6 });
+    const dueDate = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
+    mockJira.fetchOpenIssuesForUser.mockResolvedValue({ issues: [makeIssue({ dueDate })], truncated: false });
+    const preview = await analyzeUserHandoff('acc-alex', 'REL');
+    expect(preview.wipThreshold).toBe(4);
+    expect(preview.tickets[0].riskScore).toBe(35);
+  });
+
+  it('counts only undocumented high-risk issues and active visible handoffs in the gadget', async () => {
+    const urgent = makeIssue({ dueDate: '2020-01-01' });
+    mockJira.fetchOpenIssuesForProject.mockResolvedValue({
+      issues: [urgent, makeIssue({ key: 'REL-2' })], truncated: true,
+    });
+    mockJira.fetchIssuesByKeys.mockResolvedValue([urgent]);
+    const plan = { id: 'active', outgoingAccountId: alex.accountId, tickets: [{ issueKey: urgent.key, reassigned: true }] };
+    mockHistory.queryHandoffPlans.mockResolvedValue({
+      plans: [plan, { ...plan, id: 'returned', reclaimedAt: '2026-01-01' }],
+    });
+    expect(await getContinuityDashboard()).toMatchObject({
+      undocumented: 1, active: 1, historyCount: 2, partial: true, empty: false,
+      studioUrl: 'https://demo.atlassian.net/jira/apps/app-id/env-id',
+    });
   });
 
   it('counts a teammate-authored linked Confluence page as documented (even when absent from user top-50 pages)', async () => {

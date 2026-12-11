@@ -157,7 +157,7 @@ export function useHandoffPreview({
       assignments,
       selectedKeyList,
       preview.availableTeammates,
-      { wipByAccountId: preview.wipByAccountId }
+      { wipByAccountId: preview.wipByAccountId, wipThreshold: preview.wipThreshold }
     );
   }, [preview, assignments, selectedKeyList]);
 

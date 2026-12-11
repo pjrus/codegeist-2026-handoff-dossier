@@ -137,3 +137,12 @@ export async function resolveProjectIssueTypeName(projectKey: string): Promise<s
     return 'Task';
   }
 }
+
+export async function canAdministerProject(projectKey: string): Promise<boolean> {
+  const response = await api.asUser().requestJira(
+    route`/rest/api/3/mypermissions?projectKey=${projectKey}&permissions=ADMINISTER_PROJECTS`
+  );
+  if (!response.ok) throw new Error('Could not verify Jira project permissions.');
+  const data = await response.json() as { permissions?: { ADMINISTER_PROJECTS?: { havePermission?: boolean } } };
+  return data.permissions?.ADMINISTER_PROJECTS?.havePermission === true;
+}

@@ -16,6 +16,16 @@ modules:
       render: native
       title: Baton Handoff Studio
 
+  jira:dashboardGadget:
+    - key: baton-team-continuity
+      title: Baton — Team Continuity & Bus Factor
+      description: See team resilience, critical dependencies, undocumented high-risk issues and active handoffs.
+      thumbnail: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+
   jira:issuePanel:
     - key: baton-issue-continuity-panel
       resource: main

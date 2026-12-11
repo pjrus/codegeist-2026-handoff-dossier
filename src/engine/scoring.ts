@@ -1,4 +1,5 @@
-export { mapScoreToRiskLevel, computeRiskScore } from './scoring/issueRisk';
+export { isActiveHandoff } from './scoring/activeHandoff';
+export { DEFAULT_URGENCY_DAYS, mapScoreToRiskLevel, computeRiskScore } from './scoring/issueRisk';
 export {
   isHighOrActiveStatusPriority,
   isHighOrActiveIssue,
@@ -23,3 +24,4 @@ export {
   autoBalanceAssignments,
 } from './scoring/workload';
 export { buildContinuityBriefText } from './scoring/continuityBrief';
+export { validThresholds } from './scoring/thresholds';

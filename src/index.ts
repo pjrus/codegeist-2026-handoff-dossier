@@ -3,6 +3,8 @@ import { requireActiveLicense } from './license';
 import { listConfluencePagesBySpaceKey } from './engine/confluenceClient';
 import { listAssignableUsers } from './engine/jiraClient';
 import {
+  getContinuityDashboard,
+  projectThresholds,
   acknowledgeTicketHandoff,
   analyzeTeamBusFactor,
   analyzeUserHandoff,
@@ -49,6 +51,12 @@ function handoffNotes(value: unknown): string | undefined {
   }
   return value.trim() || undefined;
 }
+
+defineLicensed('getContinuityDashboard', () => getContinuityDashboard());
+
+defineLicensed('projectThresholds', ({ payload }) =>
+  projectThresholds(requireString(payload?.projectKey, 'Project key'), payload?.update)
+);
 
 defineLicensed('getBootstrap', async (req) => {
   const payload = (req.payload ?? {}) as {

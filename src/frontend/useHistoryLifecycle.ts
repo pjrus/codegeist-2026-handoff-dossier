@@ -1,3 +1,4 @@
+import { isActiveHandoff } from '../engine/scoring';
 import { Dispatch, SetStateAction, useMemo, useState } from 'react';
 import { invoke } from './invoke';
 import {
@@ -34,9 +35,7 @@ export function buildActiveHandoffBannerEntries(
   history: ExecutedHandoffPlan[],
   now: Date = new Date()
 ): ActiveHandoffBannerEntry[] {
-  const active = history.filter(
-    (plan) => !plan.rolledBackAt && !plan.reclaimedAt && plan.reassignedCount > 0
-  );
+  const active = history.filter(isActiveHandoff);
   const enriched = active.map((plan) => {
     const daysUntilReturn = getDaysUntilIsoDate(plan.returnDate, now);
     const isReturningSoon = daysUntilReturn !== null && daysUntilReturn <= 7;

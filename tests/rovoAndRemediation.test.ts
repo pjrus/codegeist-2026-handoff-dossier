@@ -412,6 +412,7 @@ describe('Rovo & MCP action handlers (src/rovo/actions.ts)', () => {
       const report: TeamBusFactorReport = {
         generatedAt: '2026-12-10T11:00:00Z',
         projectKey: 'REL',
+        undocumentedHighRiskCount: 0,
         teamResilienceScore: 64,
         scannedMemberCount: 2,
         criticalSpofCount: 1,
@@ -509,6 +510,7 @@ describe('Rovo & MCP action handlers (src/rovo/actions.ts)', () => {
       mockHandoffService.analyzeTeamBusFactor.mockResolvedValueOnce({
         generatedAt: '2026-12-10T11:00:00Z',
         projectKey: undefined,
+        undocumentedHighRiskCount: 0,
         teamResilienceScore: 100,
         scannedMemberCount: 0,
         criticalSpofCount: 0,

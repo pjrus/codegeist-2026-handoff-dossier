@@ -1,3 +1,4 @@
+import { readThresholds, thresholdsByProject } from './thresholds';
 import { fetchConfluencePagesForUser } from '../confluenceClient';
 import {
   clearExecutionTickets,
@@ -69,7 +70,7 @@ export async function executeSingleTicketHandoff(params: TicketAssignmentSelecti
   const linkedPages = resolveLinkedConfluencePages(issue, new Map());
   const analyzed = {
     issue,
-    ...computeRiskScore(issue, linkedPages.length),
+    ...computeRiskScore(issue, linkedPages.length, undefined, (await readThresholds(issue.projectKey)).urgencyDays),
     linkedPages,
     hasTribalKnowledgeGap: hasTribalKnowledgeGap(issue, linkedPages.length),
     recommendedReplacements: [],
@@ -128,9 +129,10 @@ async function buildLightweightExecutionPreview(
       : { accountId: outgoingAccountId, displayName: 'Selected User' });
 
   const pageById = new Map(confluenceResult.pages.map((p) => [p.id, p]));
+  const thresholds = await thresholdsByProject(openSelectedIssues);
   const analyzedTickets: AnalyzedTicket[] = openSelectedIssues.map((issue) => {
     const linkedPages = resolveLinkedConfluencePages(issue, pageById);
-    const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, linkedPages.length);
+    const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, linkedPages.length, undefined, thresholds.get(issue.projectKey)?.urgencyDays);
     return {
       issue,
       riskScore,

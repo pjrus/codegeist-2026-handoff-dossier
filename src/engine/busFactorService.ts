@@ -1,3 +1,4 @@
+import { thresholdsByProject } from './handoff/thresholds';
 import { createHash, randomUUID } from 'node:crypto';
 import { kvs } from '@forge/kvs';
 import { fetchConfluencePagesForUser } from './confluenceClient';
@@ -46,6 +47,14 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
     truncated: issuesTruncated,
     docsTruncated,
   } = projectScan;
+
+  const thresholds = await thresholdsByProject(projectIssues);
+  const now = new Date();
+  const highRisk = new Set(projectIssues.filter(issue => {
+    const { riskLevel } = computeRiskScore(issue, issue.remoteConfluencePageIds.length, now,
+      thresholds.get(issue.projectKey)?.urgencyDays);
+    return riskLevel === 'Critical' || riskLevel === 'High';
+  }));
 
   const userMap = new Map<string, JiraUser>();
   userMap.set(currentUser.accountId, currentUser);
@@ -120,8 +129,7 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
     const undocumentedTicketKeys: string[] = [];
 
     for (const issue of ownedIssues) {
-      const { riskLevel } = computeRiskScore(issue, issue.remoteConfluencePageIds.length);
-      if (riskLevel === 'Critical' || riskLevel === 'High') {
+      if (highRisk.has(issue)) {
         criticalOrHighCount += 1;
       }
       if (issue.links.some((l) => l.isBlocker)) {
@@ -181,8 +189,7 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
     let blockedCount = 0;
     const undocKeys: string[] = [];
     for (const issue of unassignedIssues) {
-      const { riskLevel } = computeRiskScore(issue, issue.remoteConfluencePageIds.length);
-      if (riskLevel === 'Critical' || riskLevel === 'High') {
+      if (highRisk.has(issue)) {
         unassignedHighRiskCount += 1;
       }
       if (issue.links.some((l) => l.isBlocker)) blockedCount += 1;
@@ -238,6 +245,8 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
     teamResilienceScore,
     scannedMemberCount: nonUnassignedMembers.length,
     criticalSpofCount: members.filter((m) => m.status === 'Critical SPOF').length,
+    undocumentedHighRiskCount: [...highRisk].filter(issue =>
+      hasTribalKnowledgeGap(issue, issue.remoteConfluencePageIds.length)).length,
     totalUndocumentedTickets: members.reduce((sum, m) => sum + m.undocumentedTicketCount, 0),
     totalSoloDocs: members.reduce((sum, m) => sum + m.soloMaintainedDocCount, 0),
     unassignedHighRiskCount,

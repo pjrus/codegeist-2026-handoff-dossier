@@ -1,3 +1,4 @@
+import { ContinuityGadget } from './ContinuityGadget';
 import React from 'react';
 import { Box, Inline, Spinner, Text, useProductContext } from '@forge/react';
 import { ConfluenceBylinePanel } from './ConfluenceBylinePanel';
@@ -16,6 +17,8 @@ export const App: React.FC = () => {
       </Box>
     );
   }
+
+  if (productContext.moduleKey === 'baton-team-continuity') return <ContinuityGadget />;
 
   const extension = productContext.extension as
     | {

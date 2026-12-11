@@ -73,9 +73,9 @@ Focus: Complete the **consume + ingest** requirement for the **Best Apps with Te
 
 Focus: Extend Baton from an on-demand studio into an always-visible, proactive Business Teams continuity layer across Jira and Confluence.
 
-- [ ] **Jira Dashboard Gadget (`jira:dashboardGadget`) — "Team Continuity & Bus Factor"**
-  - Verify `jira:dashboardGadget` manifest schema via Forge MCP.
-  - Build a compact UI Kit gadget displaying Team Resilience Score, Critical SPOF count, Undocumented High-Risk count, and Active Handoffs, with a direct link into Handoff Studio.
+- [x] **Jira Dashboard Gadget (`jira:dashboardGadget`) — "Team Continuity & Bus Factor"**
+  - Verified the classic gadget schema via Forge MCP. Plan migration before the announced May 2027 deprecation.
+  - Native gadget shows site-wide resilience, critical SPOFs, undocumented high-risk issues and active handoffs among the latest 10 visible plans. Includes a Studio link. Live-site QA pending.
 - [ ] **Confluence Live Macro (`confluence:macro`) — "Baton Team Continuity Widget"**
   - Verify `confluence:macro` manifest schema via Forge MCP.
   - Build an embeddable Confluence macro for Team Home pages and Handoff Dossiers showing live Bus Factor status and active handoff coverage for non-Jira business stakeholders.
@@ -89,8 +89,8 @@ Focus: Extend Baton from an on-demand studio into an always-visible, proactive B
 
 ## Final Phase: Polish, QA, Marketplace & Submission
 
-- [ ] **Optional Polish (Time Permitting):**
-  - Project-level configurable risk thresholds (due-date urgency window, WIP overload cap) stored in Forge Storage.
+- [x] **Project risk settings**
+  - Select a project in Studio and open Project risk settings. Jira project admins can save urgency days (default 7, reduced points through twice the window) and a projected WIP warning threshold (default 6) in Forge KVS. Site-wide previews use the default WIP warning and each issue’s project urgency window.
 - [ ] **Docs & Repo Hygiene:**
   - Sync `PLAN.md`, `ARCHITECTURE.md`, and `README.md` with all implemented modules, surfaces, and bonus tracks.
   - Verify least-privilege scopes in `manifest.yml` and clean error/empty states across all surfaces.

@@ -1,3 +1,4 @@
+import { readThresholds, thresholdsByProject } from './thresholds';
 import { fetchConfluencePagesForUser } from '../confluenceClient';
 import { findLatestActivePlanForIssue } from '../historyStore';
 import { isPlanParticipant } from '../handoffLifecycleService';
@@ -75,10 +76,11 @@ export async function analyzeUserHandoff(
   const pageById = new Map(confluenceResult.pages.map((p) => [p.id, p]));
   const collaboratorIndex = buildProjectCollaboratorIndex(issues);
 
+  const thresholds = await thresholdsByProject(issues);
   const analyzedTickets: AnalyzedTicket[] = issues
     .map((issue) => {
       const linkedPages = resolveLinkedConfluencePages(issue, pageById);
-      const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, linkedPages.length);
+      const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, linkedPages.length, undefined, thresholds.get(issue.projectKey)?.urgencyDays);
       const hasGap = hasTribalKnowledgeGap(issue, linkedPages.length);
 
       const recommendedReplacements = singleUserMode
@@ -143,6 +145,7 @@ export async function analyzeUserHandoff(
     soloDocs,
     availableTeammates: singleUserMode ? [currentUser] : otherTeammates,
     wipByAccountId,
+    wipThreshold: normalizedProjectKey ? thresholds.get(normalizedProjectKey)?.wipThreshold : undefined,
     wipPartial: workload.partial || undefined,
   };
 }
@@ -208,7 +211,7 @@ export async function getTicketContinuityBrief(
   const pageById = new Map(confluenceResult.pages.map((p) => [p.id, p]));
   const linkedPages = resolveLinkedConfluencePages(issue, pageById);
 
-  const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, linkedPages.length);
+  const { riskScore, riskLevel, riskFactors } = computeRiskScore(issue, linkedPages.length, undefined, (await readThresholds(issue.projectKey)).urgencyDays);
   const hasGap = hasTribalKnowledgeGap(issue, linkedPages.length);
 
   const recommendedReplacements = includeRecommendations

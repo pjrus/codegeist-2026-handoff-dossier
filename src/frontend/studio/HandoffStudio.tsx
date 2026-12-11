@@ -1,3 +1,4 @@
+import { RiskSettings } from './RiskSettings';
 import React, { useCallback, useEffect, useState } from 'react';
 import { invoke } from '../invoke';
 import {
@@ -298,6 +299,8 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
           analyzing={analyzing}
           runAnalysis={runAnalysis}
         />
+
+        {selectedProjectKey && <RiskSettings key={selectedProjectKey} projectKey={selectedProjectKey} />}
 
         {/* Tabs: Preview, Bus Factor Radar, Tribal Knowledge Gaps, History */}
         <Tabs id="baton-studio-tabs" selected={activeTab} onChange={(idx) => setActiveTab(idx)}>
