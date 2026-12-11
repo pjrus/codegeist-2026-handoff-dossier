@@ -28,6 +28,7 @@ const mockKvs = vi.hoisted(() => {
         getMany: async () => {
           const results = Array.from(store.entries())
             .filter(([k]) => k.startsWith(prefix))
+            .sort(([a], [b]) => a.localeCompare(b))
             .slice(0, limitVal)
             .map(([key, value]) => ({ key, value }));
           return { results, nextCursor: undefined };
@@ -45,12 +46,15 @@ const mockWhereConditions = vi.hoisted(() => ({
 const mockGraph = vi.hoisted(() => ({
   setObjects: vi.fn(),
   scheduleOrUpdateTask: vi.fn(),
+  scheduleChildTask: vi.fn(),
   updateTaskStatus: vi.fn(),
   mapUsers: vi.fn(),
 }));
 
 const mockHistory = vi.hoisted(() => ({
+  TWG_CHANGE_PREFIX: 'baton:twg-change:',
   queryHandoffPlans: vi.fn(),
+  getHandoffPlanById: vi.fn(),
   hydratePlans: vi.fn(async (plans: ExecutedHandoffPlan[]) => plans),
   markPlanTwgIngested: vi.fn(),
 }));
@@ -125,6 +129,7 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     mockHistory.hydratePlans.mockImplementation(async (plans: ExecutedHandoffPlan[]) => plans);
     mockHistory.markPlanTwgIngested.mockResolvedValue(undefined);
     mockGraph.scheduleOrUpdateTask.mockResolvedValue({ status: 'ACCEPTED' });
+    mockGraph.scheduleChildTask.mockResolvedValue({ status: 'ACCEPTED' });
     mockGraph.updateTaskStatus.mockResolvedValue({ status: 'ACCEPTED' });
   });
 
@@ -290,8 +295,8 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     try {
       mockHistory.queryHandoffPlans
         .mockResolvedValueOnce({ plans: [good, bad], nextCursor: 'page-two' })
-        .mockResolvedValueOnce({ plans: [next] })
-        .mockResolvedValueOnce({ plans: [good, bad] });
+        .mockResolvedValueOnce({ plans: [next] });
+      mockHistory.getHandoffPlanById.mockResolvedValue(bad);
       mockGraph.setObjects
         .mockResolvedValueOnce({
           success: true,
@@ -309,16 +314,27 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
       expect(mockGraph.scheduleOrUpdateTask).toHaveBeenCalledOnce();
       const [{ task }] = mockGraph.scheduleOrUpdateTask.mock.calls[0];
       const request = { connectionId, taskId: task.taskId, scanId: 'scan-1', taskExecutionId: 'exec-1' };
-      expect(await runTwgSyncTask(request)).toEqual({ success: true });
+      expect(await runTwgSyncTask(request)).toEqual({ success: false });
+      expect(mockGraph.updateTaskStatus).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'failure' }));
       expect(mockHistory.markPlanTwgIngested).toHaveBeenCalledWith(good.id, `twg:${connectionId}:${good.id}`);
-      await runTwgSyncTask({ ...request, taskExecutionId: 'duplicate' });
+      const childTaskId = mockGraph.scheduleChildTask.mock.calls[0][0].task.taskId;
+      expect(await runTwgSyncTask({ ...request, taskId: childTaskId, taskExecutionId: 'child' })).toEqual({ success: true });
+      await runTwgSyncTask({ ...request, taskId: childTaskId, taskExecutionId: 'duplicate' });
       expect(mockGraph.setObjects).toHaveBeenCalledTimes(2);
       expect(mockHistory.queryHandoffPlans).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'page-two' }));
       now.mockReturnValue(start + 5 * 60_000);
       await runTwgSyncTask({ ...request, scanId: 'scan-3' });
+      expect(mockHistory.queryHandoffPlans).toHaveBeenCalledTimes(2);
       expect(mockGraph.setObjects).toHaveBeenLastCalledWith(expect.objectContaining({
         connectionId, objects: [expect.objectContaining({ id: bad.id })],
       }));
+      const changed = { ...good, updatedAt: new Date(start + 60_000).toISOString() };
+      mockKvs.store.set('baton:twg-change:one', changed.id);
+      mockHistory.getHandoffPlanById.mockResolvedValue(changed);
+      mockGraph.setObjects.mockResolvedValueOnce({ success: true, results: { accepted: [{ id: changed.id }] } });
+      await expect(runTwgSyncTask({ ...request, scanId: 'scan-4' })).resolves.toEqual({ success: true });
+      expect(mockHistory.queryHandoffPlans).toHaveBeenCalledTimes(2);
+      expect(mockKvs.store.has('baton:twg-change:one')).toBe(false);
 
       await onTwgConnectionChangeHandler({ action: 'DELETED', connectionId });
       expect(await listTwgConnectionIds()).toEqual([]);

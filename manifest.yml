@@ -328,6 +328,16 @@ resources:
 app:
   runtime:
     name: nodejs24.x
+  licensing:
+    enabled: true
+  storage:
+    entities:
+      - name: handoff-lock
+        attributes:
+          owner:
+            type: string
+          expiresAt:
+            type: float
   id: ari:cloud:ecosystem::app/062fb841-1fd9-4985-8170-76e17dda2c3f
   rovo:
     tag: baton
@@ -350,6 +360,7 @@ permissions:
     - write:jira-work
     - read:jira-user
     - read:space:confluence
+    - read:page:confluence
     - search:confluence
     - write:page:confluence
     - read:graph:user:atlassian

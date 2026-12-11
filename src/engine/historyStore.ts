@@ -1,4 +1,5 @@
-import { kvs, WhereConditions } from '@forge/kvs';
+import { randomUUID } from 'node:crypto';
+import { Filter, FilterConditions, kvs, WhereConditions } from '@forge/kvs';
 import { clampLimit, mapWithConcurrency, normalizeIssueKey } from './queryUtils';
 import { ExecutedHandoffPlan, HandoffAcknowledgment, PendingHandoffTicket, RovoHandoffDraft } from './types';
 
@@ -8,6 +9,11 @@ const ACTIVE_ISSUE_PREFIX = 'baton:active-issue:';
 const USER_ACTIVE_PREFIX = 'baton:user-active:';
 const ACK_KEY_PREFIX = 'baton:ack:';
 const LEGACY_HISTORY_KEY = 'baton:handoff-history:v1';
+export const TWG_CHANGE_PREFIX = 'baton:twg-change:';
+
+function twgChangeKey() {
+  return `${TWG_CHANGE_PREFIX}${Date.now()}:${randomUUID()}`;
+}
 
 function sanitizeKeySegment(value: string, maxLen = 32): string {
   return value.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, maxLen);
@@ -61,7 +67,13 @@ export function getExecutionTicket(planId: string, issueKey: string) {
   return kvs.get<PendingHandoffTicket>(executionTicketKey(planId, issueKey));
 }
 
-export function saveExecutionTicket(planId: string, ticket: PendingHandoffTicket) {
+export function saveExecutionTicket(planId: string, ticket: PendingHandoffTicket, claimIssue = false) {
+  if (claimIssue) {
+    return kvs.transact()
+      .set(executionTicketKey(planId, ticket.issueKey), ticket)
+      .set(buildActiveIssueKey(ticket.issueKey), planId)
+      .execute();
+  }
   return kvs.set(executionTicketKey(planId, ticket.issueKey), ticket);
 }
 
@@ -70,17 +82,28 @@ export async function clearExecutionTickets(planId: string, tickets: PendingHand
 }
 
 export async function withHandoffLock<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  const entityName = 'handoff-lock';
   const lock = `baton:lock:${key}`;
-  // Longer than the function limit, so a second invocation cannot take over a running write.
+  const owner = randomUUID();
+  const now = Date.now();
+  const value = { owner, expiresAt: now + 60_000 };
   try {
-    await kvs.set(lock, true, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 60, unit: 'SECONDS' } });
+    await kvs.entity(entityName).set(lock, value, { keyPolicy: 'FAIL_IF_EXISTS' }).catch(() =>
+      kvs.transact().set(lock, value, {
+        entityName,
+        conditions: new Filter<typeof value>().and('expiresAt', FilterConditions.lessThanEqualTo(now)),
+      }).execute()
+    );
   } catch (cause) {
     throw new Error('Could not acquire the handoff lock. If an update is already running, try again in a minute.', { cause });
   }
   try {
     return await operation();
   } finally {
-    await kvs.delete(lock).catch(() => undefined);
+    await kvs.transact().delete(lock, {
+      entityName,
+      conditions: new Filter<typeof value>().and('owner', FilterConditions.equalTo(owner)),
+    }).execute().catch(() => undefined);
   }
 }
 
@@ -179,10 +202,10 @@ export async function saveTicketAcknowledgment(
   acknowledgment: HandoffAcknowledgment
 ): Promise<void> {
   const normalizedKey = normalizeIssueKey(acknowledgment.issueKey);
-  await kvs.set(buildAckKey(planId, normalizedKey), {
-    ...acknowledgment,
-    issueKey: normalizedKey,
-  });
+  await kvs.transact()
+    .set(buildAckKey(planId, normalizedKey), { ...acknowledgment, issueKey: normalizedKey })
+    .set(twgChangeKey(), planId, undefined, { ttl: { value: 30, unit: 'DAYS' } })
+    .execute();
 }
 
 /**
@@ -245,45 +268,19 @@ export async function queryHandoffPlans(options?: {
 }
 
 /**
- * Stores each Handoff Plan under its own KVS key, plus O(1) lookup pointers by plan ID,
- * outgoing user, and active issue key so lookups scale past 50 plans without scanning history.
+ * Stores each Handoff Plan and its direct plan-id and outgoing-owner indexes.
+ * Issue ownership is recorded with the Jira write's execution receipt.
  */
 export async function saveHandoffPlan(plan: ExecutedHandoffPlan): Promise<void> {
   const planKey = buildPlanKey(plan);
-  await kvs.set(planKey, plan);
-
-  // Maintain O(1) direct index from plan.id -> planKey
-  try {
-    await kvs.set(buildPlanIdIndexKey(plan.id), planKey);
-  } catch (err) {
-    console.warn('Baton: failed to update plan-id index in KVS', err);
+  const transaction = kvs.transact().set(planKey, plan).set(buildPlanIdIndexKey(plan.id), planKey);
+  if (plan.reassignedCount > 0) {
+    transaction.set(twgChangeKey(), plan.id, undefined, { ttl: { value: 30, unit: 'DAYS' } });
   }
+  await transaction.execute();
 
-  // Maintain O(1) active-handoff pointers per reassigned issue (clearing reclaimed or rolled-back keys)
+  // Keep the most recent handoff pointer even after restore so older plans cannot regain ownership.
   const isActive = !plan.rolledBackAt && !plan.reclaimedAt;
-  const inactiveKeySet = new Set([
-    ...(plan.reclaimedIssueKeys ?? []).map(normalizeIssueKey),
-    ...(plan.rolledBackIssueKeys ?? []).map(normalizeIssueKey),
-  ]);
-  const reassignedKeys = plan.tickets.filter((t) => t.reassigned).map((t) => t.issueKey);
-  if (reassignedKeys.length > 0) {
-    await mapWithConcurrency(reassignedKeys, 6, async (issueKey) => {
-      try {
-        const normalizedKey = normalizeIssueKey(issueKey);
-        const ptrKey = buildActiveIssueKey(normalizedKey);
-        if (isActive && !inactiveKeySet.has(normalizedKey)) {
-          await kvs.set(ptrKey, plan.id);
-        } else {
-          const currentPtr = (await kvs.get(ptrKey)) as string | undefined;
-          if (currentPtr === plan.id) {
-            await kvs.delete(ptrKey);
-          }
-        }
-      } catch {
-        // Non-fatal index maintenance error
-      }
-    });
-  }
 
   // Maintain O(1) active-handoff pointer for the outgoing user
   if (plan.outgoingAccountId?.trim()) {
@@ -303,14 +300,8 @@ export async function saveHandoffPlan(plan: ExecutedHandoffPlan): Promise<void> 
   }
 }
 
-/**
- * Clears the O(1) active-handoff pointer for a Jira issue (e.g. when a standalone
- * single-ticket handoff supersedes a prior batch plan).
- */
-export async function clearActiveIssuePointer(issueKey: string): Promise<void> {
-  const normalizedKey = normalizeIssueKey(issueKey ?? '');
-  if (!normalizedKey) return;
-  await kvs.delete(buildActiveIssueKey(normalizedKey));
+export function getActiveIssuePlanId(issueKey: string) {
+  return kvs.get<string>(buildActiveIssueKey(issueKey));
 }
 
 /**

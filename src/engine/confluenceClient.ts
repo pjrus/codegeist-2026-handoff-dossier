@@ -137,6 +137,7 @@ export async function publishConfluenceHandoffDossier(params: {
   spaceId: string;
   titleSuffix: string;
   studioUrl?: string;
+  recoverExisting?: boolean;
 }): Promise<{ id: string; title: string; url: string } | undefined> {
   const title = `Baton Handoff Dossier — ${params.titleSuffix}`;
   // A Confluence space can have a broader audience than any source issue or comment.
@@ -147,6 +148,23 @@ export async function publishConfluenceHandoffDossier(params: {
       : '<p>In Jira, open Apps → Baton Handoff Studio.</p>',
   ].join('');
   try {
+    if (params.recoverExisting) {
+      const res = await api.asUser().requestConfluence(
+        route`/wiki/api/v2/spaces/${params.spaceId}/pages?title=${title}&status=current&limit=1`
+      );
+      if (!res.ok) return undefined;
+      const data = await res.json() as {
+        results?: Array<{ id: string; title: string; _links?: { webui?: string } }>;
+        _links?: { base?: string };
+      };
+      const existing = data.results?.find((page) => page.title === title);
+      if (existing) {
+        return {
+          id: existing.id, title,
+          url: buildConfluenceUrl(data._links?.base, existing._links?.webui) || `/wiki/pages/${existing.id}`,
+        };
+      }
+    }
     return await createContinuityPage(params.spaceId, title, body);
   } catch {
     return undefined;

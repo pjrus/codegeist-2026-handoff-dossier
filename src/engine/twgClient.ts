@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import api from '@forge/api';
 import { kvs, WhereConditions } from '@forge/kvs';
 import { graph, types as twgTypes } from '@forge/teamwork-graph';
-import { hydratePlans, markPlanTwgIngested, queryHandoffPlans } from './historyStore';
+import { getHandoffPlanById, hydratePlans, markPlanTwgIngested, queryHandoffPlans, TWG_CHANGE_PREFIX } from './historyStore';
 import { mapWithConcurrency } from './queryUtils';
 import { ExecutedHandoffPlan, TwgCollaborationEdge } from './types';
 
@@ -220,7 +220,7 @@ export interface TwgConnectionChangeRequest {
   configProperties?: Record<string, unknown>;
 }
 
-export async function listTwgConnectionIds(): Promise<string[]> {
+export async function listTwgConnectionIds(requireStorage = false): Promise<string[]> {
   const ids = new Set<string>();
   try {
     let cursor: string | undefined;
@@ -243,6 +243,7 @@ export async function listTwgConnectionIds(): Promise<string[]> {
       cursor = res.nextCursor;
     }
   } catch (err) {
+    if (requireStorage) throw err;
     console.warn('Baton: unable to query per-connection TWG keys from KVS', err);
   }
 
@@ -257,6 +258,7 @@ export async function listTwgConnectionIds(): Promise<string[]> {
       }
     }
   } catch (err) {
+    if (requireStorage) throw err;
     console.warn('Baton: unable to read legacy TWG connector connections from KVS', err);
   }
 
@@ -551,7 +553,9 @@ export async function ingestHandoffPlansToTeamworkGraph(
           rejectedCount += 1;
           const attempts = state?.version === version ? (state.attempts ?? 0) + 1 : 1;
           const delay = Math.min(6 * 60 * 60_000, 60_000 * 2 ** Math.min(attempts, 9));
-          await kvs.set(key, { version, attempts, retryAt: Date.now() + delay }, { ttl: { value: 90, unit: 'DAYS' } });
+          const retryAt = Date.now() + delay;
+          await queueTwgPlan(connectionId, object.id, retryAt, version);
+          await kvs.set(key, { version, attempts, retryAt }, { ttl: { value: 90, unit: 'DAYS' } });
         }
       });
     }
@@ -579,6 +583,7 @@ interface TwgSyncTask {
   taskId: string;
   scheduled?: boolean;
   completedScanId?: string;
+  backfilled?: boolean;
 }
 
 function connectionSyncKey(connectionId: string) {
@@ -588,6 +593,47 @@ function connectionSyncKey(connectionId: string) {
 
 function twgObjectStateKey(connectionId: string, planId: string) {
   return `${connectionSyncKey(connectionId)}:plan:${planId}`;
+}
+
+interface QueuedTwgPlan {
+  planId: string;
+  dueAt: number;
+}
+
+function twgQueuePrefix(connectionId: string) {
+  return `${connectionSyncKey(connectionId)}:queue:`;
+}
+
+function queueTwgPlan(connectionId: string, planId: string, dueAt: number, revision: string | number) {
+  const key = `${twgQueuePrefix(connectionId)}${String(dueAt).padStart(13, '0')}:${planId}:${revision}`;
+  return kvs.set(key, { planId, dueAt }, { ttl: { value: 90, unit: 'DAYS' } });
+}
+
+async function distributeGraphChanges(currentConnectionId: string) {
+  const page = await kvs.query().where('key', WhereConditions.beginsWith(TWG_CHANGE_PREFIX))
+    .limit(50).getMany<string>();
+  if (!page.results.length) return;
+  const connections = new Set(await listTwgConnectionIds(true));
+  connections.add(currentConnectionId);
+  for (const connectionId of connections) {
+    await mapWithConcurrency(page.results, 6, (entry) => queueTwgPlan(connectionId, entry.value, 0, entry.key));
+  }
+  await mapWithConcurrency(page.results, 6, (entry) => kvs.delete(entry.key));
+}
+
+async function syncQueuedPlans(connectionId: string) {
+  const page = await kvs.query().where('key', WhereConditions.beginsWith(twgQueuePrefix(connectionId)))
+    .limit(50).getMany<QueuedTwgPlan>();
+  const due = page.results.filter((entry) => entry.value.dueAt <= Date.now());
+  const ids = [...new Set(due.map((entry) => entry.value.planId))];
+  const plans = await mapWithConcurrency(ids, 6, getHandoffPlanById);
+  if (plans.some((plan) => !plan)) throw new Error('Could not load queued handoff plans.');
+  const result = await ingestHandoffPlansToTeamworkGraph(
+    plans.filter((plan): plan is ExecutedHandoffPlan => Boolean(plan)),
+    { connectionIds: [connectionId] }
+  );
+  await mapWithConcurrency(due, 6, (entry) => kvs.delete(entry.key));
+  return result.errors.length > 0;
 }
 
 async function ensureSyncTask(connectionId: string) {
@@ -614,29 +660,66 @@ interface TwgTaskRequest {
   taskExecutionId: string;
 }
 
+interface TwgBackfillPage {
+  scanId: string;
+  rootTaskId: string;
+  cursor: string;
+  completed?: boolean;
+}
+
+async function syncBackfillPage(request: TwgTaskRequest, rootTaskId: string, cursor?: string) {
+  const { connectionId, scanId, taskId, taskExecutionId } = request;
+  const page = await queryHandoffPlans({ limit: 50, cursor, requireStorage: true });
+  const eligible = page.plans.filter((plan) => !plan.pendingExecution && plan.reassignedCount > 0);
+  const plans = await hydratePlans(eligible, { includeRolledBack: true });
+  const result = await ingestHandoffPlansToTeamworkGraph(plans, { connectionIds: [connectionId] });
+  const key = connectionSyncKey(connectionId);
+  if (page.nextCursor) {
+    // Only resume a cursor inside the same connector scan.
+    const hash = createHash('sha256').update(JSON.stringify([connectionId, scanId, page.nextCursor])).digest('hex');
+    const childId = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+    await kvs.set(`${key}:backfill:${childId}`, { scanId, rootTaskId, cursor: page.nextCursor }, {
+      keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 1, unit: 'DAYS' },
+    }).catch(async (error: unknown) => {
+      if (!await kvs.get(`${key}:backfill:${childId}`)) throw error;
+    });
+    const child = await graph.scheduleChildTask({
+      connectionId, scanId, taskExecutionId,
+      task: { parentTaskId: taskId, taskId: childId, taskType: 'entity_ingestion_incremental' },
+    });
+    if (child.error) throw new Error('Could not schedule the next Teamwork Graph backfill page.');
+  } else {
+    const latest = await kvs.get<TwgSyncTask>(key);
+    if (latest?.taskId === rootTaskId) await kvs.set(key, { ...latest, backfilled: true });
+  }
+  return result.errors.length > 0;
+}
+
 export async function runTwgSyncTask(request: TwgTaskRequest): Promise<{ success: boolean }> {
   const { connectionId, taskId, scanId, taskExecutionId } = request;
   const key = connectionSyncKey(connectionId);
   const status = { connectionId, scanId, taskExecutionId, task: { taskId } };
   try {
     const task = await kvs.get<TwgSyncTask>(key);
-    if (!task || task.taskId !== taskId) {
+    const childKey = `${key}:backfill:${taskId}`;
+    const isRoot = task?.taskId === taskId;
+    const child = isRoot ? undefined : await kvs.get<TwgBackfillPage>(childKey);
+    if (!task || (!isRoot && (child?.rootTaskId !== task.taskId || child.scanId !== scanId))) {
       await graph.updateTaskStatus({ ...status, status: 'failure', failureReason: 'ENTITY_NOT_FOUND' });
       return { success: false };
     }
-    if (task.completedScanId !== scanId) {
-      // Forge cursors are only stable within a scan. Per-object state survives across runs.
-      let cursor: string | undefined;
-      do {
-        const page = await queryHandoffPlans({ limit: 50, cursor, requireStorage: true });
-        const eligible = page.plans.filter((plan) => !plan.pendingExecution && plan.reassignedCount > 0);
-        const completedPlans = await hydratePlans(eligible, { includeRolledBack: true });
-        await ingestHandoffPlansToTeamworkGraph(completedPlans, { connectionIds: [connectionId] });
-        cursor = page.nextCursor;
-      } while (cursor);
+    let failed = false;
+    if (isRoot && task.completedScanId !== scanId) {
+      await distributeGraphChanges(connectionId);
+      failed = await syncQueuedPlans(connectionId);
+      if (!task.backfilled) failed = await syncBackfillPage(request, taskId) || failed;
       const latest = await kvs.get<TwgSyncTask>(key);
-      if (latest?.taskId === taskId) await kvs.set(key, { ...latest, completedScanId: scanId });
+      if (!failed && latest?.taskId === taskId) await kvs.set(key, { ...latest, completedScanId: scanId });
+    } else if (child && !child.completed) {
+      failed = await syncBackfillPage(request, child.rootTaskId, child.cursor);
+      if (!failed) await kvs.set(childKey, { ...child, completed: true }, { ttl: { value: 1, unit: 'DAYS' } });
     }
+    if (failed) throw new Error('Teamwork Graph rejected an upload.');
     await graph.updateTaskStatus({ ...status, status: 'success' });
     return { success: true };
   } catch {

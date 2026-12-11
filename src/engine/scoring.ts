@@ -728,13 +728,7 @@ export function autoBalanceAssignments(
 
   for (const ticket of selectedTickets) {
     const isHighRisk = ticket.riskLevel === 'Critical' || ticket.riskLevel === 'High';
-    const candidates: Array<{ accountId: string; score: number }> =
-      ticket.recommendedReplacements.length > 0
-        ? ticket.recommendedReplacements.map((c) => ({
-            accountId: c.accountId,
-            score: c.score,
-          }))
-        : availableTeammates.map((u) => ({ accountId: u.accountId, score: 0 }));
+    const candidates = ticket.recommendedReplacements;
 
     if (candidates.length === 0) continue;
 

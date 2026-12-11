@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+interface MockResolverRequest {
+  payload?: Record<string, unknown>;
+  context?: { license?: { active: boolean } };
+}
+
 const definedResolvers = vi.hoisted(
-  () => new Map<string, (req: { payload?: Record<string, unknown> }) => Promise<unknown>>()
+  () => new Map<string, (req: MockResolverRequest) => Promise<unknown>>()
 );
 
 const mockRequestJira = vi.hoisted(() => vi.fn());
@@ -20,7 +25,7 @@ vi.mock('@forge/api', () => ({
 
 vi.mock('@forge/resolver', () => ({
   default: class MockResolver {
-    define(name: string, fn: (req: { payload?: Record<string, unknown> }) => Promise<unknown>) {
+    define(name: string, fn: (req: MockResolverRequest) => Promise<unknown>) {
       definedResolvers.set(name, fn);
     }
     getDefinitions() {
@@ -157,6 +162,12 @@ describe('Forge resolver entrypoints (src/index.ts)', () => {
     const users = await listUsers({ payload: { projectKey: 'REL' } });
     expect(mockJiraHelpers.listAssignableUsers).toHaveBeenCalledWith('REL');
     expect(users).toEqual([{ accountId: 'acc-maya', displayName: 'Maya Chen' }]);
+  });
+
+  it('rejects an inactive Marketplace license before a resolver accesses Jira', async () => {
+    const listUsers = definedResolvers.get('listUsers')!;
+    await expect(listUsers({ context: { license: { active: false } } })).rejects.toThrow(/active Marketplace license/);
+    expect(mockJiraHelpers.listAssignableUsers).not.toHaveBeenCalled();
   });
 
   it('validates required fields across all remaining read and write resolvers', async () => {

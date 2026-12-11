@@ -7,6 +7,7 @@ import {
 import {
   clearExecutionTickets,
   discardPendingHandoff,
+  getActiveIssuePlanId,
   getExecutionTicket,
   getRawHandoffPlanById,
   readRovoHandoffDraft,
@@ -190,6 +191,10 @@ export async function analyzeUserHandoff(
   ]);
   const { issues, truncated } = issueSearch;
   const twgEdges = twgContext.edges;
+  const candidateProjects = [...new Set(issues.map((issue) => issue.projectKey).filter(Boolean))];
+  const usersByProject = new Map(await mapWithConcurrency(candidateProjects, 4, async (key) => [
+    key, key === normalizedProjectKey ? teammates : await listAssignableUsers(key),
+  ] as const));
 
   const outgoingUser =
     teammates.find((u) => u.accountId === outgoingAccountId) ??
@@ -198,8 +203,12 @@ export async function analyzeUserHandoff(
       ? currentUser
       : { accountId: outgoingAccountId, displayName: 'Selected User' });
 
-  const otherTeammates = teammates.filter((t) => t.accountId !== outgoingAccountId);
-  const singleUserMode = otherTeammates.length === 0;
+  const otherTeammates = [...new Map(
+    [...usersByProject.values()].flat().filter((user) => user.accountId !== outgoingAccountId)
+      .map((user) => [user.accountId, user])
+  ).values()];
+  const singleUserMode = otherTeammates.length === 0 && issues.length > 0 &&
+    issues.every((issue) => usersByProject.get(issue.projectKey)?.some((user) => user.accountId === currentUser.accountId));
 
   const pageById = new Map(confluenceResult.pages.map((p) => [p.id, p]));
   const collaboratorIndex = buildProjectCollaboratorIndex(issues);
@@ -224,7 +233,7 @@ export async function analyzeUserHandoff(
             issue,
             linkedPages,
             issues,
-            teammates,
+            usersByProject.get(issue.projectKey) ?? [],
             twgEdges,
             wipByAccountId,
             outgoingAccountId,
@@ -642,7 +651,7 @@ function planTicket(
 }
 
 function ticketResult(ticket: PendingHandoffTicket): ExecutedTicketResult {
-  const { brief, assignmentStarted, commentStarted, finished, hasTribalKnowledgeGap, ...result } = ticket;
+  const { brief, assignmentStarted, previousPlanId, commentStarted, finished, hasTribalKnowledgeGap, ...result } = ticket;
   return result;
 }
 
@@ -701,6 +710,13 @@ async function executePendingTicket(plan: ExecutedHandoffPlan, initial: PendingH
     }
     let assignedNow = false;
     if (!ticket.reassigned) {
+      const activePlanId = await getActiveIssuePlanId(ticket.issueKey) ?? null;
+      if (ticket.assignmentStarted && ticket.previousPlanId !== undefined && activePlanId !== ticket.previousPlanId) {
+        ticket.error = 'A newer handoff owns this issue. Review the assignment in Jira.';
+        ticket.finished = true;
+        await saveExecutionTicket(plan.id, ticket);
+        return ticket;
+      }
       const alreadyApplied = ticket.assignmentStarted && live.accountId === ticket.newAssigneeAccountId;
       if (alreadyApplied) {
         ticket.reassigned = true;
@@ -708,6 +724,7 @@ async function executePendingTicket(plan: ExecutedHandoffPlan, initial: PendingH
         ticket.error = 'Jira status or assignee changed. Review the issue before handing it off.';
       } else {
         ticket.assignmentStarted = true;
+        ticket.previousPlanId = activePlanId;
         await saveExecutionTicket(plan.id, ticket);
         try {
           await reassignJiraIssue(ticket.issueKey, ticket.newAssigneeAccountId);
@@ -718,11 +735,12 @@ async function executePendingTicket(plan: ExecutedHandoffPlan, initial: PendingH
           ticket.error = err instanceof Error ? err.message : 'Jira rejected the assignee.';
         }
       }
-      await saveExecutionTicket(plan.id, ticket);
+      await saveExecutionTicket(plan.id, ticket, ticket.reassigned);
     }
 
-    if (ticket.reassigned && !ticket.commentPosted && !assignedNow && live.accountId !== ticket.newAssigneeAccountId) {
-      ticket.error = 'The Jira assignee changed before Baton could post the brief.';
+    if (ticket.reassigned && !ticket.commentPosted && !assignedNow &&
+        (live.accountId !== ticket.newAssigneeAccountId || await getActiveIssuePlanId(ticket.issueKey) !== plan.id)) {
+      ticket.error = 'The current Jira assignment no longer matches this handoff. Baton did not post the brief.';
     } else if (ticket.reassigned && !ticket.commentPosted) {
       const marker = `[Baton plan ${plan.id}]`;
       if (ticket.commentStarted && await hasHandoffComment(ticket.issueKey, marker, plan.executedAt)) {
@@ -754,7 +772,9 @@ export async function resumeBatchHandoff(planId: string, authenticatedExecutor?:
     if (!plan || plan.executedByAccountId !== executor.accountId) {
       throw new Error('This handoff is unavailable to the current user.');
     }
-    if (!plan.pendingExecution) return plan;
+    if (!plan.pendingExecution) {
+      return publishPendingDossier(plan, true);
+    }
 
     const { spaceId, tickets } = plan.pendingExecution;
     const outcomes = await mapWithConcurrency(tickets, 4, async (ticket) => {
@@ -774,6 +794,7 @@ export async function resumeBatchHandoff(planId: string, authenticatedExecutor?:
     const result: ExecutedHandoffPlan = {
       ...plan,
       pendingExecution: undefined,
+      pendingDossierSpaceId: spaceId,
       tickets: outcomes.flatMap((outcome) => outcome.ticket ? [ticketResult(outcome.ticket)] : []),
     };
     result.reassignedCount = result.tickets.filter((ticket) => ticket.reassigned).length;
@@ -783,33 +804,40 @@ export async function resumeBatchHandoff(planId: string, authenticatedExecutor?:
       return result;
     }
 
+    if (!result.reassignedCount) result.pendingDossierSpaceId = undefined;
     await saveHandoffPlan(result);
     await clearExecutionTickets(plan.id, tickets).catch(() => undefined);
-    if (spaceId && result.reassignedCount > 0) {
-      const dossier = await publishConfluenceHandoffDossier({
-        spaceId,
-        titleSuffix: plan.id,
-        studioUrl: getStudioUrl(plan.siteBaseUrl),
-      });
-      if (dossier?.url) {
-        result.confluenceDossierUrl = await resolveAbsoluteSiteUrl(dossier.url, plan.siteBaseUrl);
-        result.confluenceDossierTitle = dossier.title;
-      } else {
-        result.confluenceDossierError = 'Confluence dossier could not be published. Check the space permissions.';
-      }
-      result.updatedAt = new Date().toISOString();
-      await saveHandoffPlan(result);
-    }
-
-    try {
-      const ingestion = await ingestHandoffPlansToTeamworkGraph([result], { siteBaseUrl: result.siteBaseUrl });
-      if (ingestion.ingested) {
-        result.twgIngested = true;
-        result.twgEntityId = ingestion.entityIds[0];
-      }
-    } catch (err) {
-      console.warn('Baton: Teamwork Graph plan ingestion skipped', err);
-    }
-    return result;
+    return publishPendingDossier(result);
   });
+}
+
+async function publishPendingDossier(result: ExecutedHandoffPlan, recovering = false): Promise<ExecutedHandoffPlan> {
+  if (result.pendingDossierSpaceId) {
+    const dossier = await publishConfluenceHandoffDossier({
+      spaceId: result.pendingDossierSpaceId,
+      titleSuffix: result.id,
+      studioUrl: getStudioUrl(result.siteBaseUrl),
+      ...(recovering ? { recoverExisting: true } : {}),
+    });
+    if (dossier?.url) {
+      result.confluenceDossierUrl = await resolveAbsoluteSiteUrl(dossier.url, result.siteBaseUrl);
+      result.confluenceDossierTitle = dossier.title;
+      result.pendingDossierSpaceId = undefined;
+      result.confluenceDossierError = undefined;
+    } else {
+      result.confluenceDossierError = 'Confluence dossier could not be published. Check the space permissions and resume from Handoff History.';
+    }
+    result.updatedAt = new Date().toISOString();
+    await saveHandoffPlan(result);
+  }
+  try {
+    const ingestion = await ingestHandoffPlansToTeamworkGraph([result], { siteBaseUrl: result.siteBaseUrl });
+    if (ingestion.ingested) {
+      result.twgIngested = true;
+      result.twgEntityId = ingestion.entityIds[0];
+    }
+  } catch (err) {
+    console.warn('Baton: Teamwork Graph plan ingestion skipped', err);
+  }
+  return result;
 }

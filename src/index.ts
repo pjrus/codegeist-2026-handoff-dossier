@@ -1,4 +1,5 @@
 import Resolver from '@forge/resolver';
+import { requireActiveLicense } from './license';
 import { listConfluencePagesBySpaceKey } from './engine/confluenceClient';
 import { listAssignableUsers } from './engine/jiraClient';
 import {
@@ -27,6 +28,13 @@ import { seedSampleHandoffScenario } from './seeder/sampleScenario';
 
 const resolver = new Resolver();
 
+function defineLicensed(key: string, handler: Parameters<Resolver['define']>[1]) {
+  resolver.define(key, async (request) => {
+    requireActiveLicense(request.context);
+    return handler(request);
+  });
+}
+
 function requireString(value: unknown, fieldName: string): string {
   if (typeof value !== 'string' || !value.trim()) {
     throw new Error(`${fieldName} is required.`);
@@ -42,22 +50,22 @@ function handoffNotes(value: unknown): string | undefined {
   return value.trim() || undefined;
 }
 
-resolver.define('getBootstrap', async (req) => {
+defineLicensed('getBootstrap', async (req) => {
   const payload = (req.payload ?? {}) as { projectKey?: string; draftId?: string };
   return getStudioBootstrapData(payload.projectKey, payload.draftId);
 });
 
-resolver.define('listUsers', async (req) => {
+defineLicensed('listUsers', async (req) => {
   const payload = (req.payload ?? {}) as { projectKey?: string };
   return listAssignableUsers(payload.projectKey?.trim() || undefined);
 });
 
-resolver.define('analyzeHandoff', async (req) => {
+defineLicensed('analyzeHandoff', async (req) => {
   const payload = (req.payload ?? {}) as { accountId?: string; projectKey?: string };
   return analyzeUserHandoff(payload.accountId ?? 'current', payload.projectKey);
 });
 
-resolver.define('executeHandoff', async (req) => {
+defineLicensed('executeHandoff', async (req) => {
   const payload = (req.payload ?? {}) as Partial<ExecuteHandoffInput>;
   if (!Array.isArray(payload.assignments) || payload.assignments.length === 0) {
     throw new Error('assignments must be a non-empty list of ticket selections.');
@@ -80,11 +88,11 @@ resolver.define('executeHandoff', async (req) => {
   });
 });
 
-resolver.define('resumeHandoff', async (req) => {
+defineLicensed('resumeHandoff', async (req) => {
   return resumeBatchHandoff(requireString(req.payload?.planId, 'planId'));
 });
 
-resolver.define('executeSingleHandoff', async (req) => {
+defineLicensed('executeSingleHandoff', async (req) => {
   const payload = (req.payload ?? {}) as {
     issueKey?: string;
     newAssigneeAccountId?: string;
@@ -101,24 +109,24 @@ resolver.define('executeSingleHandoff', async (req) => {
   });
 });
 
-resolver.define('getHistory', async (req) => {
+defineLicensed('getHistory', async (req) => {
   const payload = (req.payload ?? {}) as { limit?: number };
   return listHandoffHistory(payload.limit ?? 15);
 });
 
-resolver.define('getTicketBrief', async (req) => {
+defineLicensed('getTicketBrief', async (req) => {
   const payload = (req.payload ?? {}) as { issueKey?: string; includeRecommendations?: boolean };
   return getTicketContinuityBrief(requireString(payload.issueKey, 'issueKey'), {
     includeRecommendations: payload.includeRecommendations,
   });
 });
 
-resolver.define('getWelcomeBackDiff', async (req) => {
+defineLicensed('getWelcomeBackDiff', async (req) => {
   const payload = (req.payload ?? {}) as { planId?: string };
   return getWelcomeBackDiff(payload.planId);
 });
 
-resolver.define('reclaimTickets', async (req) => {
+defineLicensed('reclaimTickets', async (req) => {
   const payload = (req.payload ?? {}) as { planId?: string; issueKeys?: string[] };
   return reclaimHandoffTickets({
     planId: requireString(payload.planId, 'planId'),
@@ -126,7 +134,7 @@ resolver.define('reclaimTickets', async (req) => {
   });
 });
 
-resolver.define('acknowledgeHandoff', async (req) => {
+defineLicensed('acknowledgeHandoff', async (req) => {
   const payload = (req.payload ?? {}) as { issueKey?: string; planId?: string };
   return acknowledgeTicketHandoff({
     issueKey: requireString(payload.issueKey, 'issueKey'),
@@ -134,17 +142,17 @@ resolver.define('acknowledgeHandoff', async (req) => {
   });
 });
 
-resolver.define('rollbackHandoff', async (req) => {
+defineLicensed('rollbackHandoff', async (req) => {
   const payload = (req.payload ?? {}) as { planId?: string };
   return rollbackHandoffPlan(requireString(payload.planId, 'planId'));
 });
 
-resolver.define('getTeamBusFactor', async (req) => {
+defineLicensed('getTeamBusFactor', async (req) => {
   const payload = (req.payload ?? {}) as { projectKey?: string };
   return analyzeTeamBusFactor(payload.projectKey);
 });
 
-resolver.define('createContinuityGapTask', async (req) => {
+defineLicensed('createContinuityGapTask', async (req) => {
   const payload = (req.payload ?? {}) as Partial<CreateContinuityGapTaskInput>;
   return createContinuityGapMitigationTask({
     projectKey: requireString(payload.projectKey, 'projectKey'),
@@ -160,12 +168,12 @@ resolver.define('createContinuityGapTask', async (req) => {
   });
 });
 
-resolver.define('listSpacePages', async (req) => {
+defineLicensed('listSpacePages', async (req) => {
   const payload = (req.payload ?? {}) as { spaceKey?: string };
   return listConfluencePagesBySpaceKey(payload.spaceKey);
 });
 
-resolver.define('draftAndLinkRunbook', async (req) => {
+defineLicensed('draftAndLinkRunbook', async (req) => {
   const payload = (req.payload ?? {}) as { issueKey?: string; spaceId?: string };
   return draftAndLinkRunbookForTicket({
     issueKey: requireString(payload.issueKey, 'issueKey'),
@@ -173,7 +181,7 @@ resolver.define('draftAndLinkRunbook', async (req) => {
   });
 });
 
-resolver.define('bulkDraftRunbooks', async (req) => {
+defineLicensed('bulkDraftRunbooks', async (req) => {
   const payload = (req.payload ?? {}) as { issueKeys?: string[]; spaceId?: string };
   if (!Array.isArray(payload.issueKeys) || payload.issueKeys.length === 0) {
     throw new Error('issueKeys must be a non-empty list.');
@@ -184,7 +192,7 @@ resolver.define('bulkDraftRunbooks', async (req) => {
   });
 });
 
-resolver.define('linkExistingDoc', async (req) => {
+defineLicensed('linkExistingDoc', async (req) => {
   const payload = (req.payload ?? {}) as {
     issueKey?: string;
     pageId?: string;
@@ -199,7 +207,7 @@ resolver.define('linkExistingDoc', async (req) => {
   });
 });
 
-resolver.define('nudgeOwnerForDoc', async (req) => {
+defineLicensed('nudgeOwnerForDoc', async (req) => {
   const payload = (req.payload ?? {}) as { issueKey?: string; outgoingDisplayName?: string };
   return nudgeOwnerForTicketDoc({
     issueKey: requireString(payload.issueKey, 'issueKey'),
@@ -207,7 +215,7 @@ resolver.define('nudgeOwnerForDoc', async (req) => {
   });
 });
 
-resolver.define('assignBackupDocReview', async (req) => {
+defineLicensed('assignBackupDocReview', async (req) => {
   const payload = (req.payload ?? {}) as {
     projectKey?: string;
     pageId?: string;
@@ -228,12 +236,12 @@ resolver.define('assignBackupDocReview', async (req) => {
   });
 });
 
-resolver.define('getConfluencePageContinuity', async (req) => {
+defineLicensed('getConfluencePageContinuity', async (req) => {
   const payload = (req.payload ?? {}) as { pageId?: string };
   return getConfluencePageContinuity(requireString(payload.pageId, 'pageId'));
 });
 
-resolver.define('seedSampleScenario', async (req) => {
+defineLicensed('seedSampleScenario', async (req) => {
   const payload = (req.payload ?? {}) as { projectKey?: string; spaceId?: string };
   return seedSampleHandoffScenario({
     projectKey: requireString(payload.projectKey, 'projectKey'),

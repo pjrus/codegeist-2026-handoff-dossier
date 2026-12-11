@@ -84,7 +84,7 @@ const mockHistory = vi.hoisted(() => ({
   getRawHandoffPlanById: vi.fn(),
   findLatestActivePlanForIssue: vi.fn(),
   findLatestActivePlanForUser: vi.fn(),
-  clearActiveIssuePointer: vi.fn(),
+  getActiveIssuePlanId: vi.fn(),
 }));
 
 vi.mock('../src/engine/jiraClient', () => mockJira);
@@ -246,7 +246,14 @@ describe('Handoff service orchestration', () => {
     mockHistory.hydratePlans.mockImplementation(async (plans: ExecutedHandoffPlan[]) => plans);
     mockHistory.findLatestActivePlanForIssue.mockResolvedValue(undefined);
     mockHistory.findLatestActivePlanForUser.mockResolvedValue(undefined);
-    mockHistory.clearActiveIssuePointer.mockResolvedValue(undefined);
+    mockHistory.getActiveIssuePlanId.mockReset().mockImplementation(async (issueKey: string) => {
+      const receipt = [...executionTickets.entries()].reverse().find(([, ticket]) =>
+        ticket.issueKey === issueKey && ticket.reassigned
+      );
+      if (receipt) return receipt[0].split(':')[0];
+      const active = await mockHistory.getHandoffPlanById.mock.results.at(-1)?.value as ExecutedHandoffPlan | undefined;
+      return active?.tickets.some((ticket) => ticket.issueKey.toUpperCase() === issueKey) ? active.id : undefined;
+    });
     mockHistory.getRawHandoffPlanById.mockImplementation(async (planId: string) => structuredClone(storedPlans.get(planId)));
   });
 
@@ -357,18 +364,22 @@ describe('Handoff service orchestration', () => {
     } as const;
     const plan: ExecutedHandoffPlan = {
       id: 'plan-conflict', executedAt: new Date().toISOString(), executedByAccountId: alex.accountId,
-      outgoingAccountId: alex.accountId, outgoingDisplayName: alex.displayName, totalTickets: 2,
-      reassignedCount: 2, criticalOrHighRiskCount: 0, tribalKnowledgeGapCount: 0, twgIngested: false,
-      tickets: [ticket, { ...ticket, issueKey: 'REL-2' }],
+      outgoingAccountId: alex.accountId, outgoingDisplayName: alex.displayName, totalTickets: 3,
+      reassignedCount: 3, criticalOrHighRiskCount: 0, tribalKnowledgeGapCount: 0, twgIngested: false,
+      tickets: [ticket, { ...ticket, issueKey: 'REL-2' }, { ...ticket, issueKey: 'REL-3' }],
     };
     mockHistory.getHandoffPlanById.mockResolvedValue(plan);
+    mockHistory.getActiveIssuePlanId.mockImplementation(async (key: string) => key === 'REL-3' ? 'newer-plan' : plan.id);
     mockJira.fetchIssueAssignment.mockImplementation(async (issueKey: string) => ({
       accountId: issueKey === 'REL-1' ? sam.accountId : maya.accountId,
       done: false,
     }));
 
     const result = await rollbackHandoffPlan(plan.id);
-    expect(result.failedKeys).toEqual([{ issueKey: 'REL-1', error: expect.stringContaining('assignee changed') }]);
+    expect(result.failedKeys).toEqual(expect.arrayContaining([
+      { issueKey: 'REL-1', error: expect.stringContaining('assignee changed') },
+      { issueKey: 'REL-3', error: expect.stringContaining('no longer owns') },
+    ]));
     expect(result.revertedKeys).toEqual(['REL-2']);
     expect(mockJira.reassignJiraIssue).toHaveBeenCalledExactlyOnceWith('REL-2', null);
   });
@@ -1017,11 +1028,27 @@ describe('Handoff service orchestration', () => {
       nextCursor: undefined,
     });
     mockHistory.getHandoffPlanById.mockResolvedValue(privateHrPlan);
+    mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue({ key: 'REL-1' })]);
 
     const visible = await listHandoffHistory(10);
     expect(visible.map((p) => p.id)).toEqual(['plan-rel-1']);
 
     await expect(getWelcomeBackDiff('plan-hr-1')).rejects.toThrow(/do not have permission/i);
+  });
+
+  it('uses the Jira project to rank eligible backups in an all-project preview', async () => {
+    mockJira.fetchOpenIssuesForUser.mockResolvedValue({
+      issues: [makeIssue({ key: 'REL-1', projectKey: 'REL' }), makeIssue({ key: 'OPS-1', projectKey: 'OPS' })],
+      truncated: false,
+    });
+    mockJira.listAssignableUsers.mockImplementation(async (projectKey?: string) => {
+      if (projectKey === 'REL') return [alex, maya];
+      if (projectKey === 'OPS') return [alex, sam];
+      return [alex, maya, sam];
+    });
+    const preview = await analyzeUserHandoff(alex.accountId);
+    expect(preview.tickets.find((ticket) => ticket.issue.key === 'REL-1')?.defaultReplacementAccountId).toBe(maya.accountId);
+    expect(preview.tickets.find((ticket) => ticket.issue.key === 'OPS-1')?.defaultReplacementAccountId).toBe(sam.accountId);
   });
 
   it('reclaimHandoffTickets rejects rolled-back plans, ignores failed handoffs, and preserves partial reclaim status', async () => {
@@ -1137,6 +1164,18 @@ describe('Handoff service orchestration', () => {
 
     expect(plan.confluenceDossierUrl).toBeUndefined();
     expect(plan.confluenceDossierError).toContain('could not be published');
+    expect(storedPlans.get(plan.id)?.pendingDossierSpaceId).toBe('space-denied');
+
+    mockConfluence.publishConfluenceHandoffDossier.mockResolvedValueOnce({
+      id: '123', url: 'https://demo.atlassian.net/wiki/pages/123', title: 'Dossier',
+    });
+    const resumed = await resumeBatchHandoff(plan.id);
+    expect(resumed.confluenceDossierUrl).toBe('https://demo.atlassian.net/wiki/pages/123');
+    expect(resumed.pendingDossierSpaceId).toBeUndefined();
+    expect(mockConfluence.publishConfluenceHandoffDossier).toHaveBeenLastCalledWith(
+      expect.objectContaining({ recoverExisting: true, titleSuffix: plan.id })
+    );
+    expect(mockJira.reassignJiraIssue).toHaveBeenCalledOnce();
   });
 
   it('blocks non-participants from rolling back or reclaiming another user handoff plan', async () => {
@@ -1183,7 +1222,7 @@ describe('Handoff service orchestration', () => {
     expect(mockHistory.saveHandoffPlan).not.toHaveBeenCalled();
   });
 
-  it('redacts notes, leave dates, and ticket summaries for non-participant project viewers and hidden Welcome Back issues', async () => {
+  it('removes restricted tickets from history and Welcome Back even for project viewers', async () => {
     const plan: ExecutedHandoffPlan = {
       id: 'plan-redact-1',
       executedAt: '2026-12-10T08:00:00Z',
@@ -1224,15 +1263,11 @@ describe('Handoff service orchestration', () => {
     mockJira.fetchIssuesByKeys.mockResolvedValue([]); // Hidden by Issue Security Level
 
     const history = await listHandoffHistory(10);
-    expect(history).toHaveLength(1);
-    expect(history[0].notes).toBeUndefined();
-    expect(history[0].leaveStartDate).toBeUndefined();
-    expect(history[0].returnDate).toBeUndefined();
-    expect(history[0].tickets[0].summary).toContain('Restricted');
+    expect(history).toEqual([]);
 
     const diff = await getWelcomeBackDiff('plan-redact-1');
-    expect(diff.tickets[0].summary).toBe('(Restricted or unavailable issue)');
-    expect(diff.tickets[0].currentAssigneeName).toBe('Restricted');
+    expect(diff.tickets).toEqual([]);
+    expect(diff.stillOpenCount).toBe(0);
   });
 
   it('getTicketContinuityBrief skips heavy WIP/TWG queries when includeRecommendations is false', async () => {
@@ -1266,7 +1301,7 @@ describe('Handoff service orchestration', () => {
     expect(mockHistory.saveHandoffPlan).not.toHaveBeenCalled();
   });
 
-  it('reclaimHandoffTickets skips deleted/unavailable tickets, avoids listJiraProjects, and persists partial reclaimedIssueKeys', async () => {
+  it('keeps reclaim partial when Jira cannot confirm a missing issue', async () => {
     mockHistory.getHandoffPlanById.mockResolvedValue({
       id: 'plan-deleted-ticket',
       executedAt: '2026-12-01T00:00:00Z',
@@ -1307,15 +1342,19 @@ describe('Handoff service orchestration', () => {
     mockJira.fetchIssuesByKeys.mockResolvedValue([
       makeIssue({ key: 'REL-1', status: 'In Progress', statusCategory: 'indeterminate' }),
     ]);
+    mockJira.fetchIssueAssignment.mockImplementation(async (key: string) => {
+      if (key === 'REL-DELETED') throw new Error('Jira issue unavailable');
+      return { accountId: maya.accountId, done: false };
+    });
     mockJira.reassignJiraIssue.mockResolvedValue(undefined);
     mockJira.postJiraComment.mockResolvedValue(undefined);
 
     const res = await reclaimHandoffTickets({ planId: 'plan-deleted-ticket' });
     expect(res.reclaimedKeys).toEqual(['REL-1']);
-    expect(res.failedKeys).toEqual([]);
+    expect(res.failedKeys).toEqual(['REL-DELETED']);
     expect(mockJira.listJiraProjects).not.toHaveBeenCalled();
     const saved = mockHistory.saveHandoffPlan.mock.calls[0][0];
-    expect(saved.reclaimedAt).toBeDefined();
+    expect(saved.reclaimedAt).toBeUndefined();
     expect(saved.reclaimedIssueKeys).toEqual(['REL-1']);
   });
 
@@ -1612,7 +1651,7 @@ describe('Handoff service orchestration', () => {
 
     const diff = await getWelcomeBackDiff('plan-wb-reclaim');
     expect(diff.resolvedCount).toBe(1);
-    expect(diff.stillOpenCount).toBe(3);
+    expect(diff.stillOpenCount).toBe(2);
     expect(diff.reclaimableCount).toBe(1);
     expect(diff.isFullyReclaimed).toBe(false);
     expect(diff.tickets.find((t) => t.issueKey === 'REL-2')?.alreadyReclaimed).toBe(true);
@@ -1771,6 +1810,7 @@ describe('Handoff service orchestration', () => {
     mockJira.getCurrentUser.mockResolvedValue(sam);
     mockJira.listJiraProjects.mockResolvedValue([{ id: '1', key: 'REL', name: 'Baton' }]);
     mockConfluence.listConfluenceSpaces.mockResolvedValue({ available: true, spaces: [] });
+    mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue({ key: 'REL-99' })]);
     mockHistory.queryHandoffPlans
       .mockResolvedValueOnce({ plans: [makePrivatePlan('plan-hr-1')], nextCursor: '50' })
       .mockResolvedValueOnce({ plans: [visiblePlan], nextCursor: undefined });
@@ -1845,6 +1885,7 @@ describe('Handoff service orchestration', () => {
     mockJira.listJiraProjects.mockResolvedValue([{ id: '1', key: 'REL', name: 'Baton' }]);
     mockHistory.queryHandoffPlans.mockResolvedValue({ plans: [plan], nextCursor: undefined });
 
+    mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue({ key: 'REL-1' })]);
     const history = await listHandoffHistory(10);
     expect(history).toHaveLength(1);
     expect(history[0].notes).toBeUndefined();

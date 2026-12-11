@@ -98,7 +98,7 @@ Focus: Extend Baton from an on-demand studio into an always-visible, proactive B
   - Run `forge deploy -e production`, install on a fresh Atlassian test site with a provisioned Jira project, and time **Seed Sample Scenario** through the first usable preview.
   - Verify all 4 bonus tracks end-to-end (Rovo Agent/Skill, TWG consume + ingest, Forge MCP, Marketplace readiness).
 - [ ] **Marketplace Submission & Judge Install Link (Target: 21 Dec 2026):**
-  - Enable Forge app sharing and generate the **Judge Installation Link**.
+  - Generate the **Judge Installation Link** from a separately registered unlicensed build. Verify active and inactive licensing for the Marketplace build.
   - Prepare app icon, screenshots, and Marketplace listing copy; submit to the Atlassian Marketplace review queue and record the review ticket URL.
 - [ ] **Demo Video & Devpost Submission (Target: 22 Dec 2026, before 23 Dec @ 7:00am GMT+11):**
   - Record & publish a crisp **3–4 minute** public YouTube walkthrough covering Handoff Studio (Auto-Balance + Acknowledge + Confluence Dossier), Bus Factor Radar + Dashboard Gadget/Macro, Rovo Concierge + Teamwork Graph + Forge MCP, and Welcome Back Reclaim.

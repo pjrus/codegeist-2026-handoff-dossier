@@ -4,6 +4,20 @@ import { ExecutedHandoffPlan, HandoffAcknowledgment } from '../src/engine/types'
 // In-memory KVS double supporting get/set/delete/query(beginsWith + limit + cursor)
 const kvsStore = vi.hoisted(() => new Map<string, unknown>());
 
+interface MockCondition {
+  field: string;
+  comparison: { kind: 'eq' | 'lte'; value: string | number };
+}
+
+function checkCondition(entry: unknown, condition?: MockCondition) {
+  if (!condition) return;
+  const actual = (entry as Record<string, unknown> | undefined)?.[condition.field];
+  const { kind, value } = condition.comparison;
+  if (kind === 'eq' ? actual !== value : typeof actual !== 'number' || actual > Number(value)) {
+    throw new Error('Transaction condition failed');
+  }
+}
+
 const mockKvs = vi.hoisted(() => ({
   get: vi.fn(async (key: string) => kvsStore.get(key)),
   set: vi.fn(async (key: string, value: unknown) => {
@@ -11,6 +25,36 @@ const mockKvs = vi.hoisted(() => ({
   }),
   delete: vi.fn(async (key: string) => {
     kvsStore.delete(key);
+  }),
+  entity: (name: string) => ({
+    set: async (key: string, value: unknown) => {
+      const storageKey = `${name}:${key}`;
+      if (kvsStore.has(storageKey)) throw new Error('Key exists');
+      kvsStore.set(storageKey, value);
+    },
+  }),
+  transact: vi.fn(() => {
+    const operations: Array<() => void> = [];
+    const builder = {
+      set: (key: string, value: unknown, entity?: { entityName: string; conditions: MockCondition }) => {
+        operations.push(() => {
+          const storageKey = entity ? `${entity.entityName}:${key}` : key;
+          checkCondition(kvsStore.get(storageKey), entity?.conditions);
+          kvsStore.set(storageKey, value);
+        });
+        return builder;
+      },
+      delete: (key: string, entity?: { entityName: string; conditions: MockCondition }) => {
+        operations.push(() => {
+          const storageKey = entity ? `${entity.entityName}:${key}` : key;
+          checkCondition(kvsStore.get(storageKey), entity?.conditions);
+          kvsStore.delete(storageKey);
+        });
+        return builder;
+      },
+      execute: async () => { operations.forEach((operation) => operation()); },
+    };
+    return builder;
   }),
   query: vi.fn(() => {
     let prefix = '';
@@ -50,6 +94,15 @@ const mockRequestConfluence = vi.hoisted(() => vi.fn());
 
 vi.mock('@forge/kvs', () => ({
   kvs: mockKvs,
+  Filter: class {
+    and(field: string, comparison: MockCondition['comparison']) {
+      return { field, comparison };
+    }
+  },
+  FilterConditions: {
+    equalTo: (value: string) => ({ kind: 'eq', value }),
+    lessThanEqualTo: (value: number) => ({ kind: 'lte', value }),
+  },
   WhereConditions: {
     beginsWith: (value: string) => ({ type: 'beginsWith', value }),
   },
@@ -68,7 +121,7 @@ vi.mock('@forge/api', () => ({
 
 import {
   buildPlanKey,
-  clearActiveIssuePointer,
+  getActiveIssuePlanId,
   findLatestActivePlanForIssue,
   findLatestActivePlanForUser,
   getHandoffPlanById,
@@ -77,6 +130,8 @@ import {
   markPlanTwgIngested,
   queryHandoffPlans,
   saveHandoffPlan,
+  saveExecutionTicket,
+  withHandoffLock,
   saveTicketAcknowledgment,
 } from '../src/engine/historyStore';
 import {
@@ -128,6 +183,15 @@ function makePlan(id: string, executedAt: string, issueKey = 'REL-1'): ExecutedH
 }
 
 describe('historyStore — KVS indexing, pagination, and concurrent acks', () => {
+  it('replaces an expired lock but leaves a live lock with its owner', async () => {
+    const key = 'handoff-lock:baton:lock:plan:lease';
+    kvsStore.set(key, { owner: 'timed-out-invocation', expiresAt: Date.now() - 1 });
+    await expect(withHandoffLock('plan:lease', async () => {
+      await expect(withHandoffLock('plan:lease', async () => undefined)).rejects.toThrow(/acquire/);
+      return 'resumed';
+    })).resolves.toBe('resumed');
+    expect(kvsStore.has(key)).toBe(false);
+  });
   beforeEach(() => {
     kvsStore.clear();
     vi.clearAllMocks();
@@ -145,6 +209,7 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
     const foundById = await getHandoffPlanById('plan-old-1');
     expect(foundById?.id).toBe('plan-old-1');
 
+    await saveExecutionTicket(oldest.id, { ...oldest.tickets[0], brief: '' }, true);
     const foundByIssue = await findLatestActivePlanForIssue('REL-OLD');
     expect(foundByIssue?.id).toBe('plan-old-1');
 
@@ -235,7 +300,7 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
     expect(buildPlanKey(plan)).toContain('baton:plan:');
   });
 
-  it('clears active-issue pointers for partially reclaimed tickets while keeping unreclaimed ones active', async () => {
+  it('hides partially reclaimed tickets while keeping unreclaimed ones active', async () => {
     const plan: ExecutedHandoffPlan = {
       ...makePlan('plan-partial-reclaim', '2026-12-10T10:00:00.000Z'),
       totalTickets: 2,
@@ -265,6 +330,7 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
     };
 
     await saveHandoffPlan(plan);
+    for (const ticket of plan.tickets) await saveExecutionTicket(plan.id, { ...ticket, brief: '' }, true);
     expect((await findLatestActivePlanForIssue('REL-1'))?.id).toBe(plan.id);
     expect((await findLatestActivePlanForIssue('REL-2'))?.id).toBe(plan.id);
 
@@ -273,7 +339,7 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
     expect((await findLatestActivePlanForIssue('REL-2'))?.id).toBe(plan.id);
   });
 
-  it('clears active-issue pointers for partially rolled-back tickets and supports clearActiveIssuePointer', async () => {
+  it('keeps the newest issue ownership when an older plan saves again', async () => {
     const plan: ExecutedHandoffPlan = {
       ...makePlan('plan-partial-rb', '2026-12-10T10:00:00.000Z'),
       totalTickets: 2,
@@ -303,17 +369,22 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
     };
 
     await saveHandoffPlan(plan);
+    for (const ticket of plan.tickets) await saveExecutionTicket(plan.id, { ...ticket, brief: '' }, true);
     await saveHandoffPlan({ ...plan, rolledBackIssueKeys: ['REL-1'] });
     expect(await findLatestActivePlanForIssue('REL-1')).toBeUndefined();
     expect((await findLatestActivePlanForIssue('REL-2'))?.id).toBe(plan.id);
 
-    await clearActiveIssuePointer('rel-2');
-    expect(await findLatestActivePlanForIssue('REL-2')).toBeUndefined();
+    const newer = makePlan('plan-new-rollback', '2026-12-11T10:00:00.000Z', 'REL-2');
+    await saveExecutionTicket(newer.id, { ...newer.tickets[0], brief: '' }, true);
+    await saveHandoffPlan(newer);
+    await saveHandoffPlan({ ...plan, rolledBackIssueKeys: ['REL-1', 'REL-2'] });
+    expect(await getActiveIssuePlanId('REL-2')).toBe(newer.id);
   });
 
   it('normalizes lowercase issue keys for active-issue lookup and per-ticket acknowledgments', async () => {
     const plan = makePlan('plan-case', '2026-12-10T10:00:00.000Z', 'REL-42');
     await saveHandoffPlan(plan);
+    await saveExecutionTicket(plan.id, { ...plan.tickets[0], brief: '' }, true);
 
     const found = await findLatestActivePlanForIssue('  rel-42 ');
     expect(found?.id).toBe('plan-case');
@@ -685,6 +756,21 @@ describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {
 describe('confluenceClient — XHTML escaping, status reporting, and contributor extraction', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('reuses a dossier already published before the plan was saved', async () => {
+    mockRequestConfluence.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        results: [{ id: '900', title: 'Baton Handoff Dossier — plan-1', _links: { webui: '/spaces/ENG/pages/900' } }],
+        _links: { base: 'https://example.atlassian.net/wiki' },
+      }),
+    });
+    await expect(publishConfluenceHandoffDossier({
+      spaceId: '12', titleSuffix: 'plan-1', recoverExisting: true,
+    })).resolves.toMatchObject({ id: '900', url: 'https://example.atlassian.net/wiki/spaces/ENG/pages/900' });
+    expect(mockRequestConfluence).toHaveBeenCalledOnce();
+    expect(mockRequestConfluence.mock.calls[0][0]).toContain('/wiki/api/v2/spaces/12/pages?title=');
   });
 
   it('publishes only a link to permission-checked context in the Confluence dossier', async () => {

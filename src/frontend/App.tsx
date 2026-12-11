@@ -268,7 +268,8 @@ const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjec
     setResumingPlanId(planId);
     setErrorMessage(null);
     try {
-      await invoke<ExecutedHandoffPlan>('resumeHandoff', { planId });
+      const plan = await invoke<ExecutedHandoffPlan>('resumeHandoff', { planId });
+      if (plan.confluenceDossierError) setErrorMessage(plan.confluenceDossierError);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to resume the handoff.');
     } finally {

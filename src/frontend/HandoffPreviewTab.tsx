@@ -135,25 +135,10 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
                 label: `${idx === 0 ? '★ ' : ''}${c.displayName} (Score ${c.score} · WIP ${c.currentWip})`,
                 value: c.accountId,
               }))
-            : (preview?.availableTeammates ?? []).slice(0, 20).map((u) => ({
-                label: u.displayName,
-                value: u.accountId,
-              }));
+            : [];
 
         const selectedAssignee = assignments[t.issue.key] ?? '';
-        let selectedOption = candidateOptions.find((o) => o.value === selectedAssignee);
-        if (!selectedOption && selectedAssignee) {
-          const fallbackTeammate = preview?.availableTeammates.find(
-            (u) => u.accountId === selectedAssignee
-          );
-          if (fallbackTeammate) {
-            selectedOption = {
-              label: fallbackTeammate.displayName,
-              value: fallbackTeammate.accountId,
-            };
-            candidateOptions.push(selectedOption);
-          }
-        }
+        const selectedOption = candidateOptions.find((o) => o.value === selectedAssignee);
         const projectedLoad = selectedAssignee
           ? projectedWorkloadByAccountId[selectedAssignee]
           : undefined;

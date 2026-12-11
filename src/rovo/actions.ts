@@ -1,3 +1,4 @@
+import { requireActiveLicense } from '../license';
 import {
   analyzeTeamBusFactor,
   analyzeUserHandoff,
@@ -8,11 +9,14 @@ import {
   publishDraftHandoffDossier,
 } from '../engine/handoffService';
 
+type LicenseContext = Parameters<typeof requireActiveLicense>[0];
+
 export async function analyzeUserHandoffAction(payload?: {
   accountId?: string;
   projectKey?: string;
-}) {
+}, context?: LicenseContext) {
   try {
+    requireActiveLicense(context);
     const preview = await analyzeUserHandoff(
       payload?.accountId || 'current',
       payload?.projectKey || undefined
@@ -49,11 +53,12 @@ export async function analyzeUserHandoffAction(payload?: {
   }
 }
 
-export async function getTicketContinuityBriefAction(payload?: { issueKey?: string }) {
+export async function getTicketContinuityBriefAction(payload?: { issueKey?: string }, context?: LicenseContext) {
   if (!payload?.issueKey?.trim()) {
     return { error: 'issueKey is required (for example, BATON-12).' };
   }
   try {
+    requireActiveLicense(context);
     const { analyzed, briefText } = await getTicketContinuityBrief(payload.issueKey.trim());
     return {
       issueKey: analyzed.issue.key,
@@ -71,8 +76,9 @@ export async function getTicketContinuityBriefAction(payload?: { issueKey?: stri
   }
 }
 
-export async function getHandoffHistoryAction(payload?: { limit?: number }) {
+export async function getHandoffHistoryAction(payload?: { limit?: number }, context?: LicenseContext) {
   try {
+    requireActiveLicense(context);
     const history = await listHandoffHistory(payload?.limit ?? 10);
     return {
       count: history.length,
@@ -93,16 +99,18 @@ export async function getHandoffHistoryAction(payload?: { limit?: number }) {
   }
 }
 
-export async function getWelcomeBackBriefAction(payload?: { planId?: string }) {
+export async function getWelcomeBackBriefAction(payload?: { planId?: string }, context?: LicenseContext) {
   try {
+    requireActiveLicense(context);
     return await getWelcomeBackDiff(payload?.planId || undefined);
   } catch (err) {
     return { error: err instanceof Error ? err.message : 'Unable to generate Welcome Back brief.' };
   }
 }
 
-export async function getTeamBusFactorAction(payload?: { projectKey?: string }) {
+export async function getTeamBusFactorAction(payload?: { projectKey?: string }, context?: LicenseContext) {
   try {
+    requireActiveLicense(context);
     const report = await analyzeTeamBusFactor(payload?.projectKey || undefined);
     return {
       projectKey: report.projectKey ?? 'ALL',
@@ -138,7 +146,7 @@ export async function executeTicketHandoffAction(payload?: {
   issueKey?: string;
   newAssigneeAccountId?: string;
   handoffNotes?: string;
-}) {
+}, context?: LicenseContext) {
   if (typeof payload?.issueKey !== 'string' || !payload.issueKey.trim()) {
     return { error: 'issueKey is required to execute a ticket handoff.' };
   }
@@ -146,6 +154,7 @@ export async function executeTicketHandoffAction(payload?: {
     return { error: 'newAssigneeAccountId is required to reassign the ticket.' };
   }
   try {
+    requireActiveLicense(context);
     return await prepareTicketHandoffInStudio({
       issueKey: payload.issueKey.trim(),
       newAssigneeAccountId: payload.newAssigneeAccountId.trim(),
@@ -160,11 +169,12 @@ export async function publishHandoffDossierAction(payload?: {
   accountId?: string;
   spaceId?: string;
   projectKey?: string;
-}) {
+}, context?: LicenseContext) {
   if (!payload?.spaceId?.trim()) {
     return { error: 'spaceId is required to publish a Confluence Handoff Dossier.' };
   }
   try {
+    requireActiveLicense(context);
     const preview = await analyzeUserHandoff(
       payload.accountId || 'current',
       payload.projectKey || undefined

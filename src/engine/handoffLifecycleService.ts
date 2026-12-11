@@ -1,6 +1,7 @@
 import {
   findLatestActivePlanForIssue,
   findLatestActivePlanForUser,
+  getActiveIssuePlanId,
   getHandoffPlanById,
   getRawHandoffPlanById,
   HandoffPlanPage,
@@ -74,30 +75,43 @@ export function canUserViewPlan(
 }
 
 /**
- * Redacts private handoff fields (manager notes, leave dates, and stored ticket summaries
- * that could bypass Jira Issue Security Levels) when a viewer is only authorized via
- * project visibility rather than being a direct participant in the handoff plan.
+ * Jira issue permissions gate ticket metadata. Plan participants also receive private plan fields.
  */
-export function redactPlanForViewer(
+async function redactPlanForViewer(
   plan: ExecutedHandoffPlan,
   userAccountId: string
-): ExecutedHandoffPlan {
+): Promise<ExecutedHandoffPlan> {
   if (plan.pendingExecution) {
     return { ...plan, pendingExecution: undefined, executionPending: true, notes: undefined, tickets: [] };
   }
-  if (isPlanParticipant(plan, userAccountId)) {
-    return plan;
-  }
-  return {
-    ...plan,
-    notes: undefined,
-    leaveStartDate: undefined,
-    returnDate: undefined,
-    tickets: plan.tickets.map((t) => ({
-      ...t,
+  const participant = isPlanParticipant(plan, userAccountId);
+  const readable = await fetchIssuesByKeys(plan.tickets.map((ticket) => ticket.issueKey), {
+    fields: ['status'],
+  }).catch(() => []);
+  const visibleKeys = new Set(readable.map((issue) => normalizeIssueKey(issue.key)));
+  const tickets = plan.tickets.filter((ticket) => visibleKeys.has(normalizeIssueKey(ticket.issueKey)))
+    .map((ticket) => participant ? ticket : {
+      ...ticket,
       summary: '(Restricted — participant view only)',
       previousAssigneeAccountId: undefined,
-    })),
+    });
+  return {
+    ...plan,
+    pendingDossierSpaceId: undefined,
+    executionPending: Boolean(plan.pendingDossierSpaceId && plan.executedByAccountId === userAccountId),
+    notes: participant ? plan.notes : undefined,
+    leaveStartDate: participant ? plan.leaveStartDate : undefined,
+    returnDate: participant ? plan.returnDate : undefined,
+    tickets,
+    totalTickets: tickets.length,
+    reassignedCount: tickets.filter((ticket) => ticket.reassigned).length,
+    criticalOrHighRiskCount: tickets.filter((ticket) => ['Critical', 'High'].includes(ticket.riskLevel)).length,
+    tribalKnowledgeGapCount: tickets.length === plan.tickets.length ? plan.tribalKnowledgeGapCount : 0,
+    reclaimedIssueKeys: plan.reclaimedIssueKeys?.filter((key) => visibleKeys.has(normalizeIssueKey(key))),
+    rolledBackIssueKeys: plan.rolledBackIssueKeys?.filter((key) => visibleKeys.has(normalizeIssueKey(key))),
+    acknowledgments: plan.acknowledgments && Object.fromEntries(
+      Object.entries(plan.acknowledgments).filter(([key]) => visibleKeys.has(normalizeIssueKey(key)))
+    ),
   };
 }
 
@@ -125,20 +139,24 @@ export async function listVisibleHandoffHistory(
             limit: HISTORY_SCAN_PAGE_SIZE,
             cursor,
           });
-    for (const plan of res.plans) {
-      if (!plan?.id || seenIds.has(plan.id)) continue;
+    const candidates = res.plans.filter((plan) => {
+      if (!plan?.id || seenIds.has(plan.id)) return false;
       seenIds.add(plan.id);
-      if (canUserViewPlan(plan, userAccountId, visibleProjectKeys)) {
-        visible.push(plan);
-        if (visible.length >= capped) break;
-      }
+      return canUserViewPlan(plan, userAccountId, visibleProjectKeys);
+    });
+    let offset = 0;
+    while (offset < candidates.length && visible.length < capped) {
+      const batch = candidates.slice(offset, offset + capped - visible.length);
+      offset += batch.length;
+      const hydrated = await hydratePlans(batch);
+      const projected = await mapWithConcurrency(hydrated, 4, (plan) => redactPlanForViewer(plan, userAccountId));
+      visible.push(...projected.filter((plan) => plan.totalTickets > 0 || isPlanParticipant(plan, userAccountId)));
     }
     if (visible.length >= capped || !res.nextCursor) break;
     cursor = res.nextCursor;
   }
 
-  const hydrated = await hydratePlans(visible);
-  return hydrated.map((plan) => redactPlanForViewer(plan, userAccountId));
+  return visible;
 }
 
 /**
@@ -251,6 +269,7 @@ export async function acknowledgeTicketHandoff(params: {
  * and records rollback metadata on the plan in Forge KVS.
  */
 async function restoreTicketAssignee(
+  planId: string,
   ticket: ExecutedTicketResult,
   comment: string,
   openOnly = false
@@ -260,6 +279,9 @@ async function restoreTicketAssignee(
   }
   const issueKey = normalizeIssueKey(ticket.issueKey);
   await withHandoffLock(`issue:${issueKey}`, async () => {
+    if (await getActiveIssuePlanId(issueKey) !== planId) {
+      throw new Error('This plan no longer owns the active handoff. Verify the assignment in Jira.');
+    }
     const live = await fetchIssueAssignment(issueKey);
     if (openOnly && live.done) throw new Error('This issue was closed. Refresh the catch-up brief.');
     if (live.accountId === ticket.previousAssigneeAccountId && live.accountId !== ticket.newAssigneeAccountId) {
@@ -321,6 +343,7 @@ async function performRollback(planId: string): Promise<RollbackResult> {
   await mapWithConcurrency(targetTickets, 4, async (ticket) => {
     try {
       await restoreTicketAssignee(
+        plan.id,
         ticket,
         `[Baton Handoff Rolled Back]\nRestored the previous Jira assignee by ${currentUser.displayName} (Handoff Plan ${plan.id}).`
       );
@@ -444,28 +467,18 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
     }
   }
 
-  const tickets: WelcomeBackTicketDiff[] = handedOffTickets.map((t) => {
+  const tickets: WelcomeBackTicketDiff[] = handedOffTickets.flatMap((t) => {
     const normKey = normalizeIssueKey(t.issueKey);
     const alreadyReclaimed = planFullyReclaimed || reclaimedSet.has(normKey);
     const live = liveByKey.get(normKey);
-    if (!live) {
-      return {
-        issueKey: t.issueKey,
-        summary: '(Restricted or unavailable issue)',
-        currentStatus: 'Unknown',
-        isDone: false,
-        alreadyReclaimed,
-        currentAssigneeName: 'Restricted',
-        newCommentsCount: 0,
-      };
-    }
+    if (!live) return [];
 
     const newComments = live.comments.filter((c) => {
       const ts = new Date(c.created).getTime();
       return !Number.isNaN(ts) && ts > executedMs;
     });
     const isDone = live.statusCategory.toLowerCase() === 'done';
-    return {
+    return [{
       issueKey: live.key,
       summary: live.summary,
       currentStatus: live.status,
@@ -475,7 +488,7 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
       newCommentsCount: newComments.length,
       latestCommentExcerpt:
         newComments.length > 0 ? newComments[newComments.length - 1].excerpt : undefined,
-    };
+    }];
   });
 
   const resolvedCount = tickets.filter((t) => t.isDone).length;
@@ -556,12 +569,15 @@ async function performReclaim(params: { planId: string; issueKeys?: string[] }):
 
   // Only reclaim live, non-Done tickets that have not already been reclaimed or rolled back;
   // deleted or unavailable tickets are skipped so they cannot trap the plan forever.
-  const openKeys = handedOffKeys.filter((key) => {
-    if (alreadyReclaimedOrRolledBack.has(key)) return false;
-    const live = liveByKey.get(key);
-    if (!live) return false;
-    return live.statusCategory.toLowerCase() !== 'done';
-  });
+  const remainingKeys = handedOffKeys.filter((key) => !alreadyReclaimedOrRolledBack.has(key));
+  const missingKeys = remainingKeys.filter((key) => !liveByKey.has(key));
+  const checkedMissing = await mapWithConcurrency(missingKeys, 4, async (key) =>
+    [key, await fetchIssueAssignment(key).catch(() => undefined)] as const
+  );
+  const missingByKey = new Map(checkedMissing);
+  const openKeys = remainingKeys.filter((key) =>
+    liveByKey.get(key)?.statusCategory.toLowerCase() !== 'done' && !missingByKey.get(key)?.done
+  );
 
   const requestedKeySet =
     params.issueKeys && params.issueKeys.length > 0
@@ -578,8 +594,11 @@ async function performReclaim(params: { planId: string; issueKeys?: string[] }):
   await mapWithConcurrency(targetKeys, 4, async (key) => {
     try {
       const ticket = planTicketByKey.get(key);
-      if (!ticket) throw new Error('The original handoff ticket is unavailable.');
+      if (!ticket || (missingByKey.has(key) && !missingByKey.get(key))) {
+        throw new Error('The original handoff ticket is unavailable.');
+      }
       await restoreTicketAssignee(
+        plan.id,
         ticket,
         `[Baton Welcome Back]\nRestored the previous Jira assignee following their return (Handoff Plan ${plan.id}).`,
         true

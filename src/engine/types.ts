@@ -179,6 +179,7 @@ export interface ExecutedTicketResult {
 }
 
 export interface PendingHandoffTicket extends ExecutedTicketResult {
+  previousPlanId?: string | null;
   brief: string;
   hasTribalKnowledgeGap?: boolean;
   assignmentStarted?: boolean;
@@ -265,6 +266,7 @@ export interface ExecutedHandoffPlan {
   notes?: string;
   executionPending?: boolean;
   pendingExecution?: { spaceId?: string; tickets: PendingHandoffTicket[] };
+  pendingDossierSpaceId?: string;
   tickets: ExecutedTicketResult[];
 }
 
