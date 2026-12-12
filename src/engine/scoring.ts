@@ -1,4 +1,4 @@
-export { isActiveHandoff, remainingRollbackKeys } from './scoring/activeHandoff';
+export { handoffStatus, executionSummary, isActiveHandoff, remainingRollbackKeys } from './scoring/activeHandoff';
 export { DEFAULT_URGENCY_DAYS, mapScoreToRiskLevel, computeRiskScore } from './scoring/issueRisk';
 export {
   isHighOrActiveStatusPriority,

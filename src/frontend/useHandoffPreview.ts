@@ -51,6 +51,7 @@ interface UseHandoffPreviewOptions {
   selectedUserId: string;
   selectedProjectKey: string;
   selectedSpaceId: string;
+  refreshHistory: () => Promise<void>;
   setHistory: Dispatch<SetStateAction<ExecutedHandoffPlan[]>>;
   setErrorMessage: (message: string | null) => void;
 }
@@ -59,6 +60,7 @@ export function useHandoffPreview({
   selectedUserId,
   selectedProjectKey,
   selectedSpaceId,
+  refreshHistory,
   setHistory,
   setErrorMessage,
 }: UseHandoffPreviewOptions) {
@@ -258,15 +260,14 @@ export function useHandoffPreview({
       if (plan.reassignedCount > 0) {
         clearHandoffMetadata();
       }
-      const [refreshedHistory] = await Promise.all([
-        invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 }),
+      await Promise.all([
+        refreshHistory(),
         runAnalysis(preview.outgoingUser.accountId, preview.projectKey ?? '', true),
       ]);
-      setHistory(refreshedHistory);
     } catch (err) {
       setAnalysisReady(false);
       setErrorMessage(err instanceof Error ? err.message : 'Failed to execute handoff.');
-      await invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 }).then(setHistory).catch(() => undefined);
+      await refreshHistory();
     } finally {
       setExecuting(false);
     }
@@ -281,6 +282,7 @@ export function useHandoffPreview({
     returnDate,
     runAnalysis,
     clearHandoffMetadata,
+    refreshHistory,
     setHistory,
     setErrorMessage,
   ]);
@@ -312,6 +314,7 @@ export function useHandoffPreview({
     setConfirmOpen,
     executing,
     executionResult,
+    clearExecutionResult: (id: string) => setExecutionResult(current => current?.id === id ? null : current),
     handoffNotes,
     setHandoffNotes,
     leaveStartDate,

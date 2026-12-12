@@ -54,6 +54,16 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const [history, setHistory] = useState<ExecutedHandoffPlan[]>([]);
+  const [historyUnavailable, setHistoryUnavailable] = useState(false);
+  const refreshHistory = useCallback(async () => {
+    try {
+      setHistory(await invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 }));
+      setHistoryUnavailable(false);
+    } catch {
+      setHistoryUnavailable(true);
+      setHistory([]);
+    }
+  }, []);
 
   const [rovoFallbackOpen, setRovoFallbackOpen] = useState(false);
   const [rovoFallbackPrompt, setRovoFallbackPrompt] = useState('');
@@ -80,6 +90,7 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
     setConfirmOpen,
     executing,
     executionResult,
+    clearExecutionResult,
     handoffNotes,
     setHandoffNotes,
     leaveStartDate,
@@ -96,6 +107,7 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
     selectedProjectKey,
     selectedSpaceId,
     setHistory,
+    refreshHistory,
     setErrorMessage,
   });
 
@@ -106,6 +118,7 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
   const { bootstrap, loadingBootstrap, loadBootstrap, refreshProjectUsers } = useStudioBootstrap({
     contextProjectKey,
     setHistory,
+    setHistoryUnavailable,
     setErrorMessage,
     setActiveTab,
     setSelectedUserId,
@@ -134,7 +147,7 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
     closeRollback,
   } = useHistoryLifecycle({
     history,
-    setHistory,
+    refreshHistory,
     setErrorMessage,
     onAfterPlanMutation: (targetPlan) => {
       if (preview && preview.outgoingUser.accountId === targetPlan.outgoingAccountId) {
@@ -150,11 +163,17 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
     try {
       const plan = await invoke<ResumeHandoffResult>('resumeHandoff', { planId });
       setResumeResult(plan);
+      if (!plan.executionPending && executionResult?.id === planId) {
+        clearExecutionResult(planId);
+        if (preview && preview.outgoingUser.accountId === executionResult.outgoingAccountId) {
+          await runAnalysis(selectedUserId, selectedProjectKey, true);
+        }
+      }
       return plan;
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to resume the handoff.');
     } finally {
-      await invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 }).then(setHistory).catch(() => undefined);
+      await refreshHistory();
       setResumingPlanId(null);
     }
   };
@@ -222,7 +241,7 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
         rovoDraft={bootstrap?.rovoDraft?.issueKey === selectedIssueKey ? bootstrap.rovoDraft : undefined}
         onBack={() => {
           setSelectedIssueKey(null);
-          void invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 }).then(setHistory).catch(() => undefined);
+          void refreshHistory();
         }}
         onSelectIssue={(key) => setSelectedIssueKey(key)}
         onMutated={() => {
@@ -394,7 +413,7 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
           <TabPanel>
             {resumeResult && (
               <SectionMessage
-                appearance={resumeResult.executionPending || resumeResult.confluenceDossierError ||
+                appearance={resumeResult.executionPending || resumeResult.dossierPending || resumeResult.confluenceDossierError ||
                   resumeResult.unverified || resumeResult.failedAssignments || resumeResult.failedComments
                   ? 'warning' : 'success'}
                 title={resumeResult.executionPending ? 'Handoff paused' : resumeResult.reassignedCount
@@ -405,12 +424,19 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
                   ? <Text>Select Resume handoff to continue.</Text>
                   : <Text>{`${resumeResult.failedAssignments} assignments failed · ${resumeResult.failedComments} comments failed`}</Text>}
                 {resumeResult.unverified > 0 && <Text>Check the affected assignments in Jira before retrying.</Text>}
+                {resumeResult.dossierPending && !resumeResult.confluenceDossierError &&
+                  <Text>Jira work is complete. Retry dossier publication in History.</Text>}
                 {resumeResult.confluenceDossierError && <Text>{resumeResult.confluenceDossierError}</Text>}
               </SectionMessage>
             )}
-            <PendingHandoffs recent={new Set(history.filter(plan => plan.executionPending).map(plan => plan.id))}
+            <PendingHandoffs recent={new Set(history.filter(plan => plan.executionPending || plan.dossierPending).map(plan => plan.id))}
               resuming={Boolean(resumingPlanId)} onResume={handleResumeHandoff} />
-            <HandoffHistoryTab
+            {historyUnavailable ? (
+              <SectionMessage appearance="warning" title="Handoff history unavailable">
+                <Text>Baton could not verify recent plans. Check Jira access and try again.</Text>
+                <Button onClick={refreshHistory}>Retry history</Button>
+              </SectionMessage>
+            ) : <HandoffHistoryTab
               history={history}
               openedDossierId={bootstrap?.openedDossierId}
               currentUserAccountId={bootstrap?.currentUser.accountId}
@@ -422,7 +448,7 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
               onSelectRollback={setRollbackTargetPlan}
               resumingPlanId={resumingPlanId}
               onResume={handleResumeHandoff}
-            />
+            />}
           </TabPanel>
         </Tabs>
 

@@ -211,6 +211,10 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
     await saveHandoffPlan(newer);
     await saveHandoffPlan({ ...older, reclaimedIssueKeys: ['REL-1'] });
     expect((await findLatestActivePlanForUser(older.outgoingAccountId))?.id).toBe(newer.id);
+    await saveHandoffPlan({ ...newer, reclaimedAt: '2026-12-04T10:00:00Z' });
+    mockKvs.query.mockClear();
+    expect((await findLatestActivePlanForUser(older.outgoingAccountId))?.id).toBe(older.id);
+    expect(mockKvs.query).not.toHaveBeenCalled();
   });
 
   it('keeps the last active handoff when a newer plan records only unverified assignments', async () => {
@@ -324,25 +328,39 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
     expect(raw?.acknowledgments).toBeUndefined();
   });
 
+  it('requires every active connection to accept the same revision', async () => {
+    const plan = makePlan('dual', '2026-12-10T10:00:00Z');
+    await saveHandoffPlan(plan);
+    kvsStore.set('baton:twg:connections:v2', ['A', 'B']);
+    await markPlanTwgIngested(plan.id, 'a', plan.twgRevision!, 'A');
+    expect(await getHandoffPlanById(plan.id)).toMatchObject({ twgIngested: false, twgSyncStatus: 'pending' });
+    await markPlanTwgIngested(plan.id, 'b', plan.twgRevision!, 'B');
+    expect((await getHandoffPlanById(plan.id))?.twgIngested).toBe(true);
+    kvsStore.set('baton:twg:connections:v2', []);
+    expect((await getHandoffPlanById(plan.id))?.twgIngested).toBe(false);
+  });
+
   it('shows stale Graph receipts as pending until the current revision is accepted', async () => {
+    kvsStore.set('baton:twg:connections:v2', ['conn-1']);
     const plan = makePlan('plan-sync', '2026-12-10T10:00:00.000Z');
     await saveHandoffPlan(plan);
     kvsStore.set(`baton:twg-ingested:${plan.id}`, 'legacy-entity');
     expect(await getHandoffPlanById(plan.id)).toMatchObject({ twgSyncStatus: 'unverified', twgIngested: false });
     const first = plan.twgRevision!;
-    await markPlanTwgIngested(plan.id, 'first', first);
+    await markPlanTwgIngested(plan.id, 'first', first, 'conn-1');
     expect((await getHandoffPlanById(plan.id))?.twgIngested).toBe(true);
     const reclaimed = { ...plan, reclaimedAt: '2026-12-11T10:00:00.000Z' };
     await saveHandoffPlan(reclaimed);
     expect(await getHandoffPlanById(plan.id)).toMatchObject({ twgSyncStatus: 'pending', twgIngested: false });
-    await markPlanTwgIngested(plan.id, 'current', reclaimed.twgRevision!);
-    await markPlanTwgIngested(plan.id, 'late', first);
+    await markPlanTwgIngested(plan.id, 'current', reclaimed.twgRevision!, 'conn-1');
+    await markPlanTwgIngested(plan.id, 'late', first, 'conn-1');
     expect(await getHandoffPlanById(plan.id)).toMatchObject({
       twgSyncStatus: undefined, twgIngested: true, twgEntityId: 'current',
     });
   });
 
   it('stores Graph sync metadata separately from the plan and its acknowledgments', async () => {
+    kvsStore.set('baton:twg:connections:v2', ['conn-1']);
     const plan = makePlan('plan-backfill', '2026-12-10T10:00:00.000Z');
     await saveHandoffPlan(plan);
     await saveTicketAcknowledgment(plan.id, {
@@ -355,7 +373,7 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
 
     mockKvs.query.mockClear();
     const current = (kvsStore.get(buildPlanKey(plan)) as ExecutedHandoffPlan).twgRevision!;
-    await markPlanTwgIngested(plan.id, 'twg:conn-1:plan-backfill', current);
+    await markPlanTwgIngested(plan.id, 'twg:conn-1:plan-backfill', current, 'conn-1');
     // Must not run an ack query when marking TWG ingestion
     expect(mockKvs.query).not.toHaveBeenCalled();
 

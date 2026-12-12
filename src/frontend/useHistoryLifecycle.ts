@@ -1,5 +1,5 @@
 import { isActiveHandoff, remainingRollbackKeys } from '../engine/scoring';
-import { Dispatch, SetStateAction, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { invoke } from './invoke';
 import {
   ExecutedHandoffPlan,
@@ -17,7 +17,7 @@ export interface ActiveHandoffBannerEntry {
 
 interface UseHistoryLifecycleOptions {
   history: ExecutedHandoffPlan[];
-  setHistory: Dispatch<SetStateAction<ExecutedHandoffPlan[]>>;
+  refreshHistory: () => Promise<void>;
   setErrorMessage: (message: string | null) => void;
   onAfterPlanMutation?: (targetPlan: ExecutedHandoffPlan) => void;
 }
@@ -55,7 +55,7 @@ export function buildActiveHandoffBannerEntries(
 
 export function useHistoryLifecycle({
   history,
-  setHistory,
+  refreshHistory,
   setErrorMessage,
   onAfterPlanMutation,
 }: UseHistoryLifecycleOptions) {
@@ -125,8 +125,7 @@ export function useHistoryLifecycle({
         });
       }
       setWelcomeBackDiff(null);
-      const refreshedHistory = await invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 });
-      setHistory(refreshedHistory);
+      await refreshHistory();
       if (targetPlan) {
         onAfterPlanMutation?.(targetPlan);
       }
@@ -165,8 +164,7 @@ export function useHistoryLifecycle({
         });
       }
       setRollbackTargetPlan(null);
-      const refreshedHistory = await invoke<ExecutedHandoffPlan[]>('getHistory', { limit: 15 });
-      setHistory(refreshedHistory);
+      await refreshHistory();
       onAfterPlanMutation?.(targetPlan);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to roll back handoff plan.');

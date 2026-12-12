@@ -13,3 +13,27 @@ export function remainingRollbackKeys(plan: ExecutedHandoffPlan): string[] {
   return plan.tickets.filter(ticket => ticket.reassigned && !restored.has(normalizeIssueKey(ticket.issueKey)))
     .map(ticket => normalizeIssueKey(ticket.issueKey));
 }
+
+export function handoffStatus(plan: ExecutedHandoffPlan) {
+  const pending = plan.pendingExecution || plan.executionPending;
+  const partialRecovery = Boolean(plan.reclaimedIssueKeys?.length || plan.rolledBackIssueKeys?.length);
+  const status = plan.rolledBackAt ? 'rolled-back' : plan.reclaimedAt ? 'reclaimed' :
+    pending ? 'pending' : partialRecovery ? 'partially-restored' :
+    plan.tickets.some(ticket => ticket.assignmentUnverified) ? 'verification-required' :
+    plan.reassignedCount ? 'active' : 'no-confirmed-assignments';
+  const outstandingCount = plan.rolledBackAt || plan.reclaimedAt ? 0 :
+    pending ? null : plan.tickets.length ? remainingRollbackKeys(plan).length : plan.reassignedCount;
+  return { status, outstandingCount, dossierPending: Boolean(plan.dossierPending) };
+}
+
+export function executionSummary(plan: ExecutedHandoffPlan) {
+  return {
+    executionPending: plan.executionPending,
+    dossierPending: plan.dossierPending,
+    failedAssignments: plan.executionPending ? 0 : plan.tickets.filter(t => !t.reassigned && !t.assignmentUnverified).length,
+    unverified: plan.tickets.filter(t => t.assignmentUnverified).length,
+    failedComments: plan.executionPending ? 0 : plan.tickets.filter(t => t.reassigned && !t.commentPosted).length,
+    reassignedCount: plan.reassignedCount,
+    confluenceDossierError: plan.confluenceDossierError,
+  };
+}

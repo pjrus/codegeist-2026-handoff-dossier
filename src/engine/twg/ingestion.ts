@@ -73,6 +73,7 @@ export async function ingestHandoffPlansToTeamworkGraph(
     .map((plan) => buildHandoffPlanGraphObject(plan, options?.siteBaseUrl));
   let acceptedCount = 0;
   let rejectedCount = 0;
+  let awaitingRetry = false;
   const errors: string[] = [];
   const entityIds: string[] = [];
 
@@ -82,6 +83,8 @@ export async function ingestHandoffPlansToTeamworkGraph(
       object,
       state: await kvs.get<TwgObjectState>(twgObjectStateKey(connectionId, object.id)),
     }));
+    awaitingRetry ||= candidates.some(({ object, state }) =>
+      state?.version === object.updateSequenceNumber && (state.retryAt ?? 0) > Date.now());
     const due = candidates.filter(({ object, state }) =>
       !state || state.version < object.updateSequenceNumber ||
       (state.version === object.updateSequenceNumber && state.retryAt !== undefined && state.retryAt <= Date.now())
@@ -120,7 +123,7 @@ export async function ingestHandoffPlansToTeamworkGraph(
             if (latest && (latest.version > version || (latest.version === version && latest.retryAt === undefined))) return;
             if (acceptedIds.has(object.id)) {
               const entityId = `twg:${connectionId}:${object.id}`;
-              await markPlanTwgIngested(object.id, entityId, revisions.get(object.id) ?? 0);
+              await markPlanTwgIngested(object.id, entityId, revisions.get(object.id) ?? 0, connectionId);
               await kvs.set(key, { version }, { ttl: { value: 90, unit: 'DAYS' } });
               acceptedCount += 1;
               entityIds.push(entityId);
@@ -144,7 +147,7 @@ export async function ingestHandoffPlansToTeamworkGraph(
     }
   }
 
-  const ingested = acceptedCount > 0 && rejectedCount === 0 && errors.length === 0;
+  const ingested = !awaitingRetry && acceptedCount > 0 && rejectedCount === 0 && errors.length === 0;
   return {
     ingested,
     acceptedCount,

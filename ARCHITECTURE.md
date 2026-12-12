@@ -72,7 +72,7 @@ Public callers keep importing the entry modules. Those files re-export the imple
 | [handoff/invocationBudget.ts](src/engine/handoff/invocationBudget.ts) | Remaining Forge runtime check shared by execution and dossier publication |
 | [handoff/historyReads.ts](src/engine/handoff/historyReads.ts) | Participant checks, plan redaction, and history queries |
 | [handoff/acknowledgment.ts](src/engine/handoff/acknowledgment.ts) | Ticket acknowledgment |
-| [handoff/welcomeBack.ts](src/engine/handoff/welcomeBack.ts) | Welcome Back comparison against live Jira. If the owner lookup is missing, scan history for that owner’s active plan within the invocation budget. |
+| [handoff/welcomeBack.ts](src/engine/handoff/welcomeBack.ts) | Welcome Back comparison against live Jira. The ordered owner index restores the previous active plan on closure. Legacy lookup checks at most two pages before asking for a plan ID. |
 | [handoff/restoration.ts](src/engine/handoff/restoration.ts) | Rollback and reclaim |
 
 ### Jira, scoring, and Teamwork Graph
@@ -132,9 +132,9 @@ The [scoring module](src/engine/scoring.ts) also computes walk-away risk and pro
 
 - Studio requires a matching editable preview before applying. The Rovo action prepares a user-owned draft and links to Studio, where the coordinator confirms the assignee.
 - Forge KVS stores the plan before Jira writes and records each ticket's assignment and comment progress separately. Resume verifies Jira state before replaying an uncertain write. Welcome Back previews tickets the active plan can restore and submits only those keys. Rollback and reclaim recheck the live Jira assignee and active handoff before writing. Rollback only processes keys included in the confirmation. Unconfirmed work keeps the plan open.
-- Resume reports failed assignments, failed comments and uncertain writes separately. The executor can page through unfinished work beyond recent history. Repeated acknowledgments preserve the original identity and timestamp.
+- Resume and initial execution share assignment, comment and verification counts. Pending Confluence publication keeps Jira rollback and reclaim available. History verification errors show a retry action. The executor can page through unfinished work beyond recent history. Repeated acknowledgments preserve the original identity and timestamp.
 - Project and owner changes invalidate remediation actions until analysis matches the selection. If a backup review task is created without a page link, the retry attaches the page to the existing task.
-- Graph receipts record the accepted plan revision separately from the plan. An older revision shows as pending. Receipts without a revision show as unverified until a new upload succeeds.
+- Graph receipts record the accepted plan revision for each connection. History requires acceptance by every registered connection. An older revision shows as pending. Receipts without a revision show as unverified until a new upload succeeds.
 - Confluence dossiers link directly to their permission-checked Studio plan. Rovo draft dossiers reopen the requesting user’s analysis for 30 days, using fresh Jira and Confluence permission checks. Runbooks provide a generic checklist.
 - Studio pauses batch execution, rollback, and reclaim before starting further Jira work when the remaining Forge runtime is low. The coordinator can continue from saved progress in Handoff History. The Resume response carries progress and publication errors. The History resolver checks Jira access before showing ticket details.
 - Acknowledgments and lifecycle changes share a plan lock and advance a stored Teamwork Graph revision. Acknowledging a ticket also takes its issue lock and checks the current Jira assignee and active handoff pointer. Plan and outgoing-owner index updates are atomic.

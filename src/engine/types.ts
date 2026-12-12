@@ -274,6 +274,7 @@ export interface ExecutedHandoffPlan {
   acknowledgments?: Record<string, HandoffAcknowledgment>;
   notes?: string;
   executionPending?: boolean;
+  dossierPending?: boolean;
   pendingExecution?: { spaceId?: string; tickets: PendingHandoffTicket[] };
   pendingDossierSpaceId?: string;
   tickets: ExecutedTicketResult[];
@@ -285,7 +286,7 @@ export interface PendingHistoryPage {
 }
 
 export type ResumeHandoffResult = Pick<
-  ExecutedHandoffPlan, 'executionPending' | 'reassignedCount' | 'confluenceDossierError'
+  ExecutedHandoffPlan, 'executionPending' | 'dossierPending' | 'reassignedCount' | 'confluenceDossierError'
 > & {
   failedAssignments: number;
   failedComments: number;

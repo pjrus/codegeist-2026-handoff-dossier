@@ -10,6 +10,7 @@ const ACTIVE_ISSUE_PREFIX = 'baton:active-issue:';
 const USER_ACTIVE_PREFIX = 'baton:user-active:';
 const ACK_KEY_PREFIX = 'baton:ack:';
 const LEGACY_HISTORY_KEY = 'baton:handoff-history:v1';
+export const TWG_CONNECTIONS_KEY = 'baton:twg:connections:v2';
 export const TWG_CHANGE_PREFIX = 'baton:twg-change:';
 
 function twgChangeKey() {
@@ -38,6 +39,8 @@ function buildPlanIdIndexKey(planId: string): string {
 function buildActiveIssueKey(issueKey: string): string {
   return `${ACTIVE_ISSUE_PREFIX}${sanitizeKeySegment(normalizeIssueKey(issueKey), 32)}`;
 }
+
+type OwnerIndex = { id: string; sortKey: string }[];
 
 function buildUserActiveKey(accountId: string): string {
   return `${USER_ACTIVE_PREFIX}${sanitizeKeySegment(accountId, 128)}`;
@@ -200,21 +203,29 @@ async function readVersionedAcknowledgments(plan: ExecutedHandoffPlan) {
   return acknowledgments;
 }
 
-async function hydratePlan(plan: ExecutedHandoffPlan, skipAcks = false): Promise<ExecutedHandoffPlan> {
+async function registeredConnections() {
+  return kvs.get<string[]>(TWG_CONNECTIONS_KEY).catch(() => undefined);
+}
+
+async function hydratePlan(plan: ExecutedHandoffPlan, skipAcks = false, connections = registeredConnections()): Promise<ExecutedHandoffPlan> {
   if (plan.pendingExecution) return plan;
-  const [acknowledgments, receipt] = await Promise.all([
+  const [acknowledgments, receipt, registered] = await Promise.all([
     skipAcks ? {} : plan.twgRevision
       ? readVersionedAcknowledgments(plan)
       : listAcknowledgmentsForPlan(plan.id, plan.acknowledgments),
     kvs.get<GraphReceipt | string>(`baton:twg-ingested:${plan.id}`).catch(() => undefined),
+    connections,
   ]);
-  const current = typeof receipt === 'object' && receipt?.revision === (plan.twgRevision ?? 0);
+  const receipts = typeof receipt === 'object' ? receipt.connections : undefined;
+  const accepted = registered?.map(id => receipts?.find(item => item.connectionId === id &&
+    item.revision === (plan.twgRevision ?? 0)));
+  const current = Boolean(accepted?.length && accepted.every(Boolean));
   return {
     ...plan,
     twgIngested: current,
-    twgEntityId: current ? receipt.entityId : undefined,
-    twgSyncStatus: current ? undefined : typeof receipt === 'object' ? 'pending'
-      : receipt || plan.twgIngested ? 'unverified' : undefined,
+    twgEntityId: current ? accepted?.[0]?.entityId : undefined,
+    twgSyncStatus: current || registered?.length === 0 ? undefined :
+      receipts && registered ? 'pending' : receipt || plan.twgIngested ? 'unverified' : undefined,
     ...(Object.keys(acknowledgments).length ? { acknowledgments } : {}),
   };
 }
@@ -227,8 +238,9 @@ export async function hydratePlans(
   plans: ExecutedHandoffPlan[],
   options?: { includeRolledBack?: boolean }
 ): Promise<ExecutedHandoffPlan[]> {
+  const connections = registeredConnections();
   return mapWithConcurrency(plans, 6, (plan) =>
-    hydratePlan(plan, Boolean(plan.rolledBackAt && !options?.includeRolledBack))
+    hydratePlan(plan, Boolean(plan.rolledBackAt && !options?.includeRolledBack), connections)
   );
 }
 
@@ -334,14 +346,16 @@ export async function saveHandoffPlan(plan: ExecutedHandoffPlan): Promise<void> 
       transaction.set(twgChangeKey(), plan.id, undefined, { ttl: { value: 30, unit: 'DAYS' } });
     }
     if (userPtrKey) {
-      const currentId = await kvs.get<string>(userPtrKey);
-      const active = currentId && currentId !== plan.id ? await getRawHandoffPlanById(currentId) : undefined;
-      if (!isActiveHandoff(plan)) {
-        if (currentId === plan.id) transaction.delete(userPtrKey);
-      } else if (!active || !isActiveHandoff(active) ||
-                 buildPlanKey(plan) < buildPlanKey(active)) {
-        transaction.set(userPtrKey, plan.id);
+      const stored = await kvs.get<string | OwnerIndex>(userPtrKey);
+      const entries = Array.isArray(stored) ? stored.filter(entry => entry.id !== plan.id) : [];
+      if (typeof stored === 'string' && stored !== plan.id) {
+        const legacy = await getRawHandoffPlanById(stored);
+        if (!legacy) throw new Error('Could not verify the previous handoff. Resume from History.');
+        if (isActiveHandoff(legacy)) entries.push({ id: legacy.id, sortKey: buildPlanKey(legacy) });
       }
+      if (isActiveHandoff(plan)) entries.push({ id: plan.id, sortKey: planKey });
+      entries.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+      transaction.set(userPtrKey, entries);
     }
     await transaction.execute();
     plan.twgRevision = twgRevision;
@@ -414,17 +428,19 @@ export async function getRawHandoffPlanById(id: string): Promise<ExecutedHandoff
 
 // Separate from the plan so a background sync cannot overwrite lifecycle updates.
 interface GraphReceipt {
-  revision: number;
-  entityId: string;
+  connections: Array<{ connectionId: string; revision: number; entityId: string }>;
 }
 
-export async function markPlanTwgIngested(planId: string, entityId: string, revision: number): Promise<void> {
+export async function markPlanTwgIngested(planId: string, entityId: string, revision: number, connectionId: string): Promise<void> {
   const key = `baton:twg-ingested:${planId}`;
-  // Different connections can finish out of order.
   await withHandoffLock(key, async () => {
     const previous = await kvs.get<GraphReceipt | string>(key);
-    if (typeof previous === 'object' && previous.revision > revision) return;
-    await kvs.set(key, { entityId, revision });
+    const entries = typeof previous === 'object' ? previous.connections ?? [] : [];
+    if (entries.some(item => item.connectionId === connectionId && item.revision > revision)) return;
+    await kvs.set(key, { connections: [
+      ...entries.filter(item => item.connectionId !== connectionId),
+      { connectionId, revision, entityId },
+    ] });
   });
 }
 
@@ -478,7 +494,8 @@ export async function findLatestActivePlanForUser(
   if (!trimmed) return undefined;
 
   try {
-    const planId = (await kvs.get(buildUserActiveKey(trimmed))) as string | undefined;
+    const index = await kvs.get<string | OwnerIndex>(buildUserActiveKey(trimmed));
+    const planId = typeof index === 'string' ? index : index?.[0]?.id;
     if (!planId) return undefined;
 
     const plan = await getHandoffPlanById(planId);

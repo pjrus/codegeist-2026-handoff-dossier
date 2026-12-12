@@ -1,12 +1,11 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { kvs, WhereConditions } from '@forge/kvs';
-import { withHandoffLock } from '../historyStore';
+import { TWG_CONNECTIONS_KEY, withHandoffLock } from '../historyStore';
 
 const TWG_CONNECTION_PREFIX = 'baton:twg:conn:';
 
 const LEGACY_TWG_CONNECTIONS_KEY = 'baton:twg:connections:v1';
 
-const TWG_CONNECTIONS_KEY = 'baton:twg:connections:v2';
 
 function buildTwgConnectionKey(connectionId: string): string {
   const safeId = connectionId.trim().replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, 128);

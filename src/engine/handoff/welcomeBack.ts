@@ -29,9 +29,9 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
     const currentUser = await getCurrentUser();
     // O(1) lookup for the caller's own active handoff even if >50 plans occurred in other teams
     plan = await findLatestActivePlanForUser(currentUser.accountId);
-    // Closing the newest plan can leave an older handoff without a user pointer.
+    // Legacy plans can predate the owner index. Bound their fallback to two pages.
     let cursor: string | undefined;
-    while (!plan) {
+    for (let pageNumber = 0; !plan && pageNumber < 2; pageNumber++) {
       if (!canStartHandoffWork()) {
         throw new Error('History scan incomplete. Open the handoff directly from Handoff History.');
       }
@@ -45,6 +45,7 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
         }
       }
       if (!page.nextCursor) break;
+      if (!plan && pageNumber === 1) throw new Error('Older handoffs may exist. Specify the plan ID for an exact lookup.');
       cursor = page.nextCursor;
     }
   }

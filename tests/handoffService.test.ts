@@ -294,6 +294,37 @@ describe('Handoff service orchestration', () => {
     mockHistory.getRawHandoffPlanById.mockImplementation(async (planId: string) => structuredClone(storedPlans.get(planId)));
   });
 
+  it.each([
+    ['2026-02-29', '2026-03-02'], ['2026-11-31', undefined], ['bad', '2026-03-01'],
+    ['2026-12-25', '2026-12-24'], [undefined, '2026-13-01'],
+  ])('rejects invalid leave dates before any writes (%s, %s)', async (leaveStartDate, returnDate) => {
+    const selection = { issueKey: 'REL-1', newAssigneeAccountId: maya.accountId };
+    await expect(executeSingleTicketHandoff({ ...selection, leaveStartDate, returnDate })).rejects.toThrow(/date/i);
+    await expect(executeBatchHandoff({
+      outgoingAccountId: alex.accountId, assignments: [selection], leaveStartDate, returnDate,
+    })).rejects.toThrow(/date/i);
+    expect(mockHistory.savePendingHandoff).not.toHaveBeenCalled();
+    expect(mockJira.reassignJiraIssue).not.toHaveBeenCalled();
+  });
+
+  it('keeps Studio available and marks failed history verification as unavailable', async () => {
+    mockConfluence.listConfluenceSpaces.mockResolvedValue({ available: true, spaces: [] });
+    mockHistory.queryHandoffPlans.mockResolvedValue({
+      plans: [{ id: 'one', executedByAccountId: alex.accountId, tickets: [{ issueKey: 'REL-1' }] }],
+    });
+    mockJira.fetchIssuesByKeys.mockRejectedValue(new Error('Jira unavailable'));
+    await expect(listHandoffHistory()).rejects.toThrow('Jira unavailable');
+    expect(await getStudioBootstrapData()).toMatchObject({ historyUnavailable: true, history: [] });
+    mockHistory.queryHandoffPlans.mockRejectedValueOnce(new Error('KVS failed'));
+    expect((await getStudioBootstrapData()).historyUnavailable).toBe(true);
+  });
+
+  it('bounds missing-index recovery on a large site', async () => {
+    mockHistory.queryHandoffPlans.mockResolvedValue({ plans: [], nextCursor: 'more' });
+    await expect(getWelcomeBackDiff()).rejects.toThrow(/plan ID/);
+    expect(mockHistory.queryHandoffPlans).toHaveBeenCalledTimes(2);
+  });
+
   it('restricts project settings to administrators and rejects out-of-range values', async () => {
     mockJira.canAdministerProject.mockResolvedValueOnce(false).mockResolvedValue(true);
     await expect(projectThresholds('REL', { urgencyDays: 2, wipThreshold: 4 })).rejects.toThrow(/permission/);
@@ -1530,6 +1561,11 @@ describe('Handoff service orchestration', () => {
     expect(plan.confluenceDossierUrl).toBeUndefined();
     expect(plan.confluenceDossierError).toContain('could not be published');
     expect(storedPlans.get(plan.id)?.pendingDossierSpaceId).toBe('space-denied');
+    mockHistory.queryHandoffPlans.mockResolvedValueOnce({ plans: [storedPlans.get(plan.id)] });
+    const [visible] = await listHandoffHistory();
+    expect(visible.dossierPending).toBe(true);
+    expect(visible.executionPending).toBeFalsy();
+    expect(visible.reassignedCount).toBe(1);
 
     mockConfluence.publishConfluenceHandoffDossier.mockResolvedValueOnce({
       id: '123', url: 'https://demo.atlassian.net/wiki/pages/123', title: 'Dossier',

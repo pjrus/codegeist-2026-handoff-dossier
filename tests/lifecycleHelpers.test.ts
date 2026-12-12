@@ -4,6 +4,8 @@ vi.mock('@forge/bridge', () => ({ invoke: vi.fn() }));
 
 import { AnalyzedTicket, ExecutedHandoffPlan, JiraUser } from '../src/engine/types';
 import {
+  executionSummary,
+  handoffStatus,
   aggregateBackupCandidates,
   rankReplacementCandidates,
   rankTeamMemberBackup,
@@ -157,5 +159,30 @@ describe('useHandoffPreview pure state & payload helpers', () => {
 
     expect(radarTop?.accountId).toBe(profileTop.accountId);
     expect(radarTop?.score).toBe(profileTop.avgScore);
+  });
+});
+
+describe('handoff outcomes across Studio and Rovo', () => {
+  const plan = makePlan({ tickets: ['REL-1', 'REL-2'].map(issueKey => ({
+    issueKey, summary: 'Renewal', riskLevel: 'High', riskScore: 60,
+    newAssigneeAccountId: 'maya', newAssigneeDisplayName: 'Maya', reassigned: true, commentPosted: true,
+  })) });
+
+  it('separates publication from assignment and counts remaining work after partial recovery', () => {
+    expect(handoffStatus({ ...plan, dossierPending: true })).toMatchObject({ status: 'active', outstandingCount: 2 });
+    expect(handoffStatus({ ...plan, reclaimedIssueKeys: ['rel-1'] })).toMatchObject({
+      status: 'partially-restored', outstandingCount: 1,
+    });
+    expect(handoffStatus({ ...plan, executionPending: true }).outstandingCount).toBeNull();
+    expect(handoffStatus({ ...plan, reclaimedAt: 'today' })).toMatchObject({ status: 'reclaimed', outstandingCount: 0 });
+    expect(handoffStatus({ ...plan, rolledBackAt: 'today' })).toMatchObject({ status: 'rolled-back', outstandingCount: 0 });
+  });
+
+  it('keeps uncertain assignments out of confirmed failures', () => {
+    const uncertain = { ...plan, reassignedCount: 0, tickets: plan.tickets.map(ticket => ({
+      ...ticket, reassigned: false, assignmentUnverified: true,
+    })) };
+    expect(executionSummary(uncertain)).toMatchObject({ failedAssignments: 0, unverified: 2 });
+    expect(handoffStatus(uncertain).status).toBe('verification-required');
   });
 });

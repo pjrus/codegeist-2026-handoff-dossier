@@ -116,8 +116,12 @@ defineLicensed('executeSingleHandoff', async (req) => {
     newAssigneeAccountId?: string;
     expectedAssigneeAccountId?: string | null;
     handoffNotes?: string;
+    leaveStartDate?: string;
+    returnDate?: string;
   };
   return executeSingleTicketHandoff({
+    leaveStartDate: payload.leaveStartDate,
+    returnDate: payload.returnDate,
     issueKey: requireString(payload.issueKey, 'issueKey'),
     newAssigneeAccountId: requireString(payload.newAssigneeAccountId, 'newAssigneeAccountId'),
     expectedAssigneeAccountId: payload.expectedAssigneeAccountId === null

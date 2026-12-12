@@ -1,3 +1,4 @@
+import { handoffStatus } from '../engine/scoring';
 import { requireActiveLicense } from '../license';
 import {
   analyzeTeamBusFactor,
@@ -86,6 +87,7 @@ export async function getHandoffHistoryAction(payload?: { limit?: number }, cont
       count: history.length,
       plans: history.map((p) => ({
         id: p.id,
+        ...handoffStatus(p),
         executedAt: p.executedAt,
         outgoingUser: p.outgoingDisplayName,
         projectKey: p.projectKey ?? 'ALL',

@@ -99,8 +99,7 @@ async function performAcknowledgment(issueKey: string, planId: string): Promise<
   }
 
   const reassignedTickets = plan.tickets.filter((t) => t.reassigned);
-  const trackedTickets = reassignedTickets.length > 0 ? reassignedTickets : plan.tickets;
-  const trackedKeys = new Set(trackedTickets.map((t) => normalizeIssueKey(t.issueKey)));
+  const trackedKeys = new Set(reassignedTickets.map((t) => normalizeIssueKey(t.issueKey)));
   const acknowledgedCount = new Set(Object.keys(acknowledgments).map(normalizeIssueKey)
     .filter(key => trackedKeys.has(key))).size;
 
@@ -109,6 +108,6 @@ async function performAcknowledgment(issueKey: string, planId: string): Promise<
     issueKey,
     acknowledgment,
     acknowledgedCount,
-    totalHandedOffCount: trackedTickets.length,
+    totalHandedOffCount: reassignedTickets.length,
   };
 }

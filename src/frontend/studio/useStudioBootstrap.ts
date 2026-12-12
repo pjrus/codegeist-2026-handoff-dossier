@@ -17,6 +17,7 @@ export interface BootstrapData {
   confluenceAvailable: boolean;
   confluenceSpaces: ConfluenceSpaceSummary[];
   history: ExecutedHandoffPlan[];
+  historyUnavailable?: boolean;
   rovoDraft?: RovoHandoffDraft;
   openedDossierId?: string;
   dossierDraft?: { accountId: string; projectKey?: string };
@@ -26,6 +27,7 @@ export interface BootstrapData {
 interface StudioBootstrapOptions {
   contextProjectKey?: string;
   setHistory: (history: ExecutedHandoffPlan[]) => void;
+  setHistoryUnavailable: (failed: boolean) => void;
   setErrorMessage: (message: string | null) => void;
   setActiveTab: (tab: number) => void;
   setSelectedUserId: Dispatch<SetStateAction<string>>;
@@ -36,7 +38,7 @@ interface StudioBootstrapOptions {
 }
 
 export function useStudioBootstrap({
-  contextProjectKey, setHistory, setErrorMessage, setActiveTab, setSelectedUserId,
+  contextProjectKey, setHistory, setHistoryUnavailable, setErrorMessage, setActiveTab, setSelectedUserId,
   setSelectedProjectKey, setSelectedSpaceId, setSelectedIssueKey, runAnalysis,
 }: StudioBootstrapOptions) {
   const [bootstrap, setBootstrap] = useState<BootstrapData | null>(null);
@@ -90,6 +92,7 @@ export function useStudioBootstrap({
       currentUserIdRef.current = data.currentUser.accountId;
       setBootstrap(data);
       setHistory(data.history ?? []);
+      setHistoryUnavailable(Boolean(data.historyUnavailable));
       if (data.openedDossierId) setActiveTab(3);
       if (data.dossierUnavailable) {
         setErrorMessage('This dossier has expired or is unavailable with your current Jira access.');
@@ -112,6 +115,7 @@ export function useStudioBootstrap({
       }
     } catch (err) {
       if (reqId !== bootstrapRequestIdRef.current) return;
+      setHistoryUnavailable(true);
       setErrorMessage(err instanceof Error ? err.message : 'Failed to initialize Baton Studio.');
     } finally {
       if (reqId === bootstrapRequestIdRef.current) {

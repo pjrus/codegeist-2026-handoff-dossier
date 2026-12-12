@@ -1,3 +1,4 @@
+import { executionSummary } from '../engine/scoring';
 import { ConfluenceCoverageWarning } from './ConfluenceCoverageWarning';
 import React, { useMemo } from 'react';
 import {
@@ -449,15 +450,16 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
                 const failedTickets = executionResult.tickets.filter(
                   (t) => !t.reassigned || !t.commentPosted || Boolean(t.error)
                 );
-                const hasDossierError = Boolean(executionResult.confluenceDossierError);
+                const { unverified } = executionSummary(executionResult);
+                const hasDossierError = Boolean(executionResult.confluenceDossierError || executionResult.dossierPending);
                 const appearance: 'success' | 'warning' | 'error' =
-                  executionResult.reassignedCount === 0
+                  unverified ? 'warning' : executionResult.reassignedCount === 0
                     ? 'error'
                     : failedTickets.length > 0 || hasDossierError
                       ? 'warning'
                       : 'success';
                 const title =
-                  executionResult.reassignedCount === 0
+                  unverified ? 'Verify assignments in Jira' : executionResult.reassignedCount === 0
                     ? `Handoff Failed — 0/${executionResult.totalTickets} tickets reassigned`
                     : failedTickets.length > 0 || hasDossierError
                       ? `Handoff Partially Completed — ${executionResult.reassignedCount}/${executionResult.totalTickets} tickets reassigned`
@@ -467,7 +469,9 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
                   <SectionMessage appearance={appearance} title={title}>
                     <Stack space="space.100">
                       <Text>
-                        {executionResult.reassignedCount === 0
+                        {unverified
+                          ? `${executionResult.reassignedCount} confirmed, ${unverified} unverified. Check Jira before retrying.`
+                          : executionResult.reassignedCount === 0
                           ? 'None of the selected Jira tickets could be reassigned. Check Jira Assign Issue permissions and review the errors below.'
                           : executionResult.twgIngested
                             ? `Reassigned ${executionResult.reassignedCount} ticket(s), synced to Teamwork Graph (${executionResult.twgEntityId}), and saved the Handoff Plan to Baton History.`
@@ -486,6 +490,8 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
                           ) : null}
                         </Stack>
                       ) : null}
+                      {executionResult.dossierPending && !executionResult.confluenceDossierError &&
+                        <Text>Retry dossier publication from Handoff History.</Text>}
                       {executionResult.confluenceDossierError ? (
                         <Text>{executionResult.confluenceDossierError}</Text>
                       ) : null}

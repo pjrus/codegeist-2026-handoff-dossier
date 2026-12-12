@@ -5,7 +5,6 @@ import {
   readDossierDraft,
   getHandoffPlanById,
   saveRovoHandoffDraft,
-  queryHandoffPlans,
 } from '../historyStore';
 import {
   isPlanParticipant,
@@ -27,23 +26,17 @@ import { JiraUser, RovoHandoffDraft } from '../types';
 export async function getStudioBootstrapData(
   scopedProjectKey?: string, draftId?: string, dossierPlanId?: string, dossierDraftId?: string,
 ) {
-  const [currentUser, projects, users, confluenceSpaces, firstHistoryPage] =
+  const [currentUser, projects, users, confluenceSpaces] =
     await Promise.all([
       getCurrentUser(),
-      listJiraProjects(),
+      listJiraProjects(true),
       scopedProjectKey ? listAssignableUsers(scopedProjectKey) : listAssignableUsers(),
       listConfluenceSpaces(),
-      queryHandoffPlans({ limit: 50 }),
     ]);
 
   const visibleProjectKeys = new Set(projects.map((p) => p.key));
   const [history, dossierPlan, dossierDraft] = await Promise.all([
-    listVisibleHandoffHistory(
-      10,
-      currentUser.accountId,
-      visibleProjectKeys,
-      firstHistoryPage
-    ),
+    listVisibleHandoffHistory(10, currentUser.accountId, visibleProjectKeys).catch(() => null),
     dossierPlanId ? getHandoffPlanById(dossierPlanId) : undefined,
     dossierDraftId ? readDossierDraft(dossierDraftId, currentUser.accountId) : undefined,
   ]);
@@ -65,7 +58,8 @@ export async function getStudioBootstrapData(
     users: Array.from(uniqueUsers.values()),
     confluenceAvailable: confluenceSpaces.available,
     confluenceSpaces: confluenceSpaces.spaces,
-    history: visibleDossier ? [visibleDossier, ...history.filter((plan) => plan.id !== visibleDossier.id)] : history,
+    historyUnavailable: history === null,
+    history: visibleDossier ? [visibleDossier, ...(history ?? []).filter(plan => plan.id !== visibleDossier.id)] : history ?? [],
     openedDossierId: visibleDossier?.id,
     dossierDraft,
     dossierUnavailable: Boolean((dossierPlanId && !visibleDossier) || (dossierDraftId && !dossierDraft)),

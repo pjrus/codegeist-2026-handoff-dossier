@@ -200,6 +200,14 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
                   <Text>
                     {`Scope: ${plan.projectKey ?? 'All Projects'} · High/Critical Risk: ${plan.criticalOrHighRiskCount} · Tribal Gaps: ${plan.tribalKnowledgeGapCount ?? 'Unavailable'}${plan.leaveStartDate || plan.returnDate ? ` · Leave: ${plan.leaveStartDate ?? 'TBD'} → ${plan.returnDate ?? 'TBD'}` : ''}`}
                   </Text>
+                  {plan.dossierPending && (
+                    <SectionMessage appearance="warning" title="Confluence publication pending">
+                      <Text>Jira assignment results are available. Retry publication after checking space access.</Text>
+                      <Button isDisabled={Boolean(resumingPlanId)} onClick={() => onResume(plan.id)}>
+                        Retry dossier publication
+                      </Button>
+                    </SectionMessage>
+                  )}
                   {canManagePlan && plan.tickets.some((ticket) => ticket.assignmentUnverified) ? (
                     <Text>Verify these assignments in Jira: {plan.tickets.filter((ticket) => ticket.assignmentUnverified).map((ticket) => ticket.issueKey).join(', ')}.</Text>
                   ) : null}

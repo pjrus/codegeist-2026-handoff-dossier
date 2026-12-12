@@ -58,7 +58,7 @@ export async function publishDraftHandoffDossier(params: {
 
 export async function publishPendingDossier(result: ExecutedHandoffPlan, recovering = false): Promise<ExecutedHandoffPlan> {
   if (result.pendingDossierSpaceId && !canStartHandoffWork()) {
-    return { ...result, pendingDossierSpaceId: undefined, executionPending: true };
+    return { ...result, pendingDossierSpaceId: undefined, dossierPending: true };
   }
   if (result.pendingDossierSpaceId) {
     const studioUrl = getStudioUrl(result.siteBaseUrl);
@@ -79,6 +79,7 @@ export async function publishPendingDossier(result: ExecutedHandoffPlan, recover
     result.updatedAt = new Date().toISOString();
     await saveHandoffPlan(result);
   }
+  result.dossierPending = Boolean(result.pendingDossierSpaceId);
   if (!canStartHandoffWork()) return result;
   try {
     const latest = result.twgRevision ? await getHandoffPlanById(result.id) : result;

@@ -39,7 +39,7 @@ export function PendingHandoffs({ recent, resuming, onResume }: {
           <Text>{`${plan.outgoingDisplayName} · ${plan.executedAt.slice(0, 16)} UTC · ${plan.totalTickets} tickets`}</Text>
           <Button isDisabled={loading || resuming} onClick={async () => {
             const result = await onResume(plan.id);
-            if (result && !result.executionPending && !result.confluenceDossierError) {
+            if (result && !result.executionPending && !result.dossierPending && !result.confluenceDossierError) {
               setPage(current => current && { ...current, plans: current.plans.filter(p => p.id !== plan.id) });
             }
           }}>Resume handoff</Button>

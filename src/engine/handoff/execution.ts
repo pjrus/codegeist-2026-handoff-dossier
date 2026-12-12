@@ -22,7 +22,7 @@ import {
   postJiraComment,
   reassignJiraIssue,
 } from '../jiraClient';
-import { computeRiskScore, hasTribalKnowledgeGap } from '../scoring';
+import { executionSummary, computeRiskScore, hasTribalKnowledgeGap } from '../scoring';
 import {
   jiraRejectedWrite,
   mapWithConcurrency,
@@ -40,7 +40,7 @@ import {
   TicketAssignmentSelection,
 } from '../types';
 import { resolveLinkedConfluencePages } from './linkedPages';
-import { planTicket, createPendingPlan, ticketResult } from './executionPlan';
+import { validateLeaveWindow, planTicket, createPendingPlan, ticketResult } from './executionPlan';
 import { publishPendingDossier } from './dossiers';
 
 export async function executeSingleTicketHandoff(params: TicketAssignmentSelection & {
@@ -48,6 +48,7 @@ export async function executeSingleTicketHandoff(params: TicketAssignmentSelecti
   leaveStartDate?: string;
   returnDate?: string;
 }): Promise<ExecutedTicketResult> {
+  validateLeaveWindow(params);
   const [issue, executor, siteBaseUrl] = await Promise.all([
     fetchSingleIssue(normalizeIssueKey(params.issueKey)),
     getCurrentUser(),
@@ -152,6 +153,7 @@ async function buildLightweightExecutionPreview(
 export async function executeBatchHandoff(
   input: ExecuteHandoffInput
 ): Promise<ExecutedHandoffPlan> {
+  validateLeaveWindow(input);
   const [executor, siteBaseUrl] = await Promise.all([getCurrentUser(), getSiteBaseUrl()]);
   const preview = await buildLightweightExecutionPreview(input, executor);
 
@@ -319,13 +321,5 @@ export async function resumeBatchHandoff(planId: string, authenticatedExecutor?:
 
 // Return aggregate outcomes only. Jira access may have changed since the preview.
 export async function resumeHandoffSummary(planId: string): Promise<ResumeHandoffResult> {
-  const plan = await resumeBatchHandoff(planId);
-  return {
-    executionPending: plan.executionPending,
-    failedAssignments: plan.executionPending ? 0 : plan.tickets.filter(t => !t.reassigned && !t.assignmentUnverified).length,
-    unverified: plan.tickets.filter(t => t.assignmentUnverified).length,
-    failedComments: plan.executionPending ? 0 : plan.tickets.filter(t => t.reassigned && !t.commentPosted).length,
-    reassignedCount: plan.reassignedCount,
-    confluenceDossierError: plan.confluenceDossierError,
-  };
+  return executionSummary(await resumeBatchHandoff(planId));
 }

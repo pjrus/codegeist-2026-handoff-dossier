@@ -39,13 +39,10 @@ export function canUserViewPlan(
   return ticketProjects.length > 0 && ticketProjects.every((pk) => visibleProjectKeys.has(pk));
 }
 
-async function readVisibleKeys(plans: ExecutedHandoffPlan[], strict = false) {
+async function readVisibleKeys(plans: ExecutedHandoffPlan[]) {
   const keys = plans.flatMap(plan => plan.pendingExecution ? [] : plan.tickets.map(ticket => ticket.issueKey));
   if (!keys.length) return new Set<string>();
-  const issues = await fetchIssuesByKeys([...new Set(keys)], { fields: ['status'], strict }).catch(error => {
-    if (strict) throw error;
-    return [];
-  });
+  const issues = await fetchIssuesByKeys([...new Set(keys)], { fields: ['status'], strict: true });
   return new Set(issues.map(issue => normalizeIssueKey(issue.key)));
 }
 
@@ -77,7 +74,7 @@ function projectVisiblePlan(
   return {
     ...plan,
     pendingDossierSpaceId: undefined,
-    executionPending: Boolean(plan.pendingDossierSpaceId && plan.executedByAccountId === userAccountId),
+    dossierPending: Boolean(plan.pendingDossierSpaceId && plan.executedByAccountId === userAccountId),
     notes: participant ? plan.notes : undefined,
     leaveStartDate: participant ? plan.leaveStartDate : undefined,
     returnDate: participant ? plan.returnDate : undefined,
@@ -120,7 +117,7 @@ export async function listVisibleHandoffHistory(
         : await queryHandoffPlans({
             limit: HISTORY_SCAN_PAGE_SIZE,
             cursor,
-            requireStorage: summaryOnly,
+            requireStorage: true,
           });
     const candidates = res.plans.filter((plan) => {
       if (!plan?.id || seenIds.has(plan.id)) return false;
@@ -132,12 +129,12 @@ export async function listVisibleHandoffHistory(
       const batch = candidates.slice(offset, offset + capped - visible.length);
       offset += batch.length;
       const hydrated = summaryOnly ? batch : await hydratePlans(batch);
-      const readable = await readVisibleKeys(hydrated, summaryOnly);
+      const readable = await readVisibleKeys(hydrated);
       const projected = hydrated.map(plan => projectVisiblePlan(plan, userAccountId, readable));
       visible.push(...projected.filter((plan) => plan.totalTickets > 0 || isPlanParticipant(plan, userAccountId)));
     }
     if (visible.length >= capped || !res.nextCursor) break;
-    if (summaryOnly && page === MAX_HISTORY_SCAN_PAGES - 1) {
+    if (page === MAX_HISTORY_SCAN_PAGES - 1) {
       throw new Error('Could not verify recent visible handoffs within the history scan limit.');
     }
     cursor = res.nextCursor;
@@ -153,8 +150,8 @@ export async function listVisibleHandoffHistory(
 export async function listHandoffHistory(limit = 10, summaryOnly = false): Promise<ExecutedHandoffPlan[]> {
   const [currentUser, visibleProjects, firstPage] = await Promise.all([
     getCurrentUser(),
-    summaryOnly ? listJiraProjects(true) : listJiraProjects().catch(() => []),
-    queryHandoffPlans({ limit: HISTORY_SCAN_PAGE_SIZE, requireStorage: summaryOnly }),
+    listJiraProjects(true),
+    queryHandoffPlans({ limit: HISTORY_SCAN_PAGE_SIZE, requireStorage: true }),
   ]);
   const visibleProjectKeys = new Set(
     visibleProjects.map((p) => normalizeProjectKey(p.key)).filter((k): k is string => Boolean(k))
