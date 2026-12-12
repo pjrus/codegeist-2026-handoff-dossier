@@ -273,6 +273,9 @@ export async function resumeBatchHandoff(planId: string, authenticatedExecutor?:
     if (!plan || plan.executedByAccountId !== executor.accountId) {
       throw new Error('This handoff is unavailable to the current user.');
     }
+    if (plan.rolledBackAt || plan.reclaimedAt) {
+      throw new Error('This handoff is already closed. Refresh Handoff History.');
+    }
     if (!plan.pendingExecution) {
       return publishPendingDossier(plan, true);
     }

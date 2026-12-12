@@ -213,10 +213,10 @@ async function hydratePlan(plan: ExecutedHandoffPlan, skipAcks = false, connecti
     skipAcks ? {} : plan.twgRevision
       ? readVersionedAcknowledgments(plan)
       : listAcknowledgmentsForPlan(plan.id, plan.acknowledgments),
-    kvs.get<GraphReceipt | string>(`baton:twg-ingested:${plan.id}`).catch(() => undefined),
+    kvs.get<StoredGraphReceipt>(`baton:twg-ingested:${plan.id}`).catch(() => undefined),
     connections,
   ]);
-  const receipts = typeof receipt === 'object' ? receipt.connections : undefined;
+  const receipts = graphReceipts(plan.id, receipt);
   const accepted = registered?.map(id => receipts?.find(item => item.connectionId === id &&
     item.revision === (plan.twgRevision ?? 0)));
   const current = Boolean(accepted?.length && accepted.every(Boolean));
@@ -225,7 +225,8 @@ async function hydratePlan(plan: ExecutedHandoffPlan, skipAcks = false, connecti
     twgIngested: current,
     twgEntityId: current ? accepted?.[0]?.entityId : undefined,
     twgSyncStatus: current || registered?.length === 0 ? undefined :
-      receipts && registered ? 'pending' : receipt || plan.twgIngested ? 'unverified' : undefined,
+      registered && plan.reassignedCount > 0 && (!receipt || receipts.length) ? 'pending' :
+      receipt || plan.twgIngested ? 'unverified' : undefined,
     ...(Object.keys(acknowledgments).length ? { acknowledgments } : {}),
   };
 }
@@ -427,15 +428,27 @@ export async function getRawHandoffPlanById(id: string): Promise<ExecutedHandoff
 }
 
 // Separate from the plan so a background sync cannot overwrite lifecycle updates.
-interface GraphReceipt {
-  connections: Array<{ connectionId: string; revision: number; entityId: string }>;
+interface AcceptedRevision {
+  connectionId: string;
+  revision: number;
+  entityId: string;
+}
+type StoredGraphReceipt = { connections: AcceptedRevision[] } | Omit<AcceptedRevision, 'connectionId'> | string;
+
+function graphReceipts(planId: string, receipt?: StoredGraphReceipt): AcceptedRevision[] {
+  if (!receipt || typeof receipt === 'string') return [];
+  if ('connections' in receipt) return receipt.connections;
+  // Before per-connection receipts, the entity ID embedded the accepting connection.
+  const suffix = ':' + planId;
+  if (!receipt.entityId.startsWith('twg:') || !receipt.entityId.endsWith(suffix)) return [];
+  return [{ ...receipt, connectionId: receipt.entityId.slice(4, -suffix.length) }];
 }
 
 export async function markPlanTwgIngested(planId: string, entityId: string, revision: number, connectionId: string): Promise<void> {
   const key = `baton:twg-ingested:${planId}`;
   await withHandoffLock(key, async () => {
-    const previous = await kvs.get<GraphReceipt | string>(key);
-    const entries = typeof previous === 'object' ? previous.connections ?? [] : [];
+    const previous = await kvs.get<StoredGraphReceipt>(key);
+    const entries = graphReceipts(planId, previous);
     if (entries.some(item => item.connectionId === connectionId && item.revision > revision)) return;
     await kvs.set(key, { connections: [
       ...entries.filter(item => item.connectionId !== connectionId),

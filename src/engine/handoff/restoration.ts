@@ -139,6 +139,8 @@ async function performRollback(planId: string, issueKeys: string[]): Promise<Rol
       ...(partial
         ? {}
         : {
+            pendingDossierSpaceId: undefined,
+            confluenceDossierError: undefined,
             rolledBackAt,
             rolledBackByAccountId: currentUser.accountId,
             rolledBackByDisplayName: currentUser.displayName,
@@ -280,6 +282,7 @@ async function performReclaim(params: { planId: string; issueKeys?: string[] }):
       ...latestRaw,
       updatedAt: reclaimedAt,
       reclaimedIssueKeys: Array.from(mergedReclaimedSet),
+      ...(allOpenReclaimed ? { pendingDossierSpaceId: undefined, confluenceDossierError: undefined } : {}),
       reclaimedAt: allOpenReclaimed ? reclaimedAt : latestRaw.reclaimedAt,
     };
     await saveHandoffPlan(updatedPlan);

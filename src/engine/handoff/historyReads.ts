@@ -74,7 +74,8 @@ function projectVisiblePlan(
   return {
     ...plan,
     pendingDossierSpaceId: undefined,
-    dossierPending: Boolean(plan.pendingDossierSpaceId && plan.executedByAccountId === userAccountId),
+    dossierPending: Boolean(plan.pendingDossierSpaceId && !plan.rolledBackAt && !plan.reclaimedAt &&
+      plan.executedByAccountId === userAccountId),
     notes: participant ? plan.notes : undefined,
     leaveStartDate: participant ? plan.leaveStartDate : undefined,
     returnDate: participant ? plan.returnDate : undefined,
@@ -165,7 +166,8 @@ export async function listPendingHandoffs(cursor?: string): Promise<PendingHisto
     getCurrentUser(), queryHandoffPlans({ cursor, limit: HISTORY_SCAN_PAGE_SIZE, requireStorage: true }),
   ]);
   const plans = page.plans
-    .filter(plan => plan.executedByAccountId === user.accountId && (plan.pendingExecution || plan.pendingDossierSpaceId))
+    .filter(plan => plan.executedByAccountId === user.accountId && !plan.rolledBackAt && !plan.reclaimedAt &&
+      (plan.pendingExecution || plan.pendingDossierSpaceId))
     .map(({ id, outgoingDisplayName, executedAt, totalTickets }) => ({ id, outgoingDisplayName, executedAt, totalTickets }));
   return { plans, nextCursor: page.nextCursor };
 }

@@ -2,7 +2,7 @@ import { normalizeIssueKey } from '../queryUtils';
 import type { ExecutedHandoffPlan } from '../types';
 
 export function isActiveHandoff(plan: ExecutedHandoffPlan): boolean {
-  return !plan.pendingExecution && !plan.rolledBackAt && !plan.reclaimedAt && plan.reassignedCount > 0;
+  return !plan.pendingExecution && !plan.executionPending && !plan.rolledBackAt && !plan.reclaimedAt && plan.reassignedCount > 0;
 }
 
 export function remainingRollbackKeys(plan: ExecutedHandoffPlan): string[] {

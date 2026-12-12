@@ -8,7 +8,7 @@ import {
 import { fetchSingleIssue, getCurrentUser, getSiteBaseUrl } from '../jiraClient';
 import { normalizeIssueKey } from '../queryUtils';
 import { ingestHandoffPlansToTeamworkGraph } from '../twgClient';
-import { AcknowledgeHandoffResult, ExecutedHandoffPlan, HandoffAcknowledgment } from '../types';
+import { AcknowledgeHandoffResult, HandoffAcknowledgment } from '../types';
 
 /**
  * Records incoming owner acknowledgment sign-off for a handed-off ticket on its active plan.
@@ -89,12 +89,8 @@ async function performAcknowledgment(issueKey: string, planId: string): Promise<
     [issueKey]: acknowledgment,
   };
 
-  const updatedPlan: ExecutedHandoffPlan = {
-    ...plan,
-    twgRevision,
-    acknowledgments,
-  };
   if (!existing) {
+    const updatedPlan = { ...plan, twgRevision, acknowledgments };
     await ingestHandoffPlansToTeamworkGraph([updatedPlan], { siteBaseUrl }).catch(() => undefined);
   }
 

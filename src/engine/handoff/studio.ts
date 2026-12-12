@@ -41,7 +41,7 @@ export async function getStudioBootstrapData(
     dossierDraftId ? readDossierDraft(dossierDraftId, currentUser.accountId) : undefined,
   ]);
   const openedPlan = dossierPlan && canUserViewPlan(dossierPlan, currentUser.accountId, visibleProjectKeys)
-    ? await redactPlanForViewer(dossierPlan, currentUser.accountId)
+    ? await redactPlanForViewer(dossierPlan, currentUser.accountId).catch(() => undefined)
     : undefined;
   const visibleDossier = openedPlan &&
     (openedPlan.tickets.length > 0 || isPlanParticipant(openedPlan, currentUser.accountId)) ? openedPlan : undefined;

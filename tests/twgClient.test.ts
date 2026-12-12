@@ -311,6 +311,16 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     expect(res.errors.length).toBeGreaterThan(0);
   });
 
+  it('does not report success when one connection is waiting for a retry', async () => {
+    const plan = makePlan({ twgRevision: 123 });
+    mockGraph.setObjects.mockResolvedValueOnce({ success: false })
+      .mockResolvedValueOnce({ success: true, results: { accepted: [{ id: plan.id }] } });
+    await ingestHandoffPlansToTeamworkGraph([plan], { connectionIds: ['A'] });
+    const result = await ingestHandoffPlansToTeamworkGraph([plan], { connectionIds: ['A', 'B'] });
+    expect(result).toMatchObject({ ingested: false, reason: 'partial_failure', acceptedCount: 1 });
+    expect(mockHistory.markPlanTwgIngested).toHaveBeenCalledWith(plan.id, `twg:B:${plan.id}`, 123, 'B');
+  });
+
   it('keeps an accepted revision when a competing upload reports it rejected', async () => {
     const plan = makePlan();
     let releaseRejection!: () => void;

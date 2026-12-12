@@ -328,6 +328,16 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
     expect(raw?.acknowledgments).toBeUndefined();
   });
 
+  it('preserves a previous single-connection receipt when upgrading a second connection', async () => {
+    const plan = makePlan('upgrade', '2026-12-10T10:00:00Z');
+    await saveHandoffPlan(plan);
+    kvsStore.set('baton:twg:connections:v2', ['A', 'B']);
+    kvsStore.set('baton:twg-ingested:upgrade', { revision: plan.twgRevision, entityId: 'twg:A:upgrade' });
+    expect((await getHandoffPlanById(plan.id))?.twgSyncStatus).toBe('pending');
+    await markPlanTwgIngested(plan.id, 'twg:B:upgrade', plan.twgRevision!, 'B');
+    expect((await getHandoffPlanById(plan.id))?.twgIngested).toBe(true);
+  });
+
   it('requires every active connection to accept the same revision', async () => {
     const plan = makePlan('dual', '2026-12-10T10:00:00Z');
     await saveHandoffPlan(plan);

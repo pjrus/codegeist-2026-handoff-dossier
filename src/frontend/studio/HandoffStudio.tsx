@@ -150,6 +150,8 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
     refreshHistory,
     setErrorMessage,
     onAfterPlanMutation: (targetPlan) => {
+      clearExecutionResult(targetPlan.id);
+      setResumeResult(undefined);
       if (preview && preview.outgoingUser.accountId === targetPlan.outgoingAccountId) {
         void runAnalysis(preview.outgoingUser.accountId, selectedProjectKey, true);
       }
@@ -163,9 +165,10 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
     try {
       const plan = await invoke<ResumeHandoffResult>('resumeHandoff', { planId });
       setResumeResult(plan);
-      if (!plan.executionPending && executionResult?.id === planId) {
+      if (!plan.executionPending) {
         clearExecutionResult(planId);
-        if (preview && preview.outgoingUser.accountId === executionResult.outgoingAccountId) {
+        const owner = history.find(entry => entry.id === planId)?.outgoingAccountId;
+        if (preview && (executionResult?.id === planId || owner === selectedUserId || !owner)) {
           await runAnalysis(selectedUserId, selectedProjectKey, true);
         }
       }
@@ -429,14 +432,15 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
                 {resumeResult.confluenceDossierError && <Text>{resumeResult.confluenceDossierError}</Text>}
               </SectionMessage>
             )}
-            <PendingHandoffs recent={new Set(history.filter(plan => plan.executionPending || plan.dossierPending).map(plan => plan.id))}
+            <PendingHandoffs recent={new Set((historyUnavailable ? [] : history).filter(plan => plan.executionPending || plan.dossierPending).map(plan => plan.id))}
               resuming={Boolean(resumingPlanId)} onResume={handleResumeHandoff} />
-            {historyUnavailable ? (
+            {historyUnavailable && (
               <SectionMessage appearance="warning" title="Handoff history unavailable">
                 <Text>Baton could not verify recent plans. Check Jira access and try again.</Text>
                 <Button onClick={refreshHistory}>Retry history</Button>
               </SectionMessage>
-            ) : <HandoffHistoryTab
+            )}
+            {(!historyUnavailable || history.length > 0) && <HandoffHistoryTab
               history={history}
               openedDossierId={bootstrap?.openedDossierId}
               currentUserAccountId={bootstrap?.currentUser.accountId}

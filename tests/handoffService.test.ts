@@ -507,6 +507,7 @@ describe('Handoff service orchestration', () => {
       plans: Array.from({ length: 50 }, (_, i) => ({ id: String(i), executedByAccountId: alex.accountId })),
       nextCursor: 'older-page',
     }).mockResolvedValueOnce({ plans: [
+      { ...pending, id: 'closed', rolledBackAt: '2026-12-02T00:00:00Z' },
       pending, { ...pending, id: 'other', executedByAccountId: maya.accountId },
       { ...pending, id: 'dossier', pendingExecution: undefined, pendingDossierSpaceId: '42' },
     ] });
@@ -519,6 +520,14 @@ describe('Handoff service orchestration', () => {
     expect(next.plans.map(plan => plan.id)).toEqual(['older', 'dossier']);
     expect(next.plans[0]).not.toHaveProperty('notes');
     expect(next.plans[0]).not.toHaveProperty('pendingExecution');
+  });
+
+  it('does not retry dossier publication for an already closed handoff', async () => {
+    mockHistory.getRawHandoffPlanById.mockResolvedValueOnce({
+      id: 'old', executedByAccountId: alex.accountId, pendingDossierSpaceId: '42', reclaimedAt: '2026-12-01',
+    });
+    await expect(resumeHandoffSummary('old')).rejects.toThrow(/already closed/);
+    expect(mockConfluence.publishConfluenceHandoffDossier).not.toHaveBeenCalled();
   });
 
   it('reports all rejected assignments after resume without returning ticket details', async () => {

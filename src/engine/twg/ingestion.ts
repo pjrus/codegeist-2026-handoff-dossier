@@ -67,10 +67,9 @@ export async function ingestHandoffPlansToTeamworkGraph(
     };
   }
 
-  const revisions = new Map(plans.map(plan => [plan.id, plan.twgRevision ?? 0]));
   const objects = plans
     .filter((plan) => !plan.pendingExecution && plan.reassignedCount > 0)
-    .map((plan) => buildHandoffPlanGraphObject(plan, options?.siteBaseUrl));
+    .map(plan => ({ object: buildHandoffPlanGraphObject(plan, options?.siteBaseUrl), revision: plan.twgRevision ?? 0 }));
   let acceptedCount = 0;
   let rejectedCount = 0;
   let awaitingRetry = false;
@@ -79,8 +78,8 @@ export async function ingestHandoffPlansToTeamworkGraph(
 
   for (const connectionId of connectionIds) {
     if (!options?.connectionIds) await ensureSyncTask(connectionId).catch(() => undefined);
-    const candidates = await mapWithConcurrency(objects, 6, async (object) => ({
-      object,
+    const candidates = await mapWithConcurrency(objects, 6, async ({ object, revision }) => ({
+      object, revision,
       state: await kvs.get<TwgObjectState>(twgObjectStateKey(connectionId, object.id)),
     }));
     awaitingRetry ||= candidates.some(({ object, state }) =>
@@ -112,7 +111,7 @@ export async function ingestHandoffPlansToTeamworkGraph(
         errors.push('Teamwork Graph upload failed. The connector will retry.');
       }
 
-      const receiptErrors = await mapWithConcurrency(batch, 6, async ({ object }) => {
+      const receiptErrors = await mapWithConcurrency(batch, 6, async ({ object, revision }) => {
         const key = twgObjectStateKey(connectionId, object.id);
         const version = object.updateSequenceNumber;
         // A scheduled sync and a Studio write can upload the same plan at once.
@@ -123,7 +122,7 @@ export async function ingestHandoffPlansToTeamworkGraph(
             if (latest && (latest.version > version || (latest.version === version && latest.retryAt === undefined))) return;
             if (acceptedIds.has(object.id)) {
               const entityId = `twg:${connectionId}:${object.id}`;
-              await markPlanTwgIngested(object.id, entityId, revisions.get(object.id) ?? 0, connectionId);
+              await markPlanTwgIngested(object.id, entityId, revision, connectionId);
               await kvs.set(key, { version }, { ttl: { value: 90, unit: 'DAYS' } });
               acceptedCount += 1;
               entityIds.push(entityId);
@@ -154,7 +153,8 @@ export async function ingestHandoffPlansToTeamworkGraph(
     rejectedCount,
     connectionCount: connectionIds.length,
     entityIds,
-    reason: ingested || (!errors.length && !rejectedCount) ? undefined : acceptedCount > 0 ? 'partial_failure' : 'error',
+    reason: awaitingRetry ? 'partial_failure' :
+      ingested || (!errors.length && !rejectedCount) ? undefined : acceptedCount > 0 ? 'partial_failure' : 'error',
     errors,
   };
 }
