@@ -1,3 +1,4 @@
+import { PendingHandoffs } from './PendingHandoffs';
 import { RiskSettings } from './RiskSettings';
 import React, { useCallback, useEffect, useState } from 'react';
 import { invoke } from '../invoke';
@@ -42,6 +43,7 @@ import { useStudioBootstrap } from './useStudioBootstrap';
 
 export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contextProjectKey }) => {
 
+  const [resumeResult, setResumeResult] = useState<ResumeHandoffResult>();
   const [resumingPlanId, setResumingPlanId] = useState<string | null>(null);
   const [selectedUserId, setSelectedUserId] = useState<string>('');
   const [selectedProjectKey, setSelectedProjectKey] = useState<string>('');
@@ -143,13 +145,12 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
 
   const handleResumeHandoff = async (planId: string) => {
     setResumingPlanId(planId);
+    setResumeResult(undefined);
     setErrorMessage(null);
     try {
       const plan = await invoke<ResumeHandoffResult>('resumeHandoff', { planId });
-      if (plan.executionPending) {
-        setErrorMessage(`Handoff paused after ${plan.reassignedCount} reassignment(s). Select Resume handoff to continue.`);
-      }
-      if (plan.confluenceDossierError) setErrorMessage(plan.confluenceDossierError);
+      setResumeResult(plan);
+      return plan;
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to resume the handoff.');
     } finally {
@@ -372,7 +373,9 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
           {/* Tab 3: Knowledge Gap Remediation Workbench */}
           <TabPanel>
             <TribalGapsTab
+              key={JSON.stringify([selectedUserId, selectedProjectKey])}
               preview={preview}
+              ready={canApply && !executing}
               selectedSpaceId={selectedSpaceId}
               confluenceSpaces={bootstrap?.confluenceSpaces ?? []}
               projectKey={selectedProjectKey}
@@ -389,6 +392,24 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
 
           {/* Tab 4: Handoff History & Audit Log */}
           <TabPanel>
+            {resumeResult && (
+              <SectionMessage
+                appearance={resumeResult.executionPending || resumeResult.confluenceDossierError ||
+                  resumeResult.unverified || resumeResult.failedAssignments || resumeResult.failedComments
+                  ? 'warning' : 'success'}
+                title={resumeResult.executionPending ? 'Handoff paused' : resumeResult.reassignedCount
+                  ? 'Handoff results' : 'No confirmed reassignments'}
+              >
+                <Text>{`${resumeResult.reassignedCount} reassigned · ${resumeResult.unverified} unverified`}</Text>
+                {resumeResult.executionPending
+                  ? <Text>Select Resume handoff to continue.</Text>
+                  : <Text>{`${resumeResult.failedAssignments} assignments failed · ${resumeResult.failedComments} comments failed`}</Text>}
+                {resumeResult.unverified > 0 && <Text>Check the affected assignments in Jira before retrying.</Text>}
+                {resumeResult.confluenceDossierError && <Text>{resumeResult.confluenceDossierError}</Text>}
+              </SectionMessage>
+            )}
+            <PendingHandoffs recent={new Set(history.filter(plan => plan.executionPending).map(plan => plan.id))}
+              resuming={Boolean(resumingPlanId)} onResume={handleResumeHandoff} />
             <HandoffHistoryTab
               history={history}
               openedDossierId={bootstrap?.openedDossierId}

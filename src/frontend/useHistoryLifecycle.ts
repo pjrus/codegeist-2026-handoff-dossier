@@ -1,4 +1,4 @@
-import { isActiveHandoff } from '../engine/scoring';
+import { isActiveHandoff, remainingRollbackKeys } from '../engine/scoring';
 import { Dispatch, SetStateAction, useMemo, useState } from 'react';
 import { invoke } from './invoke';
 import {
@@ -146,8 +146,14 @@ export function useHistoryLifecycle({
     try {
       const res = await invoke<RollbackResult>('rollbackHandoff', {
         planId: targetPlan.id,
+        issueKeys: remainingRollbackKeys(targetPlan),
       });
-      if (res.partial || res.failedKeys.length > 0) {
+      if (res.partial && !res.failedKeys.length) {
+        setRollbackBanner({
+          appearance: 'warning',
+          message: `Restored ${res.revertedKeys.length} confirmed ticket(s). Other tickets remain on this plan.`,
+        });
+      } else if (res.failedKeys.length > 0) {
         setRollbackBanner({
           appearance: 'warning',
           message: `Restored the previous Jira assignee for ${res.revertedKeys.length} ticket(s) (${res.revertedKeys.join(', ') || 'none'}). Failed to restore ${res.failedKeys.length} (${res.failedKeys.map((f) => f.issueKey).join(', ')}).`,

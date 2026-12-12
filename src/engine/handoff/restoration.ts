@@ -13,6 +13,7 @@ import {
   postJiraComment,
   reassignJiraIssue,
 } from '../jiraClient';
+import { remainingRollbackKeys } from '../scoring';
 import { mapWithConcurrency, normalizeIssueKey } from '../queryUtils';
 import { ingestHandoffPlansToTeamworkGraph } from '../twgClient';
 import {
@@ -58,11 +59,11 @@ async function restoreTicketAssignee(
   });
 }
 
-export function rollbackHandoffPlan(planId: string): Promise<RollbackResult> {
-  return withHandoffLock(`plan:${planId}`, () => performRollback(planId));
+export function rollbackHandoffPlan(planId: string, issueKeys: string[]): Promise<RollbackResult> {
+  return withHandoffLock(`plan:${planId}`, () => performRollback(planId, issueKeys));
 }
 
-async function performRollback(planId: string): Promise<RollbackResult> {
+async function performRollback(planId: string, issueKeys: string[]): Promise<RollbackResult> {
   const [plan, currentUser, siteBaseUrl] = await Promise.all([
     getHandoffPlanById(planId),
     getCurrentUser(),
@@ -86,19 +87,12 @@ async function performRollback(planId: string): Promise<RollbackResult> {
     throw new Error(`Handoff plan ${planId} was already reclaimed and cannot be rolled back.`);
   }
 
-  const alreadyRolledBack = new Set(
-    (plan.rolledBackIssueKeys ?? []).map((k) => normalizeIssueKey(k))
-  );
-  const alreadyReclaimed = new Set(
-    (plan.reclaimedIssueKeys ?? []).map((k) => normalizeIssueKey(k))
-  );
-  const targetTickets = plan.tickets.filter((t) => {
-    if (!t.reassigned) return false;
-    const norm = normalizeIssueKey(t.issueKey);
-    return !alreadyRolledBack.has(norm) && !alreadyReclaimed.has(norm);
-  });
+  const remaining = remainingRollbackKeys(plan);
+  const confirmed = new Set(issueKeys.map(normalizeIssueKey));
+  const eligible = new Set(remaining.filter(key => confirmed.has(key)));
+  const targetTickets = plan.tickets.filter(ticket => ticket.reassigned && eligible.has(normalizeIssueKey(ticket.issueKey)));
   if (targetTickets.length === 0) {
-    throw new Error(`Handoff plan ${planId} has no reassigned tickets to roll back.`);
+    throw new Error('No confirmed tickets remain eligible for rollback. Refresh Handoff History.');
   }
   const revertedKeys: string[] = [];
   const failedKeys: Array<{ issueKey: string; error: string }> = [];
@@ -123,7 +117,7 @@ async function performRollback(planId: string): Promise<RollbackResult> {
   });
 
   const rolledBackAt = new Date().toISOString();
-  const partial = failedKeys.length > 0;
+  const partial = failedKeys.length > 0 || eligible.size < remaining.length;
 
   if (revertedKeys.length > 0) {
     // Re-read raw stored plan immediately before writing so concurrent TWG ingestion or

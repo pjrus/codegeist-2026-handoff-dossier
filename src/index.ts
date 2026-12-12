@@ -19,13 +19,14 @@ import {
   getTicketContinuityBrief,
   getWelcomeBackDiff,
   linkExistingDocToTicket,
+  listPendingHandoffs,
   listHandoffHistory,
   nudgeOwnerForTicketDoc,
   reclaimHandoffTickets,
   rollbackHandoffPlan,
-  resumeBatchHandoff,
+  resumeHandoffSummary,
 } from './engine/handoffService';
-import { CreateContinuityGapTaskInput, ExecuteHandoffInput, ResumeHandoffResult } from './engine/types';
+import { CreateContinuityGapTaskInput, ExecuteHandoffInput } from './engine/types';
 import { seedSampleHandoffScenario } from './seeder/sampleScenario';
 
 const resolver = new Resolver();
@@ -101,14 +102,13 @@ defineLicensed('executeHandoff', async (req) => {
   });
 });
 
-defineLicensed('resumeHandoff', async (req): Promise<ResumeHandoffResult> => {
-  const plan = await resumeBatchHandoff(requireString(req.payload?.planId, 'planId'));
-  return {
-    executionPending: plan.executionPending,
-    reassignedCount: plan.reassignedCount,
-    confluenceDossierError: plan.confluenceDossierError,
-  };
-});
+defineLicensed('getPendingHandoffs', ({ payload }) =>
+  listPendingHandoffs(payload?.cursor === undefined ? undefined : requireString(payload.cursor, 'cursor'))
+);
+
+defineLicensed('resumeHandoff', ({ payload }) =>
+  resumeHandoffSummary(requireString(payload?.planId, 'planId'))
+);
 
 defineLicensed('executeSingleHandoff', async (req) => {
   const payload = (req.payload ?? {}) as {
@@ -165,8 +165,12 @@ defineLicensed('acknowledgeHandoff', async (req) => {
 });
 
 defineLicensed('rollbackHandoff', async (req) => {
-  const payload = (req.payload ?? {}) as { planId?: string };
-  return rollbackHandoffPlan(requireString(payload.planId, 'planId'));
+  const planId = requireString(req.payload?.planId, 'planId');
+  const keys: unknown = req.payload?.issueKeys;
+  if (!Array.isArray(keys) || !keys.length || keys.length > 40) {
+    throw new Error('Confirm 1–40 issue keys before rollback.');
+  }
+  return rollbackHandoffPlan(planId, keys.map(key => requireString(key, 'issueKey')));
 });
 
 defineLicensed('getTeamBusFactor', async (req) => {

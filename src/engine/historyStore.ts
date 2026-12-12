@@ -200,15 +200,21 @@ async function readVersionedAcknowledgments(plan: ExecutedHandoffPlan) {
   return acknowledgments;
 }
 
-async function hydratePlan(plan: ExecutedHandoffPlan): Promise<ExecutedHandoffPlan> {
+async function hydratePlan(plan: ExecutedHandoffPlan, skipAcks = false): Promise<ExecutedHandoffPlan> {
   if (plan.pendingExecution) return plan;
-  const [acknowledgments, entityId] = await Promise.all([
-    plan.twgRevision ? readVersionedAcknowledgments(plan) : listAcknowledgmentsForPlan(plan.id, plan.acknowledgments),
-    kvs.get<string>(`baton:twg-ingested:${plan.id}`).catch(() => undefined),
+  const [acknowledgments, receipt] = await Promise.all([
+    skipAcks ? {} : plan.twgRevision
+      ? readVersionedAcknowledgments(plan)
+      : listAcknowledgmentsForPlan(plan.id, plan.acknowledgments),
+    kvs.get<GraphReceipt | string>(`baton:twg-ingested:${plan.id}`).catch(() => undefined),
   ]);
+  const current = typeof receipt === 'object' && receipt?.revision === (plan.twgRevision ?? 0);
   return {
     ...plan,
-    ...(entityId ? { twgIngested: true, twgEntityId: entityId } : {}),
+    twgIngested: current,
+    twgEntityId: current ? receipt.entityId : undefined,
+    twgSyncStatus: current ? undefined : typeof receipt === 'object' ? 'pending'
+      : receipt || plan.twgIngested ? 'unverified' : undefined,
     ...(Object.keys(acknowledgments).length ? { acknowledgments } : {}),
   };
 }
@@ -222,7 +228,7 @@ export async function hydratePlans(
   options?: { includeRolledBack?: boolean }
 ): Promise<ExecutedHandoffPlan[]> {
   return mapWithConcurrency(plans, 6, (plan) =>
-    plan.rolledBackAt && !options?.includeRolledBack ? Promise.resolve(plan) : hydratePlan(plan)
+    hydratePlan(plan, Boolean(plan.rolledBackAt && !options?.includeRolledBack))
   );
 }
 
@@ -407,8 +413,19 @@ export async function getRawHandoffPlanById(id: string): Promise<ExecutedHandoff
 }
 
 // Separate from the plan so a background sync cannot overwrite lifecycle updates.
-export async function markPlanTwgIngested(planId: string, twgEntityId: string): Promise<void> {
-  await kvs.set(`baton:twg-ingested:${planId}`, twgEntityId);
+interface GraphReceipt {
+  revision: number;
+  entityId: string;
+}
+
+export async function markPlanTwgIngested(planId: string, entityId: string, revision: number): Promise<void> {
+  const key = `baton:twg-ingested:${planId}`;
+  // Different connections can finish out of order.
+  await withHandoffLock(key, async () => {
+    const previous = await kvs.get<GraphReceipt | string>(key);
+    if (typeof previous === 'object' && previous.revision > revision) return;
+    await kvs.set(key, { entityId, revision });
+  });
 }
 
 export async function getHandoffPlanById(id: string): Promise<ExecutedHandoffPlan | undefined> {

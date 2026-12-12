@@ -6,7 +6,7 @@ import {
   normalizeProjectKey,
 } from '../queryUtils';
 import { getPlanParticipantAccountIds } from '../twgClient';
-import { ExecutedHandoffPlan } from '../types';
+import { ExecutedHandoffPlan, PendingHistoryPage } from '../types';
 
 const MAX_HISTORY_SCAN_PAGES = 8;
 
@@ -160,4 +160,15 @@ export async function listHandoffHistory(limit = 10, summaryOnly = false): Promi
     visibleProjects.map((p) => normalizeProjectKey(p.key)).filter((k): k is string => Boolean(k))
   );
   return listVisibleHandoffHistory(limit, currentUser.accountId, visibleProjectKeys, firstPage, summaryOnly);
+}
+
+// Only the executor can resume. Never return the pending ticket payloads.
+export async function listPendingHandoffs(cursor?: string): Promise<PendingHistoryPage> {
+  const [user, page] = await Promise.all([
+    getCurrentUser(), queryHandoffPlans({ cursor, limit: HISTORY_SCAN_PAGE_SIZE, requireStorage: true }),
+  ]);
+  const plans = page.plans
+    .filter(plan => plan.executedByAccountId === user.accountId && (plan.pendingExecution || plan.pendingDossierSpaceId))
+    .map(({ id, outgoingDisplayName, executedAt, totalTickets }) => ({ id, outgoingDisplayName, executedAt, totalTickets }));
+  return { plans, nextCursor: page.nextCursor };
 }

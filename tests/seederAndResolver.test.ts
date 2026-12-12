@@ -53,7 +53,7 @@ const mockHandoffService = vi.hoisted(() => ({
   listHandoffHistory: vi.fn(),
   nudgeOwnerForTicketDoc: vi.fn(),
   reclaimHandoffTickets: vi.fn(),
-  resumeBatchHandoff: vi.fn(),
+  resumeHandoffSummary: vi.fn(),
   rollbackHandoffPlan: vi.fn(),
 }));
 
@@ -197,21 +197,29 @@ describe('Forge resolver entrypoints (src/index.ts)', () => {
     expect(mockHandoffService.reclaimHandoffTickets).toHaveBeenCalledWith({ planId: 'plan-1', issueKeys: [] });
   });
 
+  it('requires explicit rollback keys and forwards the confirmed selection', async () => {
+    const rollback = definedResolvers.get('rollbackHandoff')!;
+    await expect(rollback({ payload: { planId: 'plan-1' } })).rejects.toThrow(/issue keys/);
+    await expect(rollback({ payload: { planId: 'plan-1', issueKeys: [] } })).rejects.toThrow(/issue keys/);
+    expect(mockHandoffService.rollbackHandoffPlan).not.toHaveBeenCalled();
+    await rollback({ payload: { planId: 'plan-1', issueKeys: ['REL-2'] } });
+    expect(mockHandoffService.rollbackHandoffPlan).toHaveBeenCalledWith('plan-1', ['REL-2']);
+  });
+
   it('returns only progress and publication status from Resume', async () => {
-    mockHandoffService.resumeBatchHandoff.mockResolvedValueOnce({
-      id: 'plan-1',
+    mockHandoffService.resumeHandoffSummary.mockResolvedValueOnce({
       reassignedCount: 1,
+      failedAssignments: 0, failedComments: 0, unverified: 0,
       executionPending: true,
       confluenceDossierError: 'Publication needs attention',
-      notes: 'Manager notes',
-      tickets: [{ issueKey: 'REL-1', summary: 'Restricted ticket details' }],
     });
     await expect(definedResolvers.get('resumeHandoff')!({ payload: { planId: 'plan-1' } })).resolves.toEqual({
       reassignedCount: 1,
+      failedAssignments: 0, failedComments: 0, unverified: 0,
       executionPending: true,
       confluenceDossierError: 'Publication needs attention',
     });
-    expect(mockHandoffService.resumeBatchHandoff).toHaveBeenCalledWith('plan-1');
+    expect(mockHandoffService.resumeHandoffSummary).toHaveBeenCalledWith('plan-1');
   });
 
   it('validates required fields across all remaining read and write resolvers', async () => {

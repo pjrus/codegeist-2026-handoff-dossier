@@ -1,3 +1,4 @@
+import { ReviewLinkRetry } from './ReviewLinkRetry';
 import React, { useEffect, useState } from 'react';
 import { invoke } from './invoke';
 import {
@@ -208,9 +209,13 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
         </Box>
 
         {result ? (
-          <SectionMessage appearance="success" title="Backup Doc Review Task Created">
+          <SectionMessage appearance={result.success ? 'success' : 'warning'} title="Backup Doc Review Task Created">
             <Stack space="space.050">
               <Text>{result.message}</Text>
+              {!result.success && result.createdIssueKey && result.pageId && (
+                <ReviewLinkRetry key={result.createdIssueKey} issueKey={result.createdIssueKey} pageId={result.pageId}
+                  onLinked={() => setResult({ ...result, success: true, message: 'The Confluence page is now linked.' })} />
+              )}
               {result.createdIssueKey ? (
                 <Link href={`/browse/${result.createdIssueKey}`} openNewTab>
                   {`Open ${result.createdIssueKey} in Jira`}

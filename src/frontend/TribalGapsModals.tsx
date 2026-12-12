@@ -38,6 +38,7 @@ export interface RemediationBanner {
   message: string;
   linkUrl?: string;
   linkLabel?: string;
+  retryLink?: { issueKey: string; pageId: string };
 }
 
 interface LinkExistingDocModalProps {
@@ -251,8 +252,9 @@ export const AssignBackupReviewModal: React.FC<AssignBackupReviewModalProps> = (
         notes: reviewNotes,
       });
       onAssigned({
-        appearance: 'success',
-        title: 'Backup Doc Review Assigned',
+        appearance: res.success ? 'success' : 'warning',
+        title: res.success ? 'Backup Doc Review Assigned' : 'Review task needs a page link',
+        retryLink: !res.success && res.createdIssueKey ? { issueKey: res.createdIssueKey, pageId: gap.id } : undefined,
         message: res.message,
         linkUrl: res.createdIssueKey ? `/browse/${res.createdIssueKey}` : undefined,
         linkLabel: res.createdIssueKey ? `Open ${res.createdIssueKey}` : undefined,

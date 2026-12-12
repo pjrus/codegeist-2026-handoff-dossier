@@ -324,6 +324,24 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
     expect(raw?.acknowledgments).toBeUndefined();
   });
 
+  it('shows stale Graph receipts as pending until the current revision is accepted', async () => {
+    const plan = makePlan('plan-sync', '2026-12-10T10:00:00.000Z');
+    await saveHandoffPlan(plan);
+    kvsStore.set(`baton:twg-ingested:${plan.id}`, 'legacy-entity');
+    expect(await getHandoffPlanById(plan.id)).toMatchObject({ twgSyncStatus: 'unverified', twgIngested: false });
+    const first = plan.twgRevision!;
+    await markPlanTwgIngested(plan.id, 'first', first);
+    expect((await getHandoffPlanById(plan.id))?.twgIngested).toBe(true);
+    const reclaimed = { ...plan, reclaimedAt: '2026-12-11T10:00:00.000Z' };
+    await saveHandoffPlan(reclaimed);
+    expect(await getHandoffPlanById(plan.id)).toMatchObject({ twgSyncStatus: 'pending', twgIngested: false });
+    await markPlanTwgIngested(plan.id, 'current', reclaimed.twgRevision!);
+    await markPlanTwgIngested(plan.id, 'late', first);
+    expect(await getHandoffPlanById(plan.id)).toMatchObject({
+      twgSyncStatus: undefined, twgIngested: true, twgEntityId: 'current',
+    });
+  });
+
   it('stores Graph sync metadata separately from the plan and its acknowledgments', async () => {
     const plan = makePlan('plan-backfill', '2026-12-10T10:00:00.000Z');
     await saveHandoffPlan(plan);
@@ -336,7 +354,8 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
     await saveHandoffPlan({ ...plan, rolledBackAt: '2026-12-10T12:00:00.000Z' });
 
     mockKvs.query.mockClear();
-    await markPlanTwgIngested(plan.id, 'twg:conn-1:plan-backfill');
+    const current = (kvsStore.get(buildPlanKey(plan)) as ExecutedHandoffPlan).twgRevision!;
+    await markPlanTwgIngested(plan.id, 'twg:conn-1:plan-backfill', current);
     // Must not run an ack query when marking TWG ingestion
     expect(mockKvs.query).not.toHaveBeenCalled();
 

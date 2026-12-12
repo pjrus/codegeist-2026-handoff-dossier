@@ -139,7 +139,7 @@ export async function createBackupDocReviewJiraTask(params: {
   assigneeAccountId: string;
   outgoingDisplayName: string;
   notes?: string;
-}): Promise<{ key: string }> {
+}): Promise<{ key: string; linkFailed?: boolean }> {
   const safeProject = assertSafeKey(params.projectKey, 'Jira project key');
   const issueTypeName = await resolveProjectIssueTypeName(safeProject);
   const descriptionLines = [
@@ -175,7 +175,8 @@ export async function createBackupDocReviewJiraTask(params: {
 
   const created = (await res.json()) as { key?: string };
   const key = String(created.key ?? '');
-  if (key && params.pageId) {
+  if (!key) throw new Error('Jira did not return a task key. Check Jira before retrying.');
+  if (params.pageId) {
     try {
       await linkConfluencePageToJiraIssue({
         issueKey: key,
@@ -184,7 +185,7 @@ export async function createBackupDocReviewJiraTask(params: {
         pageUrl: '',
       });
     } catch {
-      // Non-fatal if remote link fails
+      return { key, linkFailed: true };
     }
   }
   return { key };

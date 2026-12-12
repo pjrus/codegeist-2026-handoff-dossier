@@ -11,6 +11,7 @@ import {
 import {
   buildBatchHandoffAssignments,
   shouldClearHandoffMetadata,
+  matchesAnalysisScope,
 } from '../src/frontend/useHandoffPreview';
 import {
   buildActiveHandoffBannerEntries,
@@ -75,10 +76,22 @@ describe('useHistoryLifecycle pure date and active-banner helpers', () => {
 });
 
 describe('useHandoffPreview pure state & payload helpers', () => {
+  it('requires the current analysis scope for execution and gap remediation', () => {
+    const preview = { outgoingUser: { accountId: 'alex', displayName: 'Alex' }, projectKey: 'REL' };
+    expect(matchesAnalysisScope(preview, 'alex', 'rel')).toBe(true);
+    expect(matchesAnalysisScope(preview, 'alex', 'OPS')).toBe(false);
+    expect(matchesAnalysisScope(preview, 'alex', '')).toBe(false);
+    expect(matchesAnalysisScope(preview, 'maya', 'REL')).toBe(false);
+    expect(matchesAnalysisScope(null, 'alex', 'REL')).toBe(false);
+  });
+
   it('clears leave dates and notes only when switching to a different outgoing user', () => {
     expect(shouldClearHandoffMetadata(null, 'acc-alex')).toBe(false);
     expect(shouldClearHandoffMetadata('acc-alex', 'acc-alex')).toBe(false);
     expect(shouldClearHandoffMetadata('acc-alex', 'acc-bob')).toBe(true);
+    expect(shouldClearHandoffMetadata('alex', 'alex', 'FIN', 'ENG')).toBe(true);
+    expect(shouldClearHandoffMetadata('alex', 'alex', 'FIN', '')).toBe(true);
+    expect(shouldClearHandoffMetadata('alex', 'alex', 'FIN', 'fin')).toBe(false);
   });
 
   it('builds batch handoff assignments using Jira account IDs', () => {

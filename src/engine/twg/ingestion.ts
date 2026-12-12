@@ -67,6 +67,7 @@ export async function ingestHandoffPlansToTeamworkGraph(
     };
   }
 
+  const revisions = new Map(plans.map(plan => [plan.id, plan.twgRevision ?? 0]));
   const objects = plans
     .filter((plan) => !plan.pendingExecution && plan.reassignedCount > 0)
     .map((plan) => buildHandoffPlanGraphObject(plan, options?.siteBaseUrl));
@@ -119,8 +120,8 @@ export async function ingestHandoffPlansToTeamworkGraph(
             if (latest && (latest.version > version || (latest.version === version && latest.retryAt === undefined))) return;
             if (acceptedIds.has(object.id)) {
               const entityId = `twg:${connectionId}:${object.id}`;
+              await markPlanTwgIngested(object.id, entityId, revisions.get(object.id) ?? 0);
               await kvs.set(key, { version }, { ttl: { value: 90, unit: 'DAYS' } });
-              await markPlanTwgIngested(object.id, entityId).catch(() => undefined);
               acceptedCount += 1;
               entityIds.push(entityId);
               return;

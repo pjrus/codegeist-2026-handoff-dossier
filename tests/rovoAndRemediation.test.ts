@@ -984,7 +984,7 @@ describe('jiraClient — project scan cap, continuity gap tasks, and backup doc 
         outgoingDisplayName: 'Alex Rivera',
       });
 
-      expect(res).toEqual({ key: 'REL-201' });
+      expect(res).toEqual({ key: 'REL-201', linkFailed: true });
       expect(mockRequestJira).toHaveBeenCalledTimes(4);
     });
   });
@@ -1069,6 +1069,29 @@ describe('gapRemediationService helpers (src/engine/gapRemediationService.ts)', 
     const commentText = commentBody.body.content.map((p) => p.content[0]?.text ?? '').join('\n');
     expect(commentText).toContain('[Baton Documentation Request]');
     expect(commentText).toContain('Hi Alex Rivera');
+  });
+
+  it('repairs a failed review link without creating a second Jira task', async () => {
+    const site = { ok: true, json: async () => ({ baseUrl: 'https://demo.atlassian.net' }) };
+    mockRequestJira
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ issueTypes: [{ name: 'Task' }] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ key: 'REL-99' }) })
+      .mockResolvedValueOnce(site)
+      .mockResolvedValueOnce({ ok: false, status: 503, text: async () => 'Unavailable' })
+      .mockResolvedValueOnce(site)
+      .mockResolvedValueOnce({ ok: true });
+    const result = await assignBackupDocReview({
+      projectKey: 'REL', pageId: '555', pageTitle: 'Runbook', pageUrl: '',
+      assigneeAccountId: 'maya', outgoingDisplayName: 'Alex',
+    });
+    expect(result).toMatchObject({ success: false, createdIssueKey: 'REL-99', pageId: '555' });
+    const linked = await linkExistingDocToTicket({
+      issueKey: result.createdIssueKey!, pageId: result.pageId!, pageTitle: 'Confluence documentation', pageUrl: '',
+    });
+    expect(linked.success).toBe(true);
+    const paths = mockRequestJira.mock.calls.map(([path]) => String(path));
+    expect(paths.filter(path => path === '/rest/api/3/issue')).toHaveLength(1);
+    expect(paths.filter(path => path.endsWith('/REL-99/remotelink'))).toHaveLength(2);
   });
 
   it('assignBackupDocReview creates a backup review Jira task and returns backup_review result', async () => {

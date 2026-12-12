@@ -4,6 +4,7 @@ export {
   canUserViewPlan,
   redactPlanForViewer,
   listVisibleHandoffHistory,
+  listPendingHandoffs,
   listHandoffHistory,
 } from './handoff/historyReads';
 export { acknowledgeTicketHandoff } from './handoff/acknowledgment';

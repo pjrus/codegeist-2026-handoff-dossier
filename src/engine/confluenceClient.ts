@@ -1,6 +1,7 @@
 import api, { route } from '@forge/api';
 import { assertSafeKey, buildConfluenceUrl, escapeQueryLiteral } from './queryUtils';
 import {
+  CONFLUENCE_PAGE_LIMIT,
   ConfluencePageContributor,
   ConfluencePageSnapshot,
   ConfluenceSpaceSummary,
@@ -101,7 +102,7 @@ export async function fetchConfluencePagesForUser(accountId: string): Promise<{
     const res = await api
       .asUser()
       .requestConfluence(
-        route`/wiki/rest/api/content/search?cql=${cql}&limit=50&expand=history,history.contributors.publishers.users,version,space`
+        route`/wiki/rest/api/content/search?cql=${cql}&limit=${CONFLUENCE_PAGE_LIMIT}&expand=history,history.contributors.publishers.users,version,space`
       );
     if (!res.ok) return { available: false, pages: [], accessDenied: res.status === 401 || res.status === 403 };
 

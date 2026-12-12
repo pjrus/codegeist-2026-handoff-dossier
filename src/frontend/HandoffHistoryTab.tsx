@@ -1,3 +1,4 @@
+import { remainingRollbackKeys as getRemainingRollbackIssueKeys } from '../engine/scoring';
 import React from 'react';
 import {
   Box,
@@ -47,16 +48,6 @@ function isPlanCoordinator(plan: ExecutedHandoffPlan, currentUserAccountId?: str
       (currentUserAccountId === plan.executedByAccountId ||
         currentUserAccountId === plan.outgoingAccountId)
   );
-}
-
-function getRemainingRollbackIssueKeys(plan: ExecutedHandoffPlan): string[] {
-  const excludedKeys = new Set<string>([
-    ...(plan.rolledBackIssueKeys ?? []).map(normalizeIssueKey),
-    ...(plan.reclaimedIssueKeys ?? []).map(normalizeIssueKey),
-  ]);
-  return plan.tickets
-    .filter((t) => t.reassigned && !excludedKeys.has(normalizeIssueKey(t.issueKey)))
-    .map((t) => t.issueKey);
 }
 
 export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
@@ -162,8 +153,12 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
                           {`${acknowledgedCount}/${totalHandedOff} acknowledged`}
                         </Lozenge>
                       ) : null}
-                      {plan.twgIngested ? (
-                        <Lozenge appearance="inprogress">TWG Enriched</Lozenge>
+                      {plan.twgSyncStatus === 'unverified' ? (
+                        <Lozenge appearance="default">Graph sync unverified</Lozenge>
+                      ) : plan.twgSyncStatus === 'pending' ? (
+                        <Lozenge appearance="inprogress">Graph sync pending</Lozenge>
+                      ) : plan.twgIngested ? (
+                        <Lozenge appearance="success">Graph synced</Lozenge>
                       ) : null}
                       {plan.reclaimedAt ? (
                         <Lozenge appearance="moved">Reclaimed</Lozenge>

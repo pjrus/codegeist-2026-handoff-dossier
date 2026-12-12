@@ -11,14 +11,26 @@ import {
 import { PreviewFilterMode } from './HandoffPreviewTab';
 
 /**
- * Returns true when switching analysis to a different outgoing teammate so stale
+ * Returns true when switching analysis to a different teammate or project so stale
  * manager notes and leave dates never leak into another employee's handoff.
  */
 export function shouldClearHandoffMetadata(
   previousUserId: string | null,
-  nextUserId: string
+  nextUserId: string,
+  previousProject?: string,
+  nextProject?: string
 ): boolean {
-  return Boolean(previousUserId && nextUserId && previousUserId !== nextUserId);
+  return Boolean(previousUserId && nextUserId && (previousUserId !== nextUserId ||
+    normalizeProjectKey(previousProject) !== normalizeProjectKey(nextProject)));
+}
+
+export function matchesAnalysisScope(
+  preview: Pick<HandoffPreview, 'outgoingUser' | 'projectKey'> | null,
+  selectedUserId: string,
+  selectedProjectKey: string
+): boolean {
+  return preview?.outgoingUser.accountId === selectedUserId &&
+    normalizeProjectKey(preview?.projectKey) === normalizeProjectKey(selectedProjectKey);
 }
 
 /**
@@ -57,8 +69,7 @@ export function useHandoffPreview({
   const [preview, setPreview] = useState<HandoffPreview | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisReady, setAnalysisReady] = useState(false);
-  const canApply = analysisReady && !analyzing && preview?.outgoingUser.accountId === selectedUserId &&
-    normalizeProjectKey(preview?.projectKey) === normalizeProjectKey(selectedProjectKey);
+  const canApply = analysisReady && !analyzing && matchesAnalysisScope(preview, selectedUserId, selectedProjectKey);
 
   const [filterMode, setFilterMode] = useState<PreviewFilterMode>('all');
   const [selectedKeys, setSelectedKeys] = useState<Record<string, boolean>>({});
@@ -70,7 +81,7 @@ export function useHandoffPreview({
   const [executionResult, setExecutionResult] = useState<ExecutedHandoffPlan | null>(null);
 
   const analysisRequestIdRef = useRef(0);
-  const lastAnalyzedUserRef = useRef<string | null>(null);
+  const lastAnalysis = useRef<{ user: string; project?: string } | null>(null);
 
   const clearHandoffMetadata = useCallback(() => {
     setHandoffNotes('');
@@ -89,7 +100,8 @@ export function useHandoffPreview({
       const targetProject = projectKeyOverride ?? selectedProjectKey;
       if (!targetUser) return;
 
-      if (shouldClearHandoffMetadata(lastAnalyzedUserRef.current, targetUser)) {
+      if (shouldClearHandoffMetadata(lastAnalysis.current?.user ?? null, targetUser,
+        lastAnalysis.current?.project, targetProject)) {
         clearHandoffMetadata();
       }
 
@@ -107,7 +119,7 @@ export function useHandoffPreview({
           reconcileIssues,
         });
         if (reqId !== analysisRequestIdRef.current) return;
-        lastAnalyzedUserRef.current = result.outgoingUser.accountId;
+        lastAnalysis.current = { user: result.outgoingUser.accountId, project: result.projectKey };
         setPreview(result);
         setAnalysisReady(true);
 

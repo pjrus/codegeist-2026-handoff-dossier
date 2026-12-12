@@ -63,6 +63,8 @@ async function performAcknowledgment(issueKey: string, planId: string): Promise<
       'Only the assigned backup owner, outgoing owner, or handoff coordinator can acknowledge this ticket.'
     );
   }
+  const existing = plan.acknowledgments?.[issueKey] ??
+    Object.values(plan.acknowledgments ?? {}).find(ack => normalizeIssueKey(ack.issueKey) === issueKey);
   const { acknowledgment, twgRevision } = await withHandoffLock(`issue:${issueKey}`, async () => {
     const [activePlanId, issue] = await Promise.all([
       getActiveIssuePlanId(issueKey),
@@ -72,6 +74,7 @@ async function performAcknowledgment(issueKey: string, planId: string): Promise<
     if ((activePlanId && activePlanId !== plan.id) || issue.assignee?.accountId !== ticketEntry.newAssigneeAccountId) {
       throw new Error('This handoff is no longer current for the issue. Refresh the continuity card.');
     }
+    if (existing) return { acknowledgment: existing, twgRevision: plan.twgRevision };
     const acknowledgment: HandoffAcknowledgment = {
       issueKey,
       acknowledgedByAccountId: currentUser.accountId,
@@ -91,14 +94,15 @@ async function performAcknowledgment(issueKey: string, planId: string): Promise<
     twgRevision,
     acknowledgments,
   };
-  await ingestHandoffPlansToTeamworkGraph([updatedPlan], { siteBaseUrl }).catch(() => undefined);
+  if (!existing) {
+    await ingestHandoffPlansToTeamworkGraph([updatedPlan], { siteBaseUrl }).catch(() => undefined);
+  }
 
   const reassignedTickets = plan.tickets.filter((t) => t.reassigned);
   const trackedTickets = reassignedTickets.length > 0 ? reassignedTickets : plan.tickets;
   const trackedKeys = new Set(trackedTickets.map((t) => normalizeIssueKey(t.issueKey)));
-  const acknowledgedCount = Object.keys(acknowledgments).filter((k) =>
-    trackedKeys.has(normalizeIssueKey(k))
-  ).length;
+  const acknowledgedCount = new Set(Object.keys(acknowledgments).map(normalizeIssueKey)
+    .filter(key => trackedKeys.has(key))).size;
 
   return {
     planId: plan.id,

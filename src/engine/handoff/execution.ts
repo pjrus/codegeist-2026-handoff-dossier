@@ -36,6 +36,7 @@ import {
   ExecutedTicketResult,
   JiraUser,
   PendingHandoffTicket,
+  ResumeHandoffResult,
   TicketAssignmentSelection,
 } from '../types';
 import { resolveLinkedConfluencePages } from './linkedPages';
@@ -314,4 +315,17 @@ export async function resumeBatchHandoff(planId: string, authenticatedExecutor?:
     await clearExecutionTickets(plan.id, tickets).catch(() => undefined);
     return publishPendingDossier(result);
   });
+}
+
+// Return aggregate outcomes only. Jira access may have changed since the preview.
+export async function resumeHandoffSummary(planId: string): Promise<ResumeHandoffResult> {
+  const plan = await resumeBatchHandoff(planId);
+  return {
+    executionPending: plan.executionPending,
+    failedAssignments: plan.executionPending ? 0 : plan.tickets.filter(t => !t.reassigned && !t.assignmentUnverified).length,
+    unverified: plan.tickets.filter(t => t.assignmentUnverified).length,
+    failedComments: plan.executionPending ? 0 : plan.tickets.filter(t => t.reassigned && !t.commentPosted).length,
+    reassignedCount: plan.reassignedCount,
+    confluenceDossierError: plan.confluenceDossierError,
+  };
 }

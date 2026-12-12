@@ -13,6 +13,7 @@ export {
 export {
   acknowledgeTicketHandoff,
   getWelcomeBackDiff,
+  listPendingHandoffs,
   listHandoffHistory,
   reclaimHandoffTickets,
   rollbackHandoffPlan,
@@ -23,6 +24,7 @@ export {
   executeSingleTicketHandoff,
   executeBatchHandoff,
   resumeBatchHandoff,
+  resumeHandoffSummary,
 } from './handoff/execution';
 export { publishDraftHandoffDossier } from './handoff/dossiers';
 export { getContinuityDashboard } from './handoff/dashboard';

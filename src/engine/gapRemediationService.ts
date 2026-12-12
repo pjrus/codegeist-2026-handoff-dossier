@@ -164,14 +164,16 @@ export async function assignBackupDocReview(params: {
 }): Promise<GapRemediationResult> {
   const created = await createBackupDocReviewJiraTask(params);
   return {
-    success: true,
+    success: !created.linkFailed,
     action: 'backup_review',
     targetId: params.pageId,
     createdIssueKey: created.key,
     pageId: params.pageId,
     pageTitle: params.pageTitle,
     pageUrl: params.pageUrl,
-    message: `Created backup review task ${created.key} for "${params.pageTitle}".`,
+    message: created.linkFailed
+      ? `Created ${created.key}, but the Confluence link failed. Retry the link without creating another task.`
+      : `Created backup review task ${created.key} for "${params.pageTitle}".`,
   };
 }
 

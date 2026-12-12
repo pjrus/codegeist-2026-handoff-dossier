@@ -1,3 +1,5 @@
+import { ConfluenceCoverageWarning } from './ConfluenceCoverageWarning';
+import { ReviewLinkRetry } from './ReviewLinkRetry';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Box,
@@ -29,6 +31,7 @@ import { useGapRemediation } from './tribalGaps/useGapRemediation';
 
 interface TribalGapsTabProps {
   preview: HandoffPreview | null;
+  ready: boolean;
   selectedSpaceId: string;
   confluenceSpaces: ConfluenceSpaceSummary[];
   projectKey: string;
@@ -41,6 +44,7 @@ type GapFilter = 'all' | 'undocumented' | 'solo_docs' | 'high_severity';
 
 export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
   preview,
+  ready,
   selectedSpaceId,
   confluenceSpaces,
   projectKey,
@@ -103,7 +107,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
     onRemediated,
   });
 
-  if (!preview) {
+  if (!preview || !ready) {
     return (
       <Box xcss={tabPanelContentStyle}>
         <SectionMessage appearance="information" title="Run a Handoff Analysis First">
@@ -146,6 +150,9 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
           <SectionMessage appearance={banner.appearance} title={banner.title}>
             <Stack space="space.050">
               <Text>{banner.message}</Text>
+              {banner.retryLink && <ReviewLinkRetry key={banner.retryLink.issueKey} {...banner.retryLink}
+                onLinked={() => setBanner({ ...banner, appearance: 'success', title: 'Review task linked',
+                  message: 'The Confluence page is now linked.', retryLink: undefined })} />}
               {banner.linkUrl ? (
                 <Link href={banner.linkUrl} openNewTab>
                   {banner.linkLabel ?? banner.linkUrl}
@@ -155,11 +162,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
           </SectionMessage>
         ) : null}
 
-        {preview.confluencePartial ? (
-          <SectionMessage appearance="warning" title="Confluence coverage is incomplete">
-            <Text>Baton checks up to 50 recent pages per person. Older or inaccessible pages may be missing from gap counts.</Text>
-          </SectionMessage>
-        ) : null}
+        {preview.confluencePartial ? <ConfluenceCoverageWarning /> : null}
         <GapCoverageSummary
           preview={preview}
           gapCount={gaps.length}

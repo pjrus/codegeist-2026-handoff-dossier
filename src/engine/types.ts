@@ -1,3 +1,5 @@
+export const CONFLUENCE_PAGE_LIMIT = 50;
+
 export type RiskLevel = 'Critical' | 'High' | 'Medium' | 'Low';
 
 export interface JiraUser {
@@ -259,6 +261,7 @@ export interface ExecutedHandoffPlan {
   confluenceDossierError?: string;
   siteBaseUrl?: string;
   twgIngested: boolean;
+  twgSyncStatus?: 'pending' | 'unverified';
   twgEntityId?: string;
   leaveStartDate?: string;
   returnDate?: string;
@@ -276,9 +279,18 @@ export interface ExecutedHandoffPlan {
   tickets: ExecutedTicketResult[];
 }
 
+export interface PendingHistoryPage {
+  plans: Pick<ExecutedHandoffPlan, 'id' | 'outgoingDisplayName' | 'executedAt' | 'totalTickets'>[];
+  nextCursor?: string;
+}
+
 export type ResumeHandoffResult = Pick<
   ExecutedHandoffPlan, 'executionPending' | 'reassignedCount' | 'confluenceDossierError'
->;
+> & {
+  failedAssignments: number;
+  failedComments: number;
+  unverified: number;
+};
 
 export interface WelcomeBackTicketDiff {
   issueKey: string;

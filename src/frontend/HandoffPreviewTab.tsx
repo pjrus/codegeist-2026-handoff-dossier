@@ -1,3 +1,4 @@
+import { ConfluenceCoverageWarning } from './ConfluenceCoverageWarning';
 import React, { useMemo } from 'react';
 import {
   Box,
@@ -306,11 +307,7 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
             </SectionMessage>
           ) : null}
 
-          {preview.confluencePartial ? (
-            <SectionMessage appearance="warning" title="Confluence coverage is incomplete">
-              <Text>Baton checks up to 50 recent pages per person. Older or inaccessible pages may be missing from gap counts.</Text>
-            </SectionMessage>
-          ) : null}
+          {preview.confluencePartial ? <ConfluenceCoverageWarning /> : null}
           {preview.twgPartial ? (
             <SectionMessage appearance="information" title="Some Teamwork Graph signals are unavailable">
               <Text>Baton ranked backups using the Jira, Confluence, and Teamwork Graph data it could read.</Text>

@@ -367,7 +367,7 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
       const request = { connectionId, taskId: task.taskId, scanId: 'scan-1', taskExecutionId: 'exec-1' };
       expect(await runTwgSyncTask(request)).toEqual({ success: false });
       expect(mockGraph.updateTaskStatus).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'failure' }));
-      expect(mockHistory.markPlanTwgIngested).toHaveBeenCalledWith(good.id, `twg:${connectionId}:${good.id}`);
+      expect(mockHistory.markPlanTwgIngested).toHaveBeenCalledWith(good.id, `twg:${connectionId}:${good.id}`, 0);
       const childTaskId = mockGraph.scheduleChildTask.mock.calls[0][0].task.taskId;
       expect(await runTwgSyncTask({ ...request, taskId: childTaskId, taskExecutionId: 'child' })).toEqual({ success: true });
       await runTwgSyncTask({ ...request, taskId: childTaskId, taskExecutionId: 'duplicate' });

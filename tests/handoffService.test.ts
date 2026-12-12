@@ -136,6 +136,8 @@ import {
   reclaimHandoffTickets,
   rollbackHandoffPlan,
   resumeBatchHandoff,
+  resumeHandoffSummary,
+  listPendingHandoffs,
 } from '../src/engine/handoffService';
 import {
   executeTicketHandoffAction,
@@ -465,6 +467,67 @@ describe('Handoff service orchestration', () => {
     expect(mockJira.reassignJiraIssue).toHaveBeenCalledOnce();
   });
 
+  it('finds unfinished work beyond recent history and only returns the executor’s summary', async () => {
+    const pending = {
+      id: 'older', executedByAccountId: alex.accountId, outgoingDisplayName: alex.displayName,
+      executedAt: '2026-12-01T00:00:00Z', totalTickets: 2, pendingExecution: { tickets: [] }, notes: 'private',
+    };
+    mockHistory.queryHandoffPlans.mockResolvedValueOnce({
+      plans: Array.from({ length: 50 }, (_, i) => ({ id: String(i), executedByAccountId: alex.accountId })),
+      nextCursor: 'older-page',
+    }).mockResolvedValueOnce({ plans: [
+      pending, { ...pending, id: 'other', executedByAccountId: maya.accountId },
+      { ...pending, id: 'dossier', pendingExecution: undefined, pendingDossierSpaceId: '42' },
+    ] });
+    const page = await listPendingHandoffs();
+    expect(page.plans).toEqual([]);
+    const next = await listPendingHandoffs(page.nextCursor);
+    expect(mockHistory.queryHandoffPlans).toHaveBeenLastCalledWith({
+      cursor: 'older-page', limit: 50, requireStorage: true,
+    });
+    expect(next.plans.map(plan => plan.id)).toEqual(['older', 'dossier']);
+    expect(next.plans[0]).not.toHaveProperty('notes');
+    expect(next.plans[0]).not.toHaveProperty('pendingExecution');
+  });
+
+  it('reports all rejected assignments after resume without returning ticket details', async () => {
+    const ticket = { issueKey: 'REL-1', finished: true, reassigned: false, error: 'Rejected' };
+    mockHistory.getRawHandoffPlanById.mockResolvedValueOnce({
+      id: 'pending', executedByAccountId: alex.accountId, notes: 'private', pendingExecution: { tickets: [ticket] },
+    });
+    const result = await resumeHandoffSummary('pending');
+    expect(result).toMatchObject({ reassignedCount: 0, failedAssignments: 1, failedComments: 0, unverified: 0 });
+    expect(result).not.toHaveProperty('tickets');
+    expect(result).not.toHaveProperty('notes');
+    expect(mockHistory.discardPendingHandoff).toHaveBeenCalledOnce();
+  });
+
+  it('counts unverified writes separately from failed assignments and comments', async () => {
+    mockHistory.getRawHandoffPlanById.mockResolvedValueOnce({
+      id: 'done', executedByAccountId: alex.accountId, reassignedCount: 1,
+      tickets: [{ reassigned: true, commentPosted: false }, { reassigned: false, assignmentUnverified: true }],
+    });
+    expect(await resumeHandoffSummary('done')).toMatchObject({
+      reassignedCount: 1, failedAssignments: 0, failedComments: 1, unverified: 1,
+    });
+  });
+
+  it('restores only confirmed tickets and keeps a partially visible plan open', async () => {
+    const plan = {
+      id: 'limited', executedByAccountId: alex.accountId, outgoingAccountId: alex.accountId,
+      tickets: ['REL-1', 'REL-2'].map(issueKey => ({
+        issueKey, reassigned: true, previousAssigneeAccountId: alex.accountId, newAssigneeAccountId: maya.accountId,
+      })),
+    };
+    mockHistory.getHandoffPlanById.mockResolvedValue(plan);
+    mockJira.fetchIssueAssignment.mockResolvedValue({ accountId: maya.accountId, done: false });
+    const result = await rollbackHandoffPlan(plan.id, ['rel-1', 'REL-1', 'REL-99']);
+    expect(result).toMatchObject({ partial: true, revertedKeys: ['REL-1'], failedKeys: [] });
+    expect(mockJira.fetchIssueAssignment).toHaveBeenCalledExactlyOnceWith('REL-1');
+    expect(storedPlans.get(plan.id)?.rolledBackAt).toBeUndefined();
+    expect(storedPlans.get(plan.id)?.rolledBackIssueKeys).toEqual(['REL-1']);
+  });
+
   it('skips a newer assignee and restores a previously unassigned issue during rollback', async () => {
     const ticket = {
       issueKey: 'REL-1', summary: 'Issue', riskLevel: 'Low', riskScore: 5,
@@ -484,7 +547,7 @@ describe('Handoff service orchestration', () => {
       done: false,
     }));
 
-    const result = await rollbackHandoffPlan(plan.id);
+    const result = await rollbackHandoffPlan(plan.id, plan.tickets.map(ticket => ticket.issueKey));
     expect(result.failedKeys).toEqual(expect.arrayContaining([
       { issueKey: 'REL-1', error: expect.stringContaining('assignee changed') },
       { issueKey: 'REL-3', error: expect.stringContaining('no longer owns') },
@@ -524,7 +587,7 @@ describe('Handoff service orchestration', () => {
     remainingTime.mockReturnValueOnce(10_000).mockReturnValue(5_000);
 
     if (operation === 'rollback') {
-      await expect(rollbackHandoffPlan(plan.id)).resolves.toMatchObject({
+      await expect(rollbackHandoffPlan(plan.id, plan.tickets.map(ticket => ticket.issueKey))).resolves.toMatchObject({
         revertedKeys: ['REL-1'],
         failedKeys: [{ issueKey: 'REL-2', error: expect.stringContaining('paused') }],
         partial: true,
@@ -545,7 +608,7 @@ describe('Handoff service orchestration', () => {
     mockHistory.getHandoffPlanById.mockResolvedValue(saved);
     remainingTime.mockReturnValue(25_000);
     if (operation === 'rollback') {
-      await expect(rollbackHandoffPlan(plan.id)).resolves.toMatchObject({
+      await expect(rollbackHandoffPlan(plan.id, plan.tickets.map(ticket => ticket.issueKey))).resolves.toMatchObject({
         revertedKeys: ['REL-2'],
         partial: false,
       });
@@ -1103,6 +1166,15 @@ describe('Handoff service orchestration', () => {
     );
     expect(mockHistory.saveHandoffPlan).not.toHaveBeenCalled();
 
+    mockJira.getCurrentUser.mockResolvedValue(alex);
+    mockHistory.getHandoffPlanById.mockResolvedValueOnce({
+      ...activePlan, acknowledgments: { 'REL-1': ackRes.acknowledgment },
+    });
+    const repeat = await acknowledgeTicketHandoff({ issueKey: 'REL-1', planId: activePlan.id });
+    expect(repeat.acknowledgment).toEqual(ackRes.acknowledgment);
+    expect(mockHistory.saveTicketAcknowledgment).toHaveBeenCalledOnce();
+    expect(mockTwg.ingestHandoffPlansToTeamworkGraph).toHaveBeenCalledOnce();
+
     // Unauthorized user (Sam is not the incoming assignee of REL-1, nor executor/outgoing) is rejected
     mockJira.getCurrentUser.mockResolvedValue(sam);
     mockHistory.getHandoffPlanById.mockResolvedValueOnce(activePlan);
@@ -1201,7 +1273,7 @@ describe('Handoff service orchestration', () => {
     mockJira.reassignJiraIssue.mockResolvedValue(undefined);
     mockJira.postJiraComment.mockResolvedValue(undefined);
 
-    const fullRollback = await rollbackHandoffPlan('plan-undo-1');
+    const fullRollback = await rollbackHandoffPlan('plan-undo-1', ['REL-1', 'REL-2']);
     expect(fullRollback.partial).toBe(false);
     expect(fullRollback.revertedKeys).toEqual(['REL-1', 'REL-2']);
     expect(fullRollback.failedKeys).toEqual([]);
@@ -1229,7 +1301,7 @@ describe('Handoff service orchestration', () => {
       .mockRejectedValueOnce(new Error('Issue locked'));
     mockJira.postJiraComment.mockResolvedValue(undefined);
 
-    const partialRollback = await rollbackHandoffPlan('plan-undo-1');
+    const partialRollback = await rollbackHandoffPlan('plan-undo-1', ['REL-1', 'REL-2']);
     expect(partialRollback.partial).toBe(true);
     expect(partialRollback.revertedKeys).toEqual(['REL-1']);
     expect(partialRollback.failedKeys).toEqual([{ issueKey: 'REL-2', error: 'Issue locked' }]);
@@ -1250,7 +1322,7 @@ describe('Handoff service orchestration', () => {
     mockJira.reassignJiraIssue.mockResolvedValue(undefined);
     mockJira.postJiraComment.mockResolvedValue(undefined);
 
-    const retryRollback = await rollbackHandoffPlan('plan-undo-1');
+    const retryRollback = await rollbackHandoffPlan('plan-undo-1', ['REL-1', 'REL-2']);
     expect(retryRollback.partial).toBe(false);
     expect(retryRollback.revertedKeys).toEqual(['REL-2']);
     expect(mockJira.reassignJiraIssue).toHaveBeenCalledTimes(1);
@@ -1274,7 +1346,7 @@ describe('Handoff service orchestration', () => {
     mockJira.reassignJiraIssue.mockResolvedValue(undefined);
     mockJira.postJiraComment.mockResolvedValue(undefined);
 
-    const skipReclaimedRollback = await rollbackHandoffPlan('plan-undo-1');
+    const skipReclaimedRollback = await rollbackHandoffPlan('plan-undo-1', ['REL-1', 'REL-2']);
     expect(skipReclaimedRollback.revertedKeys).toEqual(['REL-2']);
     expect(mockJira.reassignJiraIssue).toHaveBeenCalledTimes(1);
     expect(mockJira.reassignJiraIssue).toHaveBeenCalledWith('REL-2', alex.accountId, { expectedAssigneeAccountId: sam.accountId, requireOpen: false });
@@ -1505,7 +1577,7 @@ describe('Handoff service orchestration', () => {
       displayName: 'Outsider',
     });
 
-    await expect(rollbackHandoffPlan('plan-authz-1')).rejects.toThrow(
+    await expect(rollbackHandoffPlan('plan-authz-1', ['REL-1', 'REL-2'])).rejects.toThrow(
       /Only the handoff coordinator or outgoing owner/i
     );
     await expect(reclaimHandoffTickets({ planId: 'plan-authz-1' })).rejects.toThrow(
@@ -1791,7 +1863,7 @@ describe('Handoff service orchestration', () => {
       ],
     });
 
-    await expect(rollbackHandoffPlan('plan-reclaimed')).rejects.toThrow(/already reclaimed/i);
+    await expect(rollbackHandoffPlan('plan-reclaimed', ['REL-1', 'REL-2'])).rejects.toThrow(/already reclaimed/i);
     await expect(
       acknowledgeTicketHandoff({ issueKey: 'REL-2', planId: 'plan-reclaimed' })
     ).rejects.toThrow(/was not reassigned/i);
@@ -2515,7 +2587,7 @@ describe('Handoff service orchestration', () => {
     mockHistory.getHandoffPlanById.mockResolvedValueOnce(hydratedPlan);
     mockHistory.getRawHandoffPlanById.mockResolvedValueOnce(fresherRawPlan);
 
-    await rollbackHandoffPlan('plan-race-1');
+    await rollbackHandoffPlan('plan-race-1', ['REL-1', 'REL-2']);
     expect(mockHistory.saveHandoffPlan).toHaveBeenCalledWith(
       expect.objectContaining({
         id: 'plan-race-1',
