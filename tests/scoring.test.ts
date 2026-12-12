@@ -258,6 +258,11 @@ describe('Baton deterministic scoring engine', () => {
     });
     expect(both).toContain('Leave Window: 2026-12-15 to 2026-12-22');
 
+    const comment = buildContinuityBriefText(analyzed, outgoingUser, 'Maya Chen', undefined, {
+      leaveStartDate: '2026-12-15', returnDate: '2026-12-22', forJiraComment: true,
+    });
+    expect(comment).not.toMatch(/2026-12-15|2026-12-22/);
+
     const returnOnly = buildContinuityBriefText(analyzed, outgoingUser, 'Maya Chen', undefined, {
       returnDate: '2026-12-22',
     });

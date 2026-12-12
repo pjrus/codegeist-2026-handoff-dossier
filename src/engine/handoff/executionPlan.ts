@@ -15,8 +15,7 @@ export function planTicket(
   ticket: AnalyzedTicket,
   outgoing: JiraUser,
   selection: TicketAssignmentSelection,
-  newAssigneeDisplayName: string,
-  input: Pick<ExecuteHandoffInput, 'handoffNotes' | 'leaveStartDate' | 'returnDate'>
+  newAssigneeDisplayName: string
 ): PendingHandoffTicket {
   return {
     issueKey: normalizeIssueKey(ticket.issue.key),
@@ -30,8 +29,6 @@ export function planTicket(
     commentPosted: false,
     hasTribalKnowledgeGap: ticket.hasTribalKnowledgeGap,
     brief: buildContinuityBriefText(ticket, outgoing, newAssigneeDisplayName, undefined, {
-      leaveStartDate: input.leaveStartDate,
-      returnDate: input.returnDate,
       forJiraComment: true,
     }),
   };

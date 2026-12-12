@@ -18,8 +18,8 @@ export function buildContinuityBriefText(
       : `Current owner: ${outgoingUser.displayName}. Suggested backup: ${incomingDisplayName}.`,
   ];
 
-  const start = leaveWindow?.leaveStartDate?.trim();
-  const ret = leaveWindow?.returnDate?.trim();
+  const start = !leaveWindow?.forJiraComment && leaveWindow?.leaveStartDate?.trim();
+  const ret = !leaveWindow?.forJiraComment && leaveWindow?.returnDate?.trim();
   if (start && ret) {
     lines.push(`Leave Window: ${start} to ${ret}`);
   } else if (start) {

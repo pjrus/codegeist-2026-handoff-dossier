@@ -2,13 +2,12 @@ import { createHash } from 'node:crypto';
 import { kvs, WhereConditions } from '@forge/kvs';
 import { graph, types as twgTypes } from '@forge/teamwork-graph';
 import {
-  getHandoffPlanById,
+  readQueuedPlans,
   hydratePlans,
   queryHandoffPlans,
   TWG_CHANGE_PREFIX,
 } from '../historyStore';
 import { mapWithConcurrency } from '../queryUtils';
-import { ExecutedHandoffPlan } from '../types';
 import {
   listTwgConnectionIds,
   unregisterTwgConnection,
@@ -57,11 +56,9 @@ async function syncQueuedPlans(connectionId: string) {
   for (const { value } of due) {
     retries.set(value.planId, Math.max(retries.get(value.planId) ?? 0, value.readRetries ?? 0));
   }
-  const ids = [...retries.keys()];
-  const plans = await mapWithConcurrency(ids, 6, async (planId) => {
-    const plan = await getHandoffPlanById(planId);
-    if (plan) return plan;
-    const attempts = retries.get(planId) ?? 0;
+  const plans = await readQueuedPlans([...retries.keys()]);
+  for (const plan of plans) retries.delete(plan.id);
+  await mapWithConcurrency([...retries], 6, async ([planId, attempts]) => {
     if (attempts < 3) {
       const dueAt = Date.now() + 5 * 60_000 * 2 ** attempts;
       await queueTwgPlan(connectionId, planId, dueAt, 'read-retry', attempts + 1);
@@ -71,14 +68,10 @@ async function syncQueuedPlans(connectionId: string) {
       }, { ttl: { value: 30, unit: 'DAYS' } });
       console.warn('Baton: quarantined a missing Teamwork Graph plan after three retries');
     }
-    return plan;
   });
-  const result = await ingestHandoffPlansToTeamworkGraph(
-    plans.filter((plan): plan is ExecutedHandoffPlan => Boolean(plan)),
-    { connectionIds: [connectionId] }
-  );
+  const result = await ingestHandoffPlansToTeamworkGraph(plans, { connectionIds: [connectionId] });
   await mapWithConcurrency(due, 6, (entry) => kvs.delete(entry.key));
-  return plans.some((plan) => !plan) || result.errors.length > 0;
+  return retries.size > 0 || result.errors.length > 0;
 }
 
 interface TwgTaskRequest {
@@ -97,7 +90,7 @@ interface TwgBackfillPage {
 
 async function syncBackfillPage(request: TwgTaskRequest, rootTaskId: string, cursor?: string) {
   const { connectionId, scanId, taskId, taskExecutionId } = request;
-  const page = await queryHandoffPlans({ limit: 50, cursor, requireStorage: true });
+  const page = await queryHandoffPlans({ limit: 50, cursor, requireStorage: true, repairIndexes: true });
   const eligible = page.plans.filter((plan) => !plan.pendingExecution && plan.reassignedCount > 0);
   const plans = await hydratePlans(eligible, { includeRolledBack: true });
   const result = await ingestHandoffPlansToTeamworkGraph(plans, { connectionIds: [connectionId] });
@@ -118,7 +111,7 @@ async function syncBackfillPage(request: TwgTaskRequest, rootTaskId: string, cur
     if (child.error) throw new Error('Could not schedule the next Teamwork Graph backfill page.');
   } else {
     const latest = await kvs.get<TwgSyncTask>(key);
-    if (latest?.taskId === rootTaskId) await kvs.set(key, { ...latest, backfilledSchema: PLAN_GRAPH_SCHEMA });
+    if (latest?.taskId === rootTaskId) await kvs.set(key, { ...latest, backfilledSchema: PLAN_GRAPH_SCHEMA, indexesRepaired: true });
   }
   return result.errors.length > 0;
 }
@@ -154,7 +147,7 @@ export async function runTwgSyncTask(request: TwgTaskRequest): Promise<{ success
       }
       await distributeGraphChanges(connectionId);
       failed = await syncQueuedPlans(connectionId);
-      if (task.backfilledSchema !== PLAN_GRAPH_SCHEMA) {
+      if (!task.indexesRepaired || task.backfilledSchema !== PLAN_GRAPH_SCHEMA) {
         failed = await syncBackfillPage(request, taskId) || failed;
       }
       if (!failed) await kvs.set(completionKey, true, { ttl: { value: 1, unit: 'DAYS' } });

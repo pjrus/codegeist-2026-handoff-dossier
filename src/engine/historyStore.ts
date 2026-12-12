@@ -280,6 +280,7 @@ export async function queryHandoffPlans(options?: {
   limit?: number;
   cursor?: string;
   requireStorage?: boolean;
+  repairIndexes?: boolean;
 }): Promise<HandoffPlanPage> {
   const pageSize = clampLimit(options?.limit, 50, 1, 50);
   const plansById = new Map<string, ExecutedHandoffPlan>();
@@ -295,6 +296,19 @@ export async function queryHandoffPlans(options?: {
     }
     const queryResult = await query.getMany();
 
+    if (options?.repairIndexes) {
+      await mapWithConcurrency(queryResult.results, 6, async ({ key, value }) => {
+        const plan = value as ExecutedHandoffPlan;
+        if (!plan?.id || plan.pendingExecution) return;
+        const index = buildPlanIdIndexKey(plan.id);
+        if (await kvs.get(index)) return;
+        try {
+          await kvs.set(index, key, { keyPolicy: 'FAIL_IF_EXISTS' });
+        } catch (error) {
+          if (!await kvs.get(index)) throw error;
+        }
+      });
+    }
     for (const entry of queryResult.results ?? []) {
       const plan = entry.value as ExecutedHandoffPlan | undefined;
       if (plan?.id) {
@@ -371,6 +385,27 @@ export function getActiveIssuePlanId(issueKey: string) {
   return kvs.get<string>(buildActiveIssueKey(issueKey));
 }
 
+async function indexedPlan(id: string) {
+  const key = await kvs.get<string>(buildPlanIdIndexKey(id));
+  const plan = key ? await kvs.get<ExecutedHandoffPlan>(key) : undefined;
+  return plan?.id === id ? plan : undefined;
+}
+
+// Backfill repairs old per-plan indexes. A queue batch must never scan history
+// per missing ID or consume a missing-record retry on a storage failure.
+export async function readQueuedPlans(ids: string[]): Promise<ExecutedHandoffPlan[]> {
+  if (!ids.length) return [];
+  const records = await mapWithConcurrency(ids, 6, indexedPlan);
+  if (records.includes(undefined)) {
+    const legacy = await kvs.get<ExecutedHandoffPlan[]>(LEGACY_HISTORY_KEY);
+    const byId = new Map(legacy?.map(plan => [plan.id, plan]));
+    ids.forEach((id, index) => { records[index] ??= byId.get(id); });
+  }
+  return hydratePlans(records.filter((plan): plan is ExecutedHandoffPlan => Boolean(plan)), {
+    includeRolledBack: true,
+  });
+}
+
 /**
  * Reads a raw plan record from KVS by ID without hydrating per-ticket acknowledgments.
  */
@@ -379,13 +414,8 @@ export async function getRawHandoffPlanById(id: string): Promise<ExecutedHandoff
 
   // 1. O(1) direct index lookup (works regardless of total plan count)
   try {
-    const indexedKey = (await kvs.get(buildPlanIdIndexKey(id))) as string | undefined;
-    if (indexedKey) {
-      const plan = (await kvs.get(indexedKey)) as ExecutedHandoffPlan | undefined;
-      if (plan?.id === id) {
-        return plan;
-      }
-    }
+    const plan = await indexedPlan(id);
+    if (plan) return plan;
   } catch {
     // Fall through to cursor scan
   }

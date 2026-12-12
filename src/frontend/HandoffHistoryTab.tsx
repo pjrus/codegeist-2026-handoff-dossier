@@ -70,7 +70,7 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
           appearance={reclaimBanner.appearance}
           title={
             reclaimBanner.appearance === 'warning'
-              ? 'Return-to-Work Reclaim Partially Completed'
+              ? 'Review reclaim results'
               : 'Return-to-Work Reclaim Complete'
           }
         >
@@ -83,7 +83,7 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
           appearance={rollbackBanner.appearance}
           title={
             rollbackBanner.appearance === 'warning'
-              ? 'Handoff Rollback Partially Completed'
+              ? 'Review rollback results'
               : 'Handoff Rollback Complete'
           }
         >

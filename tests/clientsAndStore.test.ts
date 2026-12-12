@@ -134,6 +134,7 @@ import {
   hydratePlans,
   markPlanTwgIngested,
   queryHandoffPlans,
+  readQueuedPlans,
   saveHandoffPlan,
   saveExecutionTicket,
   withHandoffLock,
@@ -227,6 +228,38 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
 
     expect(await getRawHandoffPlanById(unverified.id)).toMatchObject({ reassignedCount: 0 });
     expect(await findLatestActivePlanForUser(active.outgoingAccountId)).toMatchObject({ id: active.id });
+  });
+
+  it('repairs direct lookup beyond 500 records during paginated backfill', async () => {
+    const start = Date.parse('2026-12-01T10:00:00Z');
+    for (let i = 0; i <= 500; i++) {
+      const plan = makePlan(`old-${i}`, new Date(start - i * 1000).toISOString());
+      kvsStore.set(buildPlanKey(plan), plan);
+    }
+    let cursor: string | undefined;
+    do {
+      const page = await queryHandoffPlans({ cursor, requireStorage: true, repairIndexes: true });
+      cursor = page.nextCursor;
+    } while (cursor);
+    mockKvs.query.mockClear();
+    expect((await getRawHandoffPlanById('old-500'))?.id).toBe('old-500');
+    expect(mockKvs.query).not.toHaveBeenCalled();
+  });
+
+  it('checks the legacy array once and never scans history for a full page of missing IDs', async () => {
+    const ids = Array.from({ length: 50 }, (_, i) => `missing-${i}`);
+    expect(await readQueuedPlans(ids)).toEqual([]);
+    expect(mockKvs.query).not.toHaveBeenCalled();
+    expect(mockKvs.get.mock.calls.filter(([key]) => key === 'baton:handoff-history:v1')).toHaveLength(1);
+  });
+
+  it('propagates queue storage errors instead of reporting absent plans', async () => {
+    mockKvs.get.mockRejectedValueOnce(new Error('Index unavailable'));
+    await expect(readQueuedPlans(['gone'])).rejects.toThrow('Index unavailable');
+    mockKvs.get.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Legacy unavailable'));
+    await expect(readQueuedPlans(['gone'])).rejects.toThrow('Legacy unavailable');
+    mockKvs.get.mockResolvedValueOnce('plan-key').mockRejectedValueOnce(new Error('Plan unavailable'));
+    await expect(readQueuedPlans(['gone'])).rejects.toThrow('Plan unavailable');
   });
 
   it('fails a strict backfill read when legacy history is temporarily unavailable', async () => {

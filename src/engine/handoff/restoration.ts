@@ -34,19 +34,20 @@ async function restoreTicketAssignee(
   ticket: ExecutedTicketResult,
   comment: string,
   openOnly = false
-): Promise<void> {
+): Promise<boolean> {
   if (ticket.previousAssigneeAccountId === undefined) {
     throw new Error('This older plan did not record the original assignee. Verify Jira history and restore it in Jira.');
   }
   const issueKey = normalizeIssueKey(ticket.issueKey);
-  await withHandoffLock(`issue:${issueKey}`, async () => {
+  return withHandoffLock(`issue:${issueKey}`, async () => {
     if (await getActiveIssuePlanId(issueKey) !== planId) {
       throw new Error('This plan no longer owns the active handoff. Verify the assignment in Jira.');
     }
     const live = await fetchIssueAssignment(issueKey);
     if (openOnly && live.done) throw new Error('This issue was closed. Refresh the catch-up brief.');
     if (live.accountId === ticket.previousAssigneeAccountId && live.accountId !== ticket.newAssigneeAccountId) {
-      return;
+      // A previous attempt may have restored Jira before saving its result.
+      return false;
     }
     if (live.accountId !== ticket.newAssigneeAccountId) {
       throw new Error('The Jira assignee changed since this handoff. Review the issue in Jira.');
@@ -55,7 +56,7 @@ async function restoreTicketAssignee(
       expectedAssigneeAccountId: live.accountId,
       requireOpen: openOnly,
     });
-    await postJiraComment(issueKey, comment).catch(() => undefined);
+    return postJiraComment(issueKey, comment).then(() => true, () => false);
   });
 }
 
@@ -95,6 +96,7 @@ async function performRollback(planId: string, issueKeys: string[]): Promise<Rol
     throw new Error('No confirmed tickets remain eligible for rollback. Refresh Handoff History.');
   }
   const revertedKeys: string[] = [];
+  const unconfirmedCommentKeys: string[] = [];
   const failedKeys: Array<{ issueKey: string; error: string }> = [];
 
   await mapWithConcurrency(targetTickets, 4, async (ticket) => {
@@ -102,11 +104,12 @@ async function performRollback(planId: string, issueKeys: string[]): Promise<Rol
       if (!canStartHandoffWork()) {
         throw new Error('Baton paused before the time limit. Retry rollback to restore this issue.');
       }
-      await restoreTicketAssignee(
+      const commented = await restoreTicketAssignee(
         plan.id,
         ticket,
         `[Baton Handoff Rolled Back]\nRestored the previous Jira assignee by ${currentUser.displayName} (Handoff Plan ${plan.id}).`
       );
+      if (!commented) unconfirmedCommentKeys.push(ticket.issueKey);
       revertedKeys.push(ticket.issueKey);
     } catch (err) {
       failedKeys.push({
@@ -159,6 +162,7 @@ async function performRollback(planId: string, issueKeys: string[]): Promise<Rol
     planId: plan.id,
     revertedKeys,
     failedKeys,
+    unconfirmedCommentKeys,
     rolledBackAt,
     rolledBackByDisplayName: currentUser.displayName,
     partial,
@@ -235,6 +239,7 @@ async function performReclaim(params: { planId: string; issueKeys?: string[] }):
 
   const planTicketByKey = new Map(plan.tickets.map((ticket) => [normalizeIssueKey(ticket.issueKey), ticket]));
   const reclaimedKeys: string[] = [];
+  const unconfirmedCommentKeys: string[] = [];
   const failedKeys: string[] = [];
 
   await mapWithConcurrency(targetKeys, 4, async (key) => {
@@ -247,12 +252,13 @@ async function performReclaim(params: { planId: string; issueKeys?: string[] }):
       if (!ticket || (verified.has(key) && !verified.get(key))) {
         throw new Error('The original handoff ticket is unavailable.');
       }
-      await restoreTicketAssignee(
+      const commented = await restoreTicketAssignee(
         plan.id,
         ticket,
         `[Baton Welcome Back]\nRestored the previous Jira assignee following their return (Handoff Plan ${plan.id}).`,
         true
       );
+      if (!commented) unconfirmedCommentKeys.push(key);
       reclaimedKeys.push(key);
     } catch {
       failedKeys.push(key);
@@ -298,6 +304,7 @@ async function performReclaim(params: { planId: string; issueKeys?: string[] }):
     planId: plan.id,
     reclaimedKeys,
     failedKeys,
+    unconfirmedCommentKeys,
     reclaimedAt,
   };
 }

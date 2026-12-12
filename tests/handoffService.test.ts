@@ -474,6 +474,8 @@ describe('Handoff service orchestration', () => {
     const [planId] = storedPlans.keys();
     expect(storedPlans.get(planId)?.pendingExecution).toBeDefined();
 
+    const receipt = executionTickets.get(`${planId}:REL-1`)!;
+    receipt.brief = 'Leave Window: 2026-12-15 to 2026-12-23\n' + receipt.brief;
     mockJira.postJiraComment.mockRejectedValueOnce(new Error('Lost the Jira comment response'));
     await expect(resumeBatchHandoff(planId)).rejects.toThrow(/Handoff interrupted/);
     mockJira.hasHandoffComment.mockResolvedValueOnce(true);
@@ -481,6 +483,7 @@ describe('Handoff service orchestration', () => {
     expect(resumed.tickets[0]).toMatchObject({ reassigned: true, commentPosted: true, previousAssigneeAccountId: alex.accountId });
     expect(mockJira.reassignJiraIssue).toHaveBeenCalledOnce();
     expect(mockJira.postJiraComment).toHaveBeenCalledOnce();
+    expect(mockJira.postJiraComment.mock.calls[0][1]).not.toContain('2026-12-15');
     expect(storedPlans.get(planId)?.pendingExecution).toBeUndefined();
   });
 
@@ -1110,7 +1113,7 @@ describe('Handoff service orchestration', () => {
     expect(mockJira.getSiteBaseUrl).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps leave dates in the plan and Jira brief rather than passing them to Confluence', async () => {
+  it('keeps leave dates in the plan and excludes them from Jira and Confluence', async () => {
     mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue({ key: 'REL-1' })]);
     mockJira.reassignJiraIssue.mockResolvedValue(undefined);
     mockJira.postJiraComment.mockResolvedValue(undefined);
@@ -1133,7 +1136,7 @@ describe('Handoff service orchestration', () => {
     expect(plan.returnDate).toBe('2026-12-23');
     expect(mockJira.postJiraComment).toHaveBeenCalledWith(
       'REL-1',
-      expect.stringContaining('Leave Window: 2026-12-15 to 2026-12-23')
+      expect.not.stringMatching(/2026-12-15|2026-12-23|Leave Window/)
     );
     expect(mockConfluence.publishConfluenceHandoffDossier).toHaveBeenCalledWith(
       { spaceId: 'space-1', titleSuffix: plan.id, studioUrl: `https://demo.atlassian.net/jira/apps/app-id/env-id?dossierPlan=${plan.id}` }
@@ -1313,7 +1316,9 @@ describe('Handoff service orchestration', () => {
     mockJira.reassignJiraIssue.mockResolvedValue(undefined);
     mockJira.postJiraComment.mockResolvedValue(undefined);
 
+    mockJira.postJiraComment.mockRejectedValueOnce(new Error('Comment denied'));
     const fullRollback = await rollbackHandoffPlan('plan-undo-1', ['REL-1', 'REL-2']);
+    expect(fullRollback.unconfirmedCommentKeys).toEqual(['REL-1']);
     expect(fullRollback.partial).toBe(false);
     expect(fullRollback.revertedKeys).toEqual(['REL-1', 'REL-2']);
     expect(fullRollback.failedKeys).toEqual([]);
@@ -2212,7 +2217,9 @@ describe('Handoff service orchestration', () => {
     mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue({ key: 'REL-1', assignee: maya })]);
     mockJira.reassignJiraIssue.mockResolvedValue(undefined);
     mockJira.postJiraComment.mockResolvedValue(undefined);
+    mockJira.postJiraComment.mockRejectedValueOnce(new Error('Comment denied'));
     const reclaim = await reclaimHandoffTickets({ planId: 'plan-lower', issueKeys: ['rel-1'] });
+    expect(reclaim.unconfirmedCommentKeys).toEqual(['REL-1']);
     expect(reclaim.reclaimedKeys).toEqual(['REL-1']);
 
     mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue({ key: 'REL-1', assignee: alex })]);

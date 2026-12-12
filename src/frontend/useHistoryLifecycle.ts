@@ -9,6 +9,15 @@ import {
 } from '../engine/types';
 import { StatusBanner } from './HandoffHistoryTab';
 
+function restorationBanner(message: string, warning: boolean, keys: string[]): StatusBanner {
+  return {
+    appearance: warning || keys.length ? 'warning' : 'success',
+    message: keys.length
+      ? `${message} Could not confirm restoration comments on ${keys.join(', ')}. Check Jira before adding a comment.`
+      : message,
+  };
+}
+
 export interface ActiveHandoffBannerEntry {
   plan: ExecutedHandoffPlan;
   daysUntilReturn: number | null;
@@ -111,19 +120,12 @@ export function useHistoryLifecycle({
         planId: welcomeBackDiff.planId,
         issueKeys: welcomeBackDiff.tickets.filter((ticket) => ticket.canReclaim).map((ticket) => ticket.issueKey),
       });
-      if (res.failedKeys.length > 0) {
-        setReclaimBanner({
-          appearance: 'warning',
-          message: `Reclaimed ${res.reclaimedKeys.length} ticket(s) (${res.reclaimedKeys.join(', ') || 'none'}), but ${res.failedKeys.length} ticket(s) failed (${res.failedKeys.join(', ')}). Review the remaining tickets and retry.`,
-        });
-      } else {
-        setReclaimBanner({
-          appearance: 'success',
-          message: welcomeBackDiff.canComplete
-            ? 'Marked the handoff complete.'
-            : `Reclaimed ${res.reclaimedKeys.length} open ticket(s) (${res.reclaimedKeys.join(', ') || 'none'}).`,
-        });
-      }
+      const message = res.failedKeys.length
+        ? `Reclaimed ${res.reclaimedKeys.length} ticket(s). Review and retry failed tickets: ${res.failedKeys.join(', ')}.`
+        : welcomeBackDiff.canComplete
+          ? 'Marked the handoff complete.'
+          : `Reclaimed ${res.reclaimedKeys.length} open ticket(s) (${res.reclaimedKeys.join(', ') || 'none'}).`;
+      setReclaimBanner(restorationBanner(message, res.failedKeys.length > 0, res.unconfirmedCommentKeys));
       setWelcomeBackDiff(null);
       await refreshHistory();
       if (targetPlan) {
@@ -147,22 +149,11 @@ export function useHistoryLifecycle({
         planId: targetPlan.id,
         issueKeys: remainingRollbackKeys(targetPlan),
       });
-      if (res.partial && !res.failedKeys.length) {
-        setRollbackBanner({
-          appearance: 'warning',
-          message: `Restored ${res.revertedKeys.length} confirmed ticket(s). Other tickets remain on this plan.`,
-        });
-      } else if (res.failedKeys.length > 0) {
-        setRollbackBanner({
-          appearance: 'warning',
-          message: `Restored the previous Jira assignee for ${res.revertedKeys.length} ticket(s) (${res.revertedKeys.join(', ') || 'none'}). Failed to restore ${res.failedKeys.length} (${res.failedKeys.map((f) => f.issueKey).join(', ')}).`,
-        });
-      } else {
-        setRollbackBanner({
-          appearance: 'success',
-          message: `Restored the previous Jira assignee for ${res.revertedKeys.length} ticket(s) (${res.revertedKeys.join(', ') || 'none'}).`,
-        });
-      }
+      const restored = `Restored the previous Jira assignee for ${res.revertedKeys.length} ticket(s) (${res.revertedKeys.join(', ') || 'none'}).`;
+      const detail = res.failedKeys.length
+        ? ` Failed to restore ${res.failedKeys.map(f => f.issueKey).join(', ')}.`
+        : res.partial ? ' Other tickets remain on this plan.' : '';
+      setRollbackBanner(restorationBanner(restored + detail, res.partial, res.unconfirmedCommentKeys));
       setRollbackTargetPlan(null);
       await refreshHistory();
       onAfterPlanMutation?.(targetPlan);

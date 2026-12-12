@@ -226,6 +226,7 @@ export interface AcknowledgeHandoffResult {
 export interface RollbackResult {
   planId: string;
   revertedKeys: string[];
+  unconfirmedCommentKeys: string[];
   failedKeys: Array<{ issueKey: string; error: string }>;
   rolledBackAt: string;
   rolledBackByDisplayName: string;
@@ -321,6 +322,7 @@ export interface WelcomeBackDiff {
 export interface ReclaimResult {
   planId: string;
   reclaimedKeys: string[];
+  unconfirmedCommentKeys: string[];
   failedKeys: string[];
   reclaimedAt: string;
 }

@@ -72,7 +72,11 @@ const mockApi = vi.hoisted(() => ({
 
 vi.mock('@forge/kvs', () => ({ kvs: mockKvs, WhereConditions: mockWhereConditions }));
 vi.mock('@forge/teamwork-graph', () => ({ graph: mockGraph, types: {} }));
-vi.mock('../src/engine/historyStore', () => mockHistory);
+vi.mock('../src/engine/historyStore', () => ({
+  ...mockHistory,
+  readQueuedPlans: async (ids: string[]) =>
+    (await Promise.all(ids.map(id => mockHistory.getHandoffPlanById(id)))).filter(Boolean),
+}));
 vi.mock('@forge/api', () => ({ default: mockApi, getAppContext: mockApi.getAppContext }));
 
 import {
@@ -465,6 +469,34 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     } finally {
       clock.mockRestore();
       warn.mockRestore();
+    }
+  });
+
+  it('preserves the queue on storage failure and uploads once after two missing reads', async () => {
+    const connectionId = 'conn-recovery';
+    const plan = makePlan({ id: 'recover' });
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      await onTwgConnectionChangeHandler({ action: 'CREATED', connectionId });
+      const [{ task }] = mockGraph.scheduleOrUpdateTask.mock.calls[0];
+      mockKvs.store.set(`baton:twg-change:${start}:1`, plan.id);
+      mockHistory.getHandoffPlanById.mockRejectedValueOnce(new Error('Storage unavailable'))
+        .mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined).mockResolvedValueOnce(plan);
+      mockGraph.setObjects.mockResolvedValueOnce({ success: true, results: { accepted: [{ id: plan.id }] } });
+      for (const minutes of [0, 1, 6, 16, 30]) {
+        clock.mockReturnValue(start + minutes * 60_000);
+        expect(await runTwgSyncTask({
+          connectionId, taskId: task.taskId, scanId: String(minutes), taskExecutionId: String(minutes),
+        })).toEqual({ success: minutes >= 16 });
+        if (!minutes) expect([...mockKvs.store.values()]).toContainEqual({
+          planId: plan.id, dueAt: start, readRetries: 0,
+        });
+      }
+      expect(mockGraph.setObjects).toHaveBeenCalledOnce();
+      expect([...mockKvs.store.keys()].some(key => /:queue:|:missing:/.test(key))).toBe(false);
+    } finally {
+      clock.mockRestore();
     }
   });
 

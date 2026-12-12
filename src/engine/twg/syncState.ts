@@ -12,6 +12,7 @@ export interface TwgSyncTask {
   scheduled?: boolean;
   completedScanId?: string;
   backfilledSchema?: number;
+  indexesRepaired?: boolean;
 }
 
 export function connectionSyncKey(connectionId: string) {

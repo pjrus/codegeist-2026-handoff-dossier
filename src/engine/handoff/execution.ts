@@ -74,7 +74,7 @@ export async function executeSingleTicketHandoff(params: TicketAssignmentSelecti
     hasTribalKnowledgeGap: hasTribalKnowledgeGap(issue, linkedPages.length),
     recommendedReplacements: [],
   };
-  const ticket = planTicket(analyzed, outgoingUser, params, targetName, params);
+  const ticket = planTicket(analyzed, outgoingUser, params, targetName);
   const plan = createPendingPlan({
     executor, outgoingUser, siteBaseUrl, projectKey: issue.projectKey, planned: [ticket],
     input: { ...params, outgoingAccountId: outgoingUser.accountId, assignments: [params] },
@@ -173,7 +173,7 @@ export async function executeBatchHandoff(
       };
     }
     const targetName = teammateById.get(selection.newAssigneeAccountId)?.displayName ?? selection.newAssigneeAccountId;
-    return planTicket(ticket, preview.outgoingUser, selection, targetName, input);
+    return planTicket(ticket, preview.outgoingUser, selection, targetName);
   });
   if (!planned.some((ticket) => !ticket.finished)) {
     throw new Error('No selected open tickets remain to hand off. Refresh the preview and try again.');
@@ -251,7 +251,9 @@ async function executePendingTicket(plan: ExecutedHandoffPlan, initial: PendingH
         await saveExecutionTicket(plan.id, ticket);
         try {
           const notes = plan.notes?.trim();
-          const text = [ticket.brief, ...(notes ? [`Manager Notes: ${notes}`] : []), marker].join('\n\n');
+          // Pending plans created before date redaction already contain a rendered brief.
+          const brief = ticket.brief.replace(/^(?:Leave Window|Leave Start|Expected Return): .*\n/gm, '');
+          const text = [brief, ...(notes ? [`Manager Notes: ${notes}`] : []), marker].join('\n\n');
           await postJiraComment(ticket.issueKey, text);
           ticket.commentPosted = true;
         } catch (err) {
