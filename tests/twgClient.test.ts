@@ -441,6 +441,33 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     }
   });
 
+  it('backs off missing plan reads and stops after three retries', async () => {
+    const connectionId = 'conn-missing';
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await onTwgConnectionChangeHandler({ action: 'CREATED', connectionId });
+      const [{ task }] = mockGraph.scheduleOrUpdateTask.mock.calls[0];
+      mockKvs.store.set(`baton:twg-change:${start}:1`, 'gone');
+      mockHistory.getHandoffPlanById.mockResolvedValue(undefined);
+      for (const [minutes, reads] of [[0, 1], [5, 2], [10, 2], [15, 3], [30, 3], [35, 4], [60, 4]]) {
+        clock.mockReturnValue(start + minutes * 60_000);
+        expect(await runTwgSyncTask({
+          connectionId, taskId: task.taskId, scanId: String(minutes), taskExecutionId: String(minutes),
+        })).toEqual({ success: ![0, 5, 15, 35].includes(minutes) });
+        expect(mockHistory.getHandoffPlanById).toHaveBeenCalledTimes(reads);
+      }
+      const keys = [...mockKvs.store.keys()];
+      expect(keys.some(key => key.includes(':queue:'))).toBe(false);
+      expect(keys.some(key => key.endsWith(':missing:gone'))).toBe(true);
+      expect(warn).toHaveBeenCalledOnce();
+    } finally {
+      clock.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
   it('retries a rejected status update without repeating the completed scan', async () => {
     const connectionId = 'conn-status';
     await onTwgConnectionChangeHandler({ action: 'CREATED', connectionId });
@@ -505,7 +532,7 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     }));
     expect(mockHistory.queryHandoffPlans).toHaveBeenCalledOnce();
     expect([...mockKvs.store.values()]).toContainEqual({
-      planId: 'missing-plan', dueAt: expect.any(Number),
+      planId: 'missing-plan', dueAt: expect.any(Number), readRetries: 1,
     });
   });
 

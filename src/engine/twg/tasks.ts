@@ -53,10 +53,24 @@ async function syncQueuedPlans(connectionId: string) {
   const page = await kvs.query().where('key', WhereConditions.beginsWith(twgQueuePrefix(connectionId)))
     .limit(50).getMany<QueuedTwgPlan>();
   const due = page.results.filter((entry) => entry.value.dueAt <= Date.now());
-  const ids = [...new Set(due.map((entry) => entry.value.planId))];
+  const retries = new Map<string, number>();
+  for (const { value } of due) {
+    retries.set(value.planId, Math.max(retries.get(value.planId) ?? 0, value.readRetries ?? 0));
+  }
+  const ids = [...retries.keys()];
   const plans = await mapWithConcurrency(ids, 6, async (planId) => {
     const plan = await getHandoffPlanById(planId);
-    if (!plan) await queueTwgPlan(connectionId, planId, Date.now() + 5 * 60_000, 'read-retry');
+    if (plan) return plan;
+    const attempts = retries.get(planId) ?? 0;
+    if (attempts < 3) {
+      const dueAt = Date.now() + 5 * 60_000 * 2 ** attempts;
+      await queueTwgPlan(connectionId, planId, dueAt, 'read-retry', attempts + 1);
+    } else {
+      await kvs.set(`${connectionSyncKey(connectionId)}:missing:${planId}`, {
+        planId, attempts, recordedAt: Date.now(),
+      }, { ttl: { value: 30, unit: 'DAYS' } });
+      console.warn('Baton: quarantined a missing Teamwork Graph plan after three retries');
+    }
     return plan;
   });
   const result = await ingestHandoffPlansToTeamworkGraph(

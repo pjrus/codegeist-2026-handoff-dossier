@@ -8,6 +8,9 @@
     "test": "vitest run",
     "lint": "forge lint"
   },
+  "engines": {
+    "node": "24.x"
+  },
   "dependencies": {
     "@forge/api": "^8.6.0",
     "@forge/bridge": "^7.5.0",
