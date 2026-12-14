@@ -123,7 +123,8 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
 
   const handleAskRovo = async () => {
     if (!data) return;
-    const prompt = `Summarize the key operational context and handoff risks on Confluence page "${data.title}" (Bus Factor: ${data.busFactor}, last updated ${data.daysSinceUpdated}d ago) and list what a backup owner needs to verify before taking over.`;
+    const freshness = data.daysSinceUpdated === null ? 'last update unknown' : `last updated ${data.daysSinceUpdated}d ago`;
+    const prompt = `Summarize the key operational context and handoff risks on Confluence page "${data.title}" (Bus Factor: ${data.busFactor ?? 'unknown'}, ${freshness}) and list what a backup owner needs to verify before taking over.`;
     const opened = await openBatonRovoAgent(prompt);
     if (!opened) setRovoFallbackPrompt(prompt);
   };
@@ -167,13 +168,13 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
           <Stack space="space.050">
             <Heading as="h4">Baton Page Continuity</Heading>
             <Inline space="space.100" alignBlock="center">
-              <Lozenge appearance={data.isSoloMaintained ? 'removed' : 'success'} isBold>
-                {data.isSoloMaintained
+              <Lozenge appearance={data.busFactor === null ? 'default' : data.isSoloMaintained ? 'removed' : 'success'} isBold>
+                {data.busFactor === null ? 'Bus Factor unknown' : data.isSoloMaintained
                   ? 'Bus Factor: 1 · Solo-Maintained'
                   : `Bus Factor: ${data.busFactor} · Resilient`}
               </Lozenge>
               <Lozenge appearance={data.isStale ? 'moved' : 'default'}>
-                {data.daysSinceUpdated === 0
+                {data.daysSinceUpdated === null ? 'Update date unknown' : data.daysSinceUpdated === 0
                   ? 'Updated today'
                   : data.isStale
                     ? `Stale · ${data.daysSinceUpdated}d ago`
@@ -183,6 +184,11 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
           </Stack>
         </Inline>
 
+        {(data.busFactor === null || data.daysSinceUpdated === null) && (
+          <SectionMessage appearance="warning" title="Page history is incomplete">
+            <Text>Check Confluence history before assessing ownership or freshness.</Text>
+          </SectionMessage>
+        )}
         {data.isSoloMaintained ? (
           <SectionMessage appearance="warning" title="Single Point of Failure Detected">
             <Text>
@@ -195,7 +201,7 @@ export const ConfluenceBylinePanel: React.FC<ConfluenceBylinePanelProps> = ({ pa
         {/* Contributors */}
         <Box xcss={cardRowStyle}>
           <Stack space="space.100">
-            <Strong>{`Page Contributors (${data.contributors.length})`}</Strong>
+            <Strong>{`Page Contributors (${data.busFactor ?? 'unknown'})`}</Strong>
             <TagGroup>
               {data.contributors.map((c) => (
                 <Tag

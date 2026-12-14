@@ -150,7 +150,6 @@ import {
   getProjectId,
   fetchOpenIssuesForUser,
   hasHandoffComment,
-  verifyAssignmentChange,
   fetchJiraCommentsSince,
   fetchLatestJiraComment,
   linkConfluencePageToJiraIssue,
@@ -208,6 +207,20 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
   beforeEach(() => {
     kvsStore.clear();
     vi.clearAllMocks();
+  });
+
+  it('follows the numeric issue pointer after a move and rejects a recycled key', async () => {
+    const plan = makePlan('moved', '2026-12-01T00:00:00Z');
+    plan.tickets[0].issueId = '101';
+    await saveHandoffPlan(plan);
+    await saveExecutionTicket(plan.id, { ...plan.tickets[0], brief: '' }, true);
+    expect((await findLatestActivePlanForIssue('OPS-9', '101'))?.id).toBe(plan.id);
+    expect(await findLatestActivePlanForIssue('REL-1', '999')).toBeUndefined();
+    const next = { ...plan.tickets[0], issueKey: 'OPS-9', brief: '' };
+    await saveExecutionTicket('next', next, true);
+    await restorePreviousIssuePlan('next', 'OPS-9', plan.id, 'acc-maya', '101');
+    expect(await getActiveIssuePlanId('OPS-9', '101')).toBe(plan.id);
+    expect(await wasNestedHandoffRestored('next', 'OPS-9')).toBe(true);
   });
 
   it('returns a nested issue to its earlier active plan and records the restoration', async () => {
@@ -619,19 +632,23 @@ describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {
     vi.clearAllMocks();
   });
 
-  it('checks the newest assignee change, including the actor and time', async () => {
-    const verify = () => verifyAssignmentChange('REL-1', 'a', 'b', 'executor', '2026-12-01T00:00:00Z');
-    const page = (accountId: string, startAt: number, created = '2026-12-01T00:00:01Z') => ({
-      ok: true, json: async () => ({ startAt, total: 2, values: [
-        { author: { accountId }, created, items: [{ fieldId: 'assignee', from: 'a', to: 'b' }] },
-      ] }),
-    });
-    mockRequestJira.mockResolvedValueOnce(page('executor', 0)).mockResolvedValueOnce(page('other', 1));
-    expect(await verify()).toBe(false);
-    mockRequestJira.mockResolvedValueOnce(page('other', 0)).mockResolvedValueOnce(page('executor', 1));
-    expect(await verify()).toBe(true);
-    mockRequestJira.mockResolvedValueOnce(page('other', 0)).mockResolvedValueOnce(page('executor', 1, '2026-11-30'));
-    expect(await verify()).toBe(false);
+  it('looks up moved issues by numeric ID alongside key-only legacy tickets', async () => {
+    mockRequestJira.mockResolvedValueOnce({ ok: true, json: async () => ({ issues: [] }) });
+    await fetchIssuesByKeys(['101', 'REL-2']);
+    expect(JSON.parse(mockRequestJira.mock.calls[0][1].body).jql).toBe('id in (101) OR key in ("REL-2")');
+  });
+
+  it('persists only successful Jira assignment responses before the verification read', async () => {
+    const onAccepted = vi.fn(async () => {});
+    const guard = { expectedAssigneeAccountId: 'a', requireOpen: true, onAccepted };
+    const current = { ok: true, json: async () => ({ fields: { assignee: { accountId: 'a' } } }) };
+    mockRequestJira.mockResolvedValueOnce(current).mockRejectedValueOnce(new Error('lost response'));
+    await expect(reassignJiraIssue('101', 'b', guard)).rejects.toThrow('lost response');
+    expect(onAccepted).not.toHaveBeenCalled();
+    mockRequestJira.mockResolvedValueOnce(current).mockResolvedValueOnce({ ok: true })
+      .mockRejectedValueOnce(new Error('read failed'));
+    await expect(reassignJiraIssue('101', 'b', guard)).rejects.toThrow(/confirm/);
+    expect(onAccepted).toHaveBeenCalledOnce();
   });
 
   it('stops pagination before the deadline and never mistakes a partial read for an absent brief', async () => {

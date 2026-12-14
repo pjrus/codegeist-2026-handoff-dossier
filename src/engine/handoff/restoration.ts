@@ -1,5 +1,5 @@
+import { matchPlanIssues, restorationAccess } from './issueIdentity';
 import {
-  getActiveIssuePlanId,
   restorePreviousIssuePlan,
   wasNestedHandoffRestored,
   getHandoffPlanById,
@@ -21,7 +21,6 @@ import { ingestHandoffPlansToTeamworkGraph } from '../twgClient';
 import {
   ExecutedHandoffPlan,
   ExecutedTicketResult,
-  JiraIssueSnapshot,
   ReclaimResult,
   RollbackResult,
 } from '../types';
@@ -32,7 +31,7 @@ import { canStartHandoffWork } from './invocationBudget';
  * and records rollback metadata on the plan in Forge KVS.
  */
 async function restoreTicketAssignee(
-  planId: string,
+  plan: ExecutedHandoffPlan,
   ticket: ExecutedTicketResult,
   comment: string,
   openOnly = false
@@ -41,26 +40,35 @@ async function restoreTicketAssignee(
     throw new Error('This older plan did not record the original assignee. Verify Jira history and restore it in Jira.');
   }
   const issueKey = normalizeIssueKey(ticket.issueKey);
-  return withHandoffLock(`issue:${issueKey}`, async () => {
+  const planId = plan.id;
+  const reference = ticket.issueId ?? issueKey;
+  return withHandoffLock(`issue:${reference}`, async () => {
     if (ticket.previousPlanId && await wasNestedHandoffRestored(planId, issueKey)) return false;
-    if (await getActiveIssuePlanId(issueKey) !== planId) {
+    const access = await restorationAccess(plan, ticket);
+    if (access === 'blocked') {
       throw new Error('This plan no longer owns the active handoff. Verify the assignment in Jira.');
     }
-    const live = await fetchIssueAssignment(issueKey);
+    const live = await fetchIssueAssignment(reference);
+    if (access === 'manual') {
+      if (live.accountId !== ticket.previousAssigneeAccountId) {
+        throw new Error('Verify the original owner and restore this older handoff in Jira first.');
+      }
+      return false;
+    }
     if (openOnly && live.done) throw new Error('This issue was closed. Refresh the catch-up brief.');
     const restored = live.accountId === ticket.previousAssigneeAccountId && live.accountId !== ticket.newAssigneeAccountId;
     if (!restored && live.accountId !== ticket.newAssigneeAccountId) {
       throw new Error('The Jira assignee changed since this handoff. Review the issue in Jira.');
     }
-    if (!restored) await reassignJiraIssue(issueKey, ticket.previousAssigneeAccountId ?? null, {
+    if (!restored) await reassignJiraIssue(reference, ticket.previousAssigneeAccountId ?? null, {
       expectedAssigneeAccountId: live.accountId,
       requireOpen: openOnly,
     });
     if (ticket.previousPlanId) {
-      await restorePreviousIssuePlan(planId, issueKey, ticket.previousPlanId, ticket.previousAssigneeAccountId ?? null);
+      await restorePreviousIssuePlan(planId, issueKey, ticket.previousPlanId, ticket.previousAssigneeAccountId ?? null, ticket.issueId);
     }
     if (restored) return false;
-    return postJiraComment(issueKey, comment).then(() => true, () => false);
+    return postJiraComment(reference, comment).then(() => true, () => false);
   });
 }
 
@@ -109,7 +117,7 @@ async function performRollback(planId: string, issueKeys: string[]): Promise<Rol
         throw new Error('Baton paused before the time limit. Retry rollback to restore this issue.');
       }
       const commented = await restoreTicketAssignee(
-        plan.id,
+        plan,
         ticket,
         `[Baton Handoff Rolled Back]\nRestored the previous Jira assignee by ${currentUser.displayName} (Handoff Plan ${plan.id}).`
       );
@@ -211,17 +219,12 @@ async function performReclaim(params: { planId: string; issueKeys?: string[] }):
     ...(plan.reclaimedIssueKeys ?? []).map(normalizeIssueKey),
     ...(plan.rolledBackIssueKeys ?? []).map(normalizeIssueKey),
   ]);
-  const liveByKey = new Map<string, JiraIssueSnapshot>();
-
-  if (handedOffKeys.length > 0) {
-    const liveIssues = await fetchIssuesByKeys(handedOffKeys, {
-      includeRemoteLinks: false,
-      fields: ['status', 'assignee'],
-    });
-    for (const issue of liveIssues) {
-      liveByKey.set(normalizeIssueKey(issue.key), issue);
-    }
-  }
+  const planTicketByKey = new Map(plan.tickets.map(ticket => [normalizeIssueKey(ticket.issueKey), ticket]));
+  const reference = (key: string) => planTicketByKey.get(key)?.issueId ?? key;
+  const liveIssues = handedOffKeys.length ? await fetchIssuesByKeys(handedOffKeys.map(reference), {
+    includeRemoteLinks: false, fields: ['status', 'assignee'],
+  }) : [];
+  const liveByKey = matchPlanIssues(plan.tickets, liveIssues);
 
   // Jira search can lag behind a reopen. Confirm every indexed Done or missing issue
   // directly before excluding it from a plan's outstanding work.
@@ -231,17 +234,16 @@ async function performReclaim(params: { planId: string; issueKeys?: string[] }):
     return !issue || issue.statusCategory.toLowerCase() === 'done';
   });
   const verified = new Map(await mapWithConcurrency(keysToVerify, 4, async (key) => {
-    const issue = canStartHandoffWork() ? await fetchIssueAssignment(key).catch(() => undefined) : undefined;
+    const issue = canStartHandoffWork() ? await fetchIssueAssignment(reference(key)).catch(() => undefined) : undefined;
     return [key, issue] as const;
   }));
   const openKeys = remainingKeys.filter((key) => !verified.get(key)?.done);
 
   const requestedKeySet = params.issueKeys && new Set(params.issueKeys.map(normalizeIssueKey).filter(Boolean));
   const targetKeys = requestedKeySet
-    ? openKeys.filter((k) => requestedKeySet.has(k))
+    ? openKeys.filter(k => requestedKeySet.has(normalizeIssueKey(liveByKey.get(k)?.key ?? k)))
     : openKeys;
 
-  const planTicketByKey = new Map(plan.tickets.map((ticket) => [normalizeIssueKey(ticket.issueKey), ticket]));
   const reclaimedKeys: string[] = [];
   const unconfirmedCommentKeys: string[] = [];
   const failedKeys: string[] = [];
@@ -257,7 +259,7 @@ async function performReclaim(params: { planId: string; issueKeys?: string[] }):
         throw new Error('The original handoff ticket is unavailable.');
       }
       const commented = await restoreTicketAssignee(
-        plan.id,
+        plan,
         ticket,
         `[Baton Welcome Back]\nRestored the previous Jira assignee following their return (Handoff Plan ${plan.id}).`,
         true

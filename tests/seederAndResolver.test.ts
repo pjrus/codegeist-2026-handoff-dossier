@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 interface MockResolverRequest {
   payload?: Record<string, unknown>;
-  context?: { license?: { active: boolean } };
+  context?: { license?: { active?: boolean; isActive?: boolean } };
 }
 
 const definedResolvers = vi.hoisted(
@@ -181,6 +181,14 @@ describe('Forge resolver entrypoints (src/index.ts)', () => {
     const users = await listUsers({ payload: { projectKey: 'REL' } });
     expect(mockJiraHelpers.listAssignableUsers).toHaveBeenCalledWith('REL');
     expect(users).toEqual([{ accountId: 'acc-maya', displayName: 'Maya Chen' }]);
+  });
+
+  it.each(['active', 'isActive'])('checks both active and inactive Marketplace states via %s', async field => {
+    const list = definedResolvers.get('listUsers')!;
+    mockJiraHelpers.listAssignableUsers.mockResolvedValueOnce([]);
+    await expect(list({ context: { license: { [field]: true } } })).resolves.toEqual([]);
+    await expect(list({ context: { license: { [field]: false } } })).rejects.toThrow(/active Marketplace/);
+    expect(mockJiraHelpers.listAssignableUsers).toHaveBeenCalledOnce();
   });
 
   it('rejects an inactive Marketplace license before a resolver accesses Jira', async () => {

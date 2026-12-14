@@ -16,6 +16,17 @@ const mockHandoffService = vi.hoisted(() => ({
   publishDraftHandoffDossier: vi.fn(),
 }));
 
+const requests = vi.hoisted(() => new Map<string, string>());
+vi.mock('@forge/kvs', () => ({ kvs: {
+  get: async (key: string) => requests.get(key),
+  set: async (key: string, value: string) => requests.set(key, value),
+  delete: async (key: string) => requests.delete(key),
+} }));
+vi.mock('../src/engine/historyStore', () => ({
+  withHandoffLock: (_key: string, operation: () => Promise<unknown>) => operation(),
+}));
+beforeEach(() => requests.clear());
+
 const mockRequestJira = vi.hoisted(() => vi.fn());
 const mockRequestConfluence = vi.hoisted(() => vi.fn());
 const mockGetAppContext = vi.hoisted(() => vi.fn((): { license?: { active: boolean } } => ({})));
@@ -143,6 +154,12 @@ function makeAnalyzedTicket(overrides?: Partial<AnalyzedTicket>): AnalyzedTicket
 describe('Rovo & MCP action handlers (src/rovo/actions.ts)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('falls back to the installed license when the action context contains an empty license', async () => {
+    mockGetAppContext.mockReturnValueOnce({ license: { active: false } });
+    expect(await analyzeUserHandoffAction({}, { license: {} })).toMatchObject({ error: expect.stringContaining('active Marketplace license') });
+    expect(mockHandoffService.analyzeUserHandoff).not.toHaveBeenCalled();
   });
 
   it('uses the Forge runtime license when the action context omits it', async () => {
@@ -1074,6 +1091,23 @@ describe('gapRemediationService helpers (src/engine/gapRemediationService.ts)', 
     expect(commentText).toContain('Hi Alex Rivera');
   });
 
+  it('recovers an uncertain review POST by label and refuses duplicates during search lag', async () => {
+    const input = { projectKey: 'REL', pageId: '555', pageTitle: 'Runbook', pageUrl: '',
+      assigneeAccountId: 'maya', outgoingDisplayName: 'Alex' };
+    mockRequestJira.mockResolvedValueOnce({ ok: true, json: async () => ({ issueTypes: [] }) })
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ issues: [] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ issues: [{ key: 'REL-42' }] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ baseUrl: 'https://demo.atlassian.net' }) })
+      .mockResolvedValueOnce({ ok: true });
+    await expect(assignBackupDocReview(input)).rejects.toThrow(/unconfirmed/);
+    await expect(assignBackupDocReview(input)).rejects.toThrow(/matching review/);
+    expect(await assignBackupDocReview(input)).toMatchObject({ createdIssueKey: 'REL-42', success: true });
+    expect(mockRequestJira.mock.calls.filter(([path]) => path === '/rest/api/3/issue')).toHaveLength(1);
+    const label = JSON.parse(mockRequestJira.mock.calls[1][1].body).fields.labels[1];
+    expect(JSON.parse(mockRequestJira.mock.calls[3][1].body).jql).toContain(label);
+  });
+
   it('repairs a failed review link without creating a second Jira task', async () => {
     const site = { ok: true, json: async () => ({ baseUrl: 'https://demo.atlassian.net' }) };
     mockRequestJira
@@ -1144,7 +1178,7 @@ describe('gapRemediationService helpers (src/engine/gapRemediationService.ts)', 
     const [issuePath, issueInit] = mockRequestJira.mock.calls[1] as [string, { body: string }];
     expect(issuePath).toBe('/rest/api/3/issue');
     const issueBody = JSON.parse(issueInit.body) as { fields: { labels: string[] } };
-    expect(issueBody.fields.labels).toEqual(['baton-doc-backup-review']);
+    expect(issueBody.fields.labels).toEqual(['baton-doc-backup-review', expect.stringMatching(/^baton-request-/)]);
     expect(mockRequestJira.mock.calls[3][0]).toBe('/rest/api/3/issue/REL-305/remotelink');
   });
 

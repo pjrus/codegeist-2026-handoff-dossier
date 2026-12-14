@@ -73,10 +73,11 @@ export function getExecutionTicket(planId: string, issueKey: string) {
 
 export function saveExecutionTicket(planId: string, ticket: PendingHandoffTicket, claimIssue = false) {
   if (claimIssue) {
-    return kvs.transact()
+    const write = kvs.transact()
       .set(executionTicketKey(planId, ticket.issueKey), ticket)
-      .set(buildActiveIssueKey(ticket.issueKey), planId)
-      .execute();
+      .set(buildActiveIssueKey(ticket.issueKey), planId);
+    if (ticket.issueId) write.set(buildActiveIssueKey(ticket.issueId), planId);
+    return write.execute();
   }
   return kvs.set(executionTicketKey(planId, ticket.issueKey), ticket);
 }
@@ -387,24 +388,31 @@ export function wasNestedHandoffRestored(planId: string, key: string) {
   return kvs.get<boolean>(`baton:restored:${planId}:${normalizeIssueKey(key)}`);
 }
 
-export async function restorePreviousIssuePlan(planId: string, key: string, previousId: string, assignee: string | null) {
+export async function restorePreviousIssuePlan(planId: string, key: string, previousId: string, assignee: string | null, issueId?: string) {
   const previous = await indexedPlan(previousId);
   if (!previous) throw new Error('Unable to verify the previous handoff. Retry restoration.');
-  const issueKey = normalizeIssueKey(key);
+  const original = previous.tickets.find(t => issueId && t.issueId ? t.issueId === issueId : normalizeIssueKey(t.issueKey) === normalizeIssueKey(key));
+  if (!original) return;
+  const issueKey = normalizeIssueKey(original.issueKey);
   // The previous owner may still have other tickets waiting for batch resume.
   const ticket = previous.pendingExecution
     ? await getExecutionTicket(previousId, issueKey)
-    : previous.tickets.find(t => normalizeIssueKey(t.issueKey) === issueKey);
+    : original;
   if (!ticket?.reassigned || ticket.newAssigneeAccountId !== assignee || previous.rolledBackAt || previous.reclaimedAt ||
       [...(previous.reclaimedIssueKeys ?? []), ...(previous.rolledBackIssueKeys ?? [])]
         .some(k => normalizeIssueKey(k) === issueKey)) return;
-  await kvs.transact()
+  const write = kvs.transact()
     .set(buildActiveIssueKey(issueKey), previousId)
-    .set(`baton:restored:${planId}:${issueKey}`, true)
-    .execute();
+    .set(`baton:restored:${planId}:${normalizeIssueKey(key)}`, true);
+  if (issueId) write.set(buildActiveIssueKey(issueId), previousId);
+  await write.execute();
 }
 
-export function getActiveIssuePlanId(issueKey: string) {
+export async function getActiveIssuePlanId(issueKey: string, issueId?: string) {
+  if (issueId) {
+    const current = await kvs.get<string>(buildActiveIssueKey(issueId));
+    if (current) return current;
+  }
   return kvs.get<string>(buildActiveIssueKey(issueKey));
 }
 
@@ -522,24 +530,20 @@ export async function getHandoffPlanById(id: string): Promise<ExecutedHandoffPla
  * so non-handed-off Jira issues never scan KVS history on every issue view.
  */
 export async function findLatestActivePlanForIssue(
-  issueKey: string
+  issueKey: string, issueId?: string
 ): Promise<ExecutedHandoffPlan | undefined> {
   const normalizedKey = normalizeIssueKey(issueKey ?? '');
   if (!normalizedKey) return undefined;
 
   try {
-    const planId = (await kvs.get(buildActiveIssueKey(normalizedKey))) as string | undefined;
+    const planId = await getActiveIssuePlanId(normalizedKey, issueId);
     if (!planId) return undefined;
 
     const plan = await getHandoffPlanById(planId);
-    if (
-      plan &&
-      !plan.rolledBackAt &&
-      !plan.reclaimedAt &&
-      !(plan.reclaimedIssueKeys ?? []).some((k) => normalizeIssueKey(k) === normalizedKey) &&
-      !(plan.rolledBackIssueKeys ?? []).some((k) => normalizeIssueKey(k) === normalizedKey) &&
-      plan.tickets.some((t) => normalizeIssueKey(t.issueKey) === normalizedKey && t.reassigned)
-    ) {
+    const ticket = plan?.tickets.find(t => issueId && t.issueId ? t.issueId === issueId : normalizeIssueKey(t.issueKey) === normalizedKey);
+    if (plan && ticket?.reassigned && !plan.rolledBackAt && !plan.reclaimedAt &&
+        ![...(plan.reclaimedIssueKeys ?? []), ...(plan.rolledBackIssueKeys ?? [])]
+          .some(k => normalizeIssueKey(k) === normalizeIssueKey(ticket.issueKey))) {
       return plan;
     }
   } catch {

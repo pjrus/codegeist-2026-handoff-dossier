@@ -1,10 +1,13 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { kvs } from '@forge/kvs';
+import { withHandoffLock } from './historyStore';
 import {
   createConfluenceRunbookStub,
   fetchConfluencePageDetailsById,
 } from './confluenceClient';
 import {
   createBackupDocReviewJiraTask,
+  findReviewByRequest,
   fetchSingleIssue,
   getSiteBaseUrl,
   linkConfluencePageToJiraIssue,
@@ -12,7 +15,7 @@ import {
   postJiraComment,
   resolveAbsoluteSiteUrl,
 } from './jiraClient';
-import { mapWithConcurrency, normalizeIssueKey } from './queryUtils';
+import { assertSafeKey, jiraRejectedWrite, mapWithConcurrency, normalizeIssueKey } from './queryUtils';
 import {
   BulkDraftRunbooksResult,
   ConfluencePageContinuity,
@@ -162,7 +165,36 @@ export async function assignBackupDocReview(params: {
   outgoingDisplayName: string;
   notes?: string;
 }): Promise<GapRemediationResult> {
-  const created = await createBackupDocReviewJiraTask(params);
+  const project = assertSafeKey(params.projectKey.toUpperCase(), 'project');
+  if (!/^\d{1,20}$/.test(params.pageId)) throw new Error('Invalid Confluence page ID.');
+  const identity = JSON.stringify([project, params.pageId, params.assigneeAccountId]);
+  const taskKey = `baton:review:${createHash('sha256').update(identity).digest('hex')}`;
+  const created = await withHandoffLock(taskKey, async () => {
+    const previous = await kvs.get<string>(taskKey);
+    if (previous) {
+      const review = await findReviewByRequest(project, previous);
+      if (!review.done) {
+        // The remote link has a stable globalId. Repeating it repairs a lost
+        // response without creating a second review or exposing the page title.
+        const linkFailed = await linkConfluencePageToJiraIssue({
+          issueKey: review.key, pageId: params.pageId, pageTitle: 'Confluence documentation', pageUrl: '',
+        }).then(() => false, () => true);
+        return { key: review.key, linkFailed, recovered: true };
+      }
+    }
+    const requestLabel = `baton-request-${randomUUID()}`;
+    await kvs.set(taskKey, requestLabel);
+    try {
+      const result = await createBackupDocReviewJiraTask({ ...params, requestLabel });
+      return { ...result, recovered: false };
+    } catch (error) {
+      if (jiraRejectedWrite(error, true)) {
+        await kvs.delete(taskKey);
+        throw error;
+      }
+      throw new Error(`Review creation is unconfirmed. Check Jira for ${requestLabel}, then retry to recover the task.`, { cause: error });
+    }
+  });
   return {
     success: !created.linkFailed,
     action: 'backup_review',
@@ -172,7 +204,8 @@ export async function assignBackupDocReview(params: {
     pageTitle: params.pageTitle,
     pageUrl: params.pageUrl,
     message: created.linkFailed
-      ? `Created ${created.key}, but the Confluence link failed. Retry the link without creating another task.`
+      ? `Review ${created.key} exists, but the Confluence link failed. Retry the link without creating another task.`
+      : created.recovered ? `Reused open backup review ${created.key}.`
       : `Created backup review task ${created.key} for "${params.pageTitle}".`,
   };
 }
@@ -196,9 +229,9 @@ export async function getConfluencePageContinuity(
 
   const lastMs = page.lastUpdated ? new Date(page.lastUpdated).getTime() : NaN;
   const daysSinceUpdated = Number.isNaN(lastMs)
-    ? 0
+    ? null
     : Math.max(0, Math.floor((Date.now() - lastMs) / (1000 * 60 * 60 * 24)));
-  const busFactor = Math.max(1, page.contributors.length);
+  const busFactor = page.contributors.length || null;
 
   return {
     pageId: page.pageId,
@@ -207,9 +240,9 @@ export async function getConfluencePageContinuity(
     url: page.url,
     lastUpdated: page.lastUpdated,
     daysSinceUpdated,
-    isStale: daysSinceUpdated >= 60,
+    isStale: daysSinceUpdated === null ? null : daysSinceUpdated >= 60,
     busFactor,
-    isSoloMaintained: busFactor <= 1,
+    isSoloMaintained: busFactor === null ? null : busFactor === 1,
     contributors: page.contributors,
     projects,
   };

@@ -347,7 +347,7 @@ export async function createContinuityGapMitigationTask(
       descriptionLines,
       requestLabel,
     }).catch(async (error: unknown) => {
-      if (jiraRejectedWrite(error) || (error as { status?: number } | null)?.status === 429) {
+      if (jiraRejectedWrite(error, true)) {
         if (saved === undefined) await kvs.delete(taskKey);
         else await kvs.set(taskKey, saved);
         throw error;

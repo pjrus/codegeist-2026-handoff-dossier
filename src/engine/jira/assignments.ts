@@ -2,6 +2,7 @@ import api, { route } from '@forge/api';
 import { assertSafeKey } from '../queryUtils';
 
 export async function fetchIssueAssignment(issueKey: string): Promise<{
+  issueId?: string;
   accountId: string | null;
   done: boolean;
 }> {
@@ -12,51 +13,21 @@ export async function fetchIssueAssignment(issueKey: string): Promise<{
       status: res.status,
     });
   }
-  const { fields } = (await res.json()) as {
+  const { fields, id } = (await res.json()) as {
+    id?: string;
     fields: { assignee?: { accountId?: string } | null; status?: { statusCategory?: { key?: string } } };
   };
   return {
+    issueId: id,
     accountId: fields.assignee?.accountId ?? null,
     done: fields.status?.statusCategory?.key?.toLowerCase() === 'done',
   };
 }
 
-// Jira returns changes oldest first. Inspect the last page and fail closed if
-// the transition isn't visible, the page shifted, or another actor made it.
-export async function verifyAssignmentChange(
-  issueKey: string, from: string | null, to: string, executor: string, startedAt: string
-): Promise<boolean> {
-  const key = assertSafeKey(issueKey, 'Jira issue key');
-  type Change = {
-    created?: string;
-    author?: { accountId?: string };
-    items?: { fieldId?: string; field?: string; from?: string | null; to?: string }[];
-  };
-  async function readPage(startAt: number) {
-    const res = await api.asUser().requestJira(
-      route`/rest/api/3/issue/${key}/changelog?startAt=${startAt}&maxResults=100`
-    );
-    if (!res.ok) throw new Error('Could not verify Jira assignment history.');
-    return await res.json() as { total: number; values: Change[]; startAt: number };
-  }
-  const first = await readPage(0);
-  if (!first.values.length) return false;
-  const page = first.total > first.values.length ? await readPage(first.total - first.values.length) : first;
-  if (page.startAt + page.values.length !== page.total) return false;
-  for (const change of page.values.reverse()) {
-    const item = change.items?.find(i => (i.fieldId ?? i.field) === 'assignee');
-    if (!item) continue;
-    const elapsed = Date.parse(change.created ?? '') - Date.parse(startedAt);
-    return elapsed >= 0 && elapsed <= 60_000 && change.author?.accountId === executor &&
-      item.from === from && item.to === to;
-  }
-  return false;
-}
-
 export async function reassignJiraIssue(
   issueKey: string,
   newAssigneeAccountId: string | null,
-  guard?: { expectedAssigneeAccountId: string | null; requireOpen: boolean }
+  guard?: { expectedAssigneeAccountId: string | null; requireOpen: boolean; onAccepted?: () => Promise<void> }
 ): Promise<void> {
   const safeKey = assertSafeKey(issueKey, 'Jira issue key');
   if (guard) {
@@ -79,6 +50,12 @@ export async function reassignJiraIssue(
     });
   }
   if (guard) {
+    // A storage failure after a successful PUT must never look like a Jira rejection.
+    try {
+      await guard.onAccepted?.();
+    } catch (cause) {
+      throw new Error('Jira accepted the assignment but Baton could not save the confirmation.', { cause });
+    }
     // The Jira write is unconditional. Verify the resulting assignee before callers record
     // a handoff or post a comment. Treat an unavailable confirmation as an uncertain write.
     const confirmed = await fetchIssueAssignment(safeKey).catch((cause: unknown) => {

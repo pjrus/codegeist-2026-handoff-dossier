@@ -40,10 +40,16 @@ export function canUserViewPlan(
 }
 
 async function readVisibleKeys(plans: ExecutedHandoffPlan[]) {
-  const keys = plans.flatMap(plan => plan.pendingExecution ? [] : plan.tickets.map(ticket => ticket.issueKey));
-  if (!keys.length) return new Set<string>();
+  const keys = plans.flatMap(plan => plan.pendingExecution ? [] : plan.tickets.map(ticket => ticket.issueId ?? ticket.issueKey));
+  if (!keys.length) return new Map<string, string>();
   const issues = await fetchIssuesByKeys([...new Set(keys)], { fields: ['status'], strict: true });
-  return new Set(issues.map(issue => normalizeIssueKey(issue.key)));
+  const visible = new Map<string, string>();
+  for (const issue of issues) {
+    const key = normalizeIssueKey(issue.key);
+    visible.set(key, key);
+    if (issue.id) visible.set(issue.id, key);
+  }
+  return visible;
 }
 
 /**
@@ -59,19 +65,23 @@ export async function redactPlanForViewer(
 function projectVisiblePlan(
   plan: ExecutedHandoffPlan,
   userAccountId: string,
-  visibleKeys: Set<string>
+  visibleKeys: Map<string, string>
 ): ExecutedHandoffPlan {
   if (plan.pendingExecution) {
     return { ...plan, pendingExecution: undefined, executionPending: true, notes: undefined, tickets: [] };
   }
   const participant = isPlanParticipant(plan, userAccountId);
-  const tickets = plan.tickets.filter((ticket) => visibleKeys.has(normalizeIssueKey(ticket.issueKey)))
-    .map((ticket) => participant ? { ...ticket, previousPlanId: undefined } : {
+  const visibleTickets = plan.tickets.filter(ticket => visibleKeys.has(ticket.issueId ?? normalizeIssueKey(ticket.issueKey)));
+  const visiblePlanKeys = new Set(visibleTickets.map(ticket => normalizeIssueKey(ticket.issueKey)));
+  const tickets = visibleTickets.map(ticket => {
+    const currentIssueKey = visibleKeys.get(ticket.issueId ?? normalizeIssueKey(ticket.issueKey));
+    return {
       ...ticket,
-      summary: '(Restricted — participant view only)',
       previousPlanId: undefined,
-      previousAssigneeAccountId: undefined,
-    });
+      ...(currentIssueKey !== ticket.issueKey ? { currentIssueKey } : {}),
+      ...(participant ? {} : { summary: '(Restricted — participant view only)', previousAssigneeAccountId: undefined }),
+    };
+  });
   return {
     ...plan,
     pendingDossierSpaceId: undefined,
@@ -87,10 +97,10 @@ function projectVisiblePlan(
     tribalKnowledgeGapCount: tickets.length === plan.tickets.length ? plan.tribalKnowledgeGapCount
       : tickets.every(ticket => ticket.hasTribalKnowledgeGap !== undefined)
         ? tickets.filter(ticket => ticket.hasTribalKnowledgeGap).length : null,
-    reclaimedIssueKeys: plan.reclaimedIssueKeys?.filter((key) => visibleKeys.has(normalizeIssueKey(key))),
-    rolledBackIssueKeys: plan.rolledBackIssueKeys?.filter((key) => visibleKeys.has(normalizeIssueKey(key))),
+    reclaimedIssueKeys: plan.reclaimedIssueKeys?.filter((key) => visiblePlanKeys.has(normalizeIssueKey(key))),
+    rolledBackIssueKeys: plan.rolledBackIssueKeys?.filter((key) => visiblePlanKeys.has(normalizeIssueKey(key))),
     acknowledgments: plan.acknowledgments && Object.fromEntries(
-      Object.entries(plan.acknowledgments).filter(([key]) => visibleKeys.has(normalizeIssueKey(key)))
+      Object.entries(plan.acknowledgments).filter(([key]) => visiblePlanKeys.has(normalizeIssueKey(key)))
     ),
   };
 }

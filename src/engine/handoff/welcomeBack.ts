@@ -1,7 +1,6 @@
 import {
   findLatestActivePlanForUser,
   queryHandoffPlans,
-  getActiveIssuePlanId,
   wasNestedHandoffRestored,
   getHandoffPlanById,
 } from '../historyStore';
@@ -14,12 +13,12 @@ import {
 import { mapWithConcurrency, normalizeIssueKey, normalizeProjectKey } from '../queryUtils';
 import {
   ExecutedHandoffPlan,
-  JiraIssueSnapshot,
   WelcomeBackDiff,
   WelcomeBackTicketDiff,
 } from '../types';
 import { isActiveHandoff } from '../scoring';
 import { canStartHandoffWork } from './invocationBudget';
+import { matchPlanIssues, restorationAccess } from './issueIdentity';
 import { canUserViewPlan } from './historyReads';
 
 export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDiff> {
@@ -75,16 +74,11 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
   const rolledBackSet = new Set((plan.rolledBackIssueKeys ?? []).map(normalizeIssueKey));
 
   // Batch-fetch all handed-off tickets in 1 JQL request (skipping unused `/remotelink` calls)
-  const liveByKey = new Map<string, JiraIssueSnapshot>();
-  if (handedOffTickets.length > 0) {
-    const liveIssues = await fetchIssuesByKeys(
-      handedOffTickets.map((t) => t.issueKey),
-      { fields: ['summary', 'status', 'assignee', 'comment'] }
-    );
-    for (const issue of liveIssues) {
-      liveByKey.set(normalizeIssueKey(issue.key), issue);
-    }
-  }
+  const liveIssues = handedOffTickets.length ? await fetchIssuesByKeys(
+    handedOffTickets.map(t => t.issueId ?? t.issueKey),
+    { fields: ['summary', 'status', 'assignee', 'comment'] }
+  ) : [];
+  const liveByKey = matchPlanIssues(handedOffTickets, liveIssues);
 
   const rows = await mapWithConcurrency(handedOffTickets, 4, async (t): Promise<WelcomeBackTicketDiff | undefined> => {
     const normKey = normalizeIssueKey(t.issueKey);
@@ -102,11 +96,13 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
     );
     const isDone = live.statusCategory.toLowerCase() === 'done';
     const currentAssignee = live.assignee?.accountId ?? null;
-    const canReclaim = !isDone && !plan.rolledBackAt && !alreadyReclaimed && !rolledBackSet.has(normKey) &&
-      t.previousAssigneeAccountId !== undefined &&
-      (currentAssignee === t.newAssigneeAccountId || currentAssignee === t.previousAssigneeAccountId) &&
-      (await getActiveIssuePlanId(normKey) === plan.id ||
-        Boolean(t.previousPlanId && await wasNestedHandoffRestored(plan.id, normKey)));
+    const outstanding = !isDone && !plan.rolledBackAt && !alreadyReclaimed && !rolledBackSet.has(normKey);
+    const access = outstanding && t.previousAssigneeAccountId !== undefined ? await restorationAccess(plan, t) : 'blocked';
+    const manualRestore = outstanding && (access === 'manual' || t.previousAssigneeAccountId === undefined);
+    const canReclaim = outstanding && t.previousAssigneeAccountId !== undefined &&
+      ((access === 'manual' && currentAssignee === t.previousAssigneeAccountId) ||
+       (access === 'current' && (currentAssignee === t.newAssigneeAccountId || currentAssignee === t.previousAssigneeAccountId)) ||
+       Boolean(t.previousPlanId && await wasNestedHandoffRestored(plan.id, normKey)));
     return {
       issueKey: live.key,
       summary: live.summary,
@@ -114,6 +110,7 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
       isDone,
       alreadyReclaimed,
       canReclaim,
+      manualRestore: manualRestore || undefined,
       currentAssigneeName: live.assignee?.displayName ?? 'Unassigned',
       commentsPartial: partial || undefined,
       newCommentsCount: newComments.length,

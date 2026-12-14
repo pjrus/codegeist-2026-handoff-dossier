@@ -7,7 +7,7 @@ export {
   countOpenWipByAssignee,
   fetchOpenIssuesForProject,
 } from './jira/issues';
-export { verifyAssignmentChange, fetchIssueAssignment, reassignJiraIssue } from './jira/assignments';
+export { fetchIssueAssignment, reassignJiraIssue } from './jira/assignments';
 export {
   getCurrentUser,
   getProjectId,
@@ -23,5 +23,6 @@ export {
   createContinuityGapJiraTask,
   linkConfluencePageToJiraIssue,
   createBackupDocReviewJiraTask,
+  findReviewByRequest,
 } from './jira/remediation';
 export { getSiteBaseUrl, getStudioUrl, resolveAbsoluteSiteUrl } from './jira/urls';

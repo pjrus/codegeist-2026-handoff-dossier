@@ -18,6 +18,7 @@ export function planTicket(
   newAssigneeDisplayName: string
 ): PendingHandoffTicket {
   return {
+    issueId: /^\d+$/.test(ticket.issue.id) ? ticket.issue.id : undefined,
     issueKey: normalizeIssueKey(ticket.issue.key),
     summary: ticket.issue.summary,
     riskScore: ticket.riskScore,
@@ -35,7 +36,7 @@ export function planTicket(
 }
 
 export function ticketResult(ticket: PendingHandoffTicket): ExecutedTicketResult {
-  const { brief, assignmentStarted, assignmentStartedAt, commentStarted, finished, ...result } = ticket;
+  const { brief, assignmentStarted, assignmentAccepted, commentStarted, finished, ...result } = ticket;
   return result;
 }
 

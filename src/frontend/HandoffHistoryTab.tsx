@@ -209,7 +209,7 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
                     </SectionMessage>
                   )}
                   {canManagePlan && plan.tickets.some((ticket) => ticket.assignmentUnverified) ? (
-                    <Text>Verify these assignments in Jira: {plan.tickets.filter((ticket) => ticket.assignmentUnverified).map((ticket) => ticket.issueKey).join(', ')}.</Text>
+                    <Text>Verify these assignments in Jira: {plan.tickets.filter((ticket) => ticket.assignmentUnverified).map((ticket) => ticket.currentIssueKey ?? ticket.issueKey).join(', ')}.</Text>
                   ) : null}
                   {isRolledBack && plan.rolledBackAt ? (
                     <Text>
@@ -221,7 +221,7 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
                       <Heading as="h3">Dossier tickets</Heading>
                       {plan.tickets.map((ticket) => (
                         <Inline key={ticket.issueKey} space="space.100">
-                          <Link href={`/browse/${ticket.issueKey}`} openNewTab>{ticket.issueKey}</Link>
+                          <Link href={`/browse/${ticket.currentIssueKey ?? ticket.issueKey}`} openNewTab>{ticket.currentIssueKey ?? ticket.issueKey}</Link>
                           <Text>{`${ticket.riskLevel} risk · ${ticket.reassigned ? ticket.newAssigneeDisplayName : 'Assignment unchanged'}`}</Text>
                         </Inline>
                       ))}
@@ -325,6 +325,13 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
                         <Text>{`Owner: ${t.currentAssigneeName}`}</Text>
                       </Inline>
                       <Text>{t.summary}</Text>
+                      {t.manualRestore && canReclaim && (
+                        <SectionMessage appearance="warning" title="Older handoff">
+                          <Text>{t.canReclaim
+                            ? 'The original owner is back in Jira. Reclaim will only record the restoration.'
+                            : 'Check Jira history and restore the original owner in Jira. Refresh this preview. Baton can record the change only if the original assignee was saved.'}</Text>
+                        </SectionMessage>
+                      )}
                       <Text>
                         {t.commentsPartial ? `Partial discussion · ${t.newCommentsCount} new comment(s) found. Check Jira for the full history.` : t.newCommentsCount > 0
                           ? `${t.newCommentsCount} new comment(s) — Latest: "${t.latestCommentExcerpt ?? ''}"`
@@ -382,7 +389,9 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
                 </SectionMessage>
                 <Text>
                   <Strong>Affected issues:</Strong>{' '}
-                  {remainingRollbackKeys.join(', ') || 'None'}
+                  {remainingRollbackKeys.map(key =>
+                    rollbackTargetPlan.tickets.find(ticket => ticket.issueKey === key)?.currentIssueKey ?? key
+                  ).join(', ') || 'None'}
                 </Text>
               </Stack>
             </ModalBody>

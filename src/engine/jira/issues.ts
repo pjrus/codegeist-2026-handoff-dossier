@@ -222,7 +222,12 @@ export async function fetchIssuesByKeys(
   // Jira JQL `key in (...)` handles up to 50 keys cleanly per batch
   for (let i = 0; i < uniqueSafeKeys.length; i += 50) {
     const chunk = uniqueSafeKeys.slice(i, i + 50);
-    const jql = `key in (${chunk.map((k) => `"${escapeQueryLiteral(k)}"`).join(', ')})`;
+    const ids = chunk.filter(k => /^\d+$/.test(k));
+    const keys = chunk.filter(k => !/^\d+$/.test(k));
+    const jql = [
+      ids.length ? `id in (${ids.join(', ')})` : '',
+      keys.length ? `key in (${keys.map(k => `"${escapeQueryLiteral(k)}"`).join(', ')})` : '',
+    ].filter(Boolean).join(' OR ');
     let nextPageToken: string | undefined;
     do {
       const res = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {

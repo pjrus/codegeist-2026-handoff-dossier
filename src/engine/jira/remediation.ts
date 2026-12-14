@@ -136,6 +136,22 @@ export async function linkConfluencePageToJiraIssue(params: {
   }
 }
 
+export async function findReviewByRequest(project: string, requestLabel: string) {
+  const jql = `project = "${assertSafeKey(project, 'project')}" AND labels = "baton-doc-backup-review" AND labels = "${escapeQueryLiteral(requestLabel)}"`;
+  const res = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jql, fields: ['status'], maxResults: 2 }),
+  });
+  if (!res.ok) throw new Error('Could not check the earlier review request. Retry later.');
+  const result = await res.json() as { issues?: { key: string; fields?: { status?: { statusCategory?: { key?: string } } } }[] };
+  if (result.issues?.length !== 1 || !result.issues[0].key) {
+    throw new Error(`Check Jira for the request label ${requestLabel}. Baton needs one matching review before it can continue.`);
+  }
+  const issue = result.issues[0];
+  return { key: issue.key, done: issue.fields?.status?.statusCategory?.key === 'done' };
+}
+
 export async function createBackupDocReviewJiraTask(params: {
   projectKey: string;
   pageId: string;
@@ -144,12 +160,13 @@ export async function createBackupDocReviewJiraTask(params: {
   assigneeAccountId: string;
   outgoingDisplayName: string;
   notes?: string;
+  requestLabel?: string;
 }): Promise<{ key: string; linkFailed?: boolean }> {
   const safeProject = assertSafeKey(params.projectKey, 'Jira project key');
   const issueTypeName = await resolveProjectIssueTypeName(safeProject);
   const descriptionLines = [
     `Backup documentation review requested via Baton — Knowledge Gap Remediation Workbench.`,
-    `Current sole editor: ${params.outgoingDisplayName}`,
+    `Review contact: ${params.outgoingDisplayName}`,
     'Open the linked Confluence page using your existing access.',
     '',
     `Action Items:`,
@@ -167,15 +184,15 @@ export async function createBackupDocReviewJiraTask(params: {
         issuetype: { name: issueTypeName },
         summary: '[Baton Doc Review] Co-own a Confluence page',
         assignee: params.assigneeAccountId ? { accountId: params.assigneeAccountId } : undefined,
-        labels: ['baton-doc-backup-review'],
+        labels: ['baton-doc-backup-review', ...(params.requestLabel ? [params.requestLabel] : [])],
         description: buildAdfDoc(descriptionLines),
       },
     }),
   });
 
   if (!res.ok) {
-    const msg = await res.text();
-    throw new Error(`Failed to create doc review task (${res.status}): ${msg.slice(0, 160)}`);
+    const msg = await res.text().catch(() => '');
+    throw Object.assign(new Error(`Failed to create doc review task (${res.status}): ${msg.slice(0, 160)}`), { status: res.status });
   }
 
   const created = (await res.json()) as { key?: string };

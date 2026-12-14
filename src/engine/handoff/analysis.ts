@@ -204,7 +204,7 @@ export async function getTicketContinuityBrief(
         outgoingAccountId
           ? fetchTeamworkGraphContext(outgoingAccountId)
           : Promise.resolve({ edges: [], connectedWorkItemCount: 0, connected: false }),
-        findLatestActivePlanForIssue(normalizedKey).catch(() => undefined),
+        findLatestActivePlanForIssue(normalizedKey, issue.id).catch(() => undefined),
       ]);
     teammates = fetchedTeammates;
     wipByAccountId = fetchedWip.partial ? undefined : fetchedWip.counts;
@@ -216,7 +216,7 @@ export async function getTicketContinuityBrief(
       issue.remoteConfluencePageIds.length > 0 && outgoingAccountId
         ? fetchConfluencePagesForUser(outgoingAccountId)
         : Promise.resolve({ available: true, pages: [] as ConfluencePageSnapshot[] }),
-      findLatestActivePlanForIssue(normalizedKey).catch(() => undefined),
+      findLatestActivePlanForIssue(normalizedKey, issue.id).catch(() => undefined),
     ]);
     confluenceResult = fetchedConfluence;
     activePlan = foundPlan;
@@ -262,11 +262,11 @@ export async function getTicketContinuityBrief(
   let activeHandoff: ActiveTicketHandoff | undefined;
   if (activePlan) {
     const ticketEntry = activePlan.tickets.find(
-      (t) => normalizeIssueKey(t.issueKey) === normalizedKey && t.reassigned
+      (t) => t.reassigned && (t.issueId ? t.issueId === issue.id : normalizeIssueKey(t.issueKey) === normalizedKey)
     );
     if (ticketEntry && ticketEntry.newAssigneeAccountId === issue.assignee?.accountId) {
       const ack =
-        activePlan.acknowledgments?.[normalizedKey] ??
+        activePlan.acknowledgments?.[normalizeIssueKey(ticketEntry.issueKey)] ??
         activePlan.acknowledgments?.[ticketEntry.issueKey];
       const viewerIsParticipant = isPlanParticipant(activePlan, currentUser.accountId);
       const canAcknowledge =

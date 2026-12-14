@@ -301,7 +301,6 @@ export async function fetchConfluencePageDetailsById(pageId: string): Promise<{
   if (!page) return null;
 
   const base = data._links?.base ?? '';
-  const history = (page.history ?? {}) as Record<string, unknown>;
   const version = (page.version ?? {}) as Record<string, unknown>;
   const space = (page.space ?? {}) as Record<string, unknown>;
   const links = (page._links ?? {}) as Record<string, unknown>;
@@ -312,7 +311,7 @@ export async function fetchConfluencePageDetailsById(pageId: string): Promise<{
     title: String(page.title ?? 'Untitled Page'),
     spaceKey: space.key ? String(space.key) : undefined,
     url: buildConfluenceUrl(base, String(links.webui ?? '')),
-    lastUpdated: String(version.when ?? history.createdDate ?? ''),
+    lastUpdated: String(version.when ?? ''),
     contributors,
   };
 }

@@ -88,7 +88,7 @@ export async function mapWithConcurrency<T, R>(
 }
 
 /** Jira failures that callers can handle without replaying the write. */
-export function jiraRejectedWrite(error: unknown): boolean {
+export function jiraRejectedWrite(error: unknown, includeRateLimit = false): boolean {
   const status = (error as { status?: number } | undefined)?.status;
-  return status !== undefined && [400, 401, 403, 404, 409, 422].includes(status);
+  return status !== undefined && ([400, 401, 403, 404, 409, 422].includes(status) || (includeRateLimit && status === 429));
 }

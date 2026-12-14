@@ -176,6 +176,8 @@ export interface ExecuteHandoffInput {
 }
 
 export interface ExecutedTicketResult {
+  issueId?: string;
+  currentIssueKey?: string;
   issueKey: string;
   summary: string;
   riskLevel: RiskLevel;
@@ -192,7 +194,7 @@ export interface ExecutedTicketResult {
 }
 
 export interface PendingHandoffTicket extends ExecutedTicketResult {
-  assignmentStartedAt?: string;
+  assignmentAccepted?: boolean;
   brief: string;
   assignmentStarted?: boolean;
   commentStarted?: boolean;
@@ -306,6 +308,7 @@ export interface WelcomeBackTicketDiff {
   isDone: boolean;
   alreadyReclaimed?: boolean;
   canReclaim: boolean;
+  manualRestore?: boolean;
   currentAssigneeName: string;
   commentsPartial?: boolean;
   newCommentsCount: number;
@@ -438,10 +441,10 @@ export interface ConfluencePageContinuity {
   spaceKey?: string;
   url: string;
   lastUpdated: string;
-  daysSinceUpdated: number;
-  isStale: boolean;
-  busFactor: number;
-  isSoloMaintained: boolean;
+  daysSinceUpdated: number | null;
+  isStale: boolean | null;
+  busFactor: number | null;
+  isSoloMaintained: boolean | null;
   contributors: ConfluencePageContributor[];
   projects: JiraProjectSummary[];
 }
