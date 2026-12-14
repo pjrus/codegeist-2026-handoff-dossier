@@ -20,12 +20,12 @@ import {
   Text,
 } from '@forge/react';
 import {
-  aggregateBackupCandidates,
   computeWalkAwayRiskScore,
   STRONG_BACKUP_SCORE_THRESHOLD,
 } from '../engine/scoring';
 import { BusFactorMemberRow, HandoffPreview } from '../engine/types';
 import { openBatonRovoAgent } from './rovoHelper';
+import { ConfluenceCoverageWarning } from './ConfluenceCoverageWarning';
 import { RovoFallbackModal } from './RovoFallbackModal';
 import {
   cardRowStyle,
@@ -104,14 +104,7 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
     if (!opened) setRovoFallbackOpen(true);
   };
 
-  // Aggregate ranked backup owners across all of the teammate's analyzed tickets
-  const rankedBackups = useMemo(() => {
-    if (!detail || detail.singleUserMode) return [];
-    return aggregateBackupCandidates(
-      detail.tickets.map((t) => t.recommendedReplacements),
-      5
-    );
-  }, [detail]);
+  const rankedBackups = useMemo(() => detail?.rankedBackups ?? [], [detail]);
 
   const effectiveMember = useMemo<BusFactorMemberRow>(() => {
     if (!detail) return member;
@@ -175,7 +168,7 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
     ],
   };
 
-  const ticketsRows = (detail?.tickets ?? []).slice(0, 15).map((t) => ({
+  const ticketsRows = (detail?.tickets ?? []).map((t) => ({
     key: t.issue.key,
     cells: [
       {
@@ -467,6 +460,16 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
           </SectionMessage>
         ) : detail ? (
           <Stack space="space.250">
+            {detail.truncated && (
+              <SectionMessage appearance="warning" title="This profile covers a subset of open tickets">
+                <Text>Choose a project to narrow the scan. Backup rankings cover the scanned tickets only.</Text>
+              </SectionMessage>
+            )}
+            {detail.uncheckedTicketCount ? (
+              <SectionMessage appearance="warning" title="Documentation checks are incomplete">
+                <Text>Jira could not verify documentation links on {detail.uncheckedTicketCount} ticket(s).</Text>
+              </SectionMessage>
+            ) : null}
             {/* Section 2: Top At-Risk Jira Commitments */}
             <Stack space="space.100">
               <Inline spread="space-between" alignBlock="center">
@@ -496,14 +499,14 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
               <Heading as="h3">
                 {`Solo-Maintained Confluence Pages (${detail.soloDocs.length})`}
               </Heading>
-              {detail.soloDocs.length === 0 ? (
+              {detail.confluencePartial && <ConfluenceCoverageWarning />}
+              {detail.soloDocs.length === 0 ? detail.confluencePartial ? null : (
                 <SectionMessage
                   appearance="success"
                   title="No solo-maintained Confluence pages"
                 >
                   <Text>
-                    Every Confluence page authored by {member.displayName} has at least one other
-                    contributor.
+                    Baton found no solo-maintained pages in the data it checked for {member.displayName}.
                   </Text>
                 </SectionMessage>
               ) : (
@@ -525,9 +528,8 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
                   title="No Multi-User Backup Candidates Available"
                 >
                   <Text>
-                    No eligible backup teammates with collaboration history were found in this
-                    scope. Invite teammates or pair on active tickets and Confluence docs to build
-                    redundancy.
+                    Baton found no single teammate eligible for every scanned ticket. Review individual
+                    tickets in the handoff matrix to split the work across backups.
                   </Text>
                 </SectionMessage>
               ) : (

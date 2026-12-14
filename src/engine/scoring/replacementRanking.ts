@@ -191,7 +191,9 @@ export function aggregateBackupCandidates(
     }
   }
 
+  // A whole-handoff backup must be eligible for every ticket in the scan.
   return Array.from(byId.values())
+    .filter(entry => entry.ticketMatches === perTicketCandidates.length)
     .map((entry) => ({
       accountId: entry.accountId,
       displayName: entry.displayName,

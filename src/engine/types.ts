@@ -1,3 +1,5 @@
+import type { AggregatedBackupCandidate } from './scoring';
+
 export const CONFLUENCE_PAGE_LIMIT = 50;
 
 export type RiskLevel = 'Critical' | 'High' | 'Medium' | 'Low';
@@ -135,6 +137,7 @@ export interface HandoffPreview {
   soloMaintainedDocCount: number;
   twgSignalCount: number;
   uncheckedTicketCount?: number;
+  rankedBackups?: AggregatedBackupCandidate[];
   twgPartial?: boolean;
   confluenceAvailable: boolean;
   confluencePartial?: boolean;

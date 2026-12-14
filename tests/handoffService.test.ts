@@ -516,6 +516,15 @@ describe('Handoff service orchestration', () => {
     expect(briefText).not.toContain('"old"');
   });
 
+  it('ranks eligible profile backups before truncating each project dropdown', async () => {
+    const others = Array.from({ length: 25 }, (_, i) => ({ accountId: 'other-' + i, displayName: 'Other ' + i }));
+    mockJira.listAssignableUsers.mockImplementation(async project => project === 'OPS' ? [alex, maya] : [alex, ...others, maya]);
+    mockJira.fetchOpenIssuesForUser.mockResolvedValueOnce({ issues: [makeIssue(), makeIssue({ key: 'OPS-1', projectKey: 'OPS' })] });
+    const preview = await analyzeUserHandoff(alex.accountId);
+    expect(preview.tickets.find(t => t.issue.projectKey === 'REL')?.recommendedReplacements).toHaveLength(20);
+    expect(preview.rankedBackups?.map(user => user.accountId)).toEqual([maya.accountId]);
+  });
+
   it('checks backup eligibility across every owned project and detects one active owner', async () => {
     const comments = [{ authorAccountId: maya.accountId, authorDisplayName: 'Maya', created: '2026-12-01', excerpt: 'Hi' }];
     mockJira.listAssignableUsers.mockImplementation(async project => project === 'OPS' ? [alex, sam] : [alex, maya, sam]);

@@ -12,6 +12,7 @@ import {
   assignableUsersByProject,
 } from '../jiraClient';
 import {
+  aggregateBackupCandidates,
   buildContinuityBriefText,
   buildProjectCollaboratorIndex,
   computeRiskScore,
@@ -102,7 +103,7 @@ export async function analyzeUserHandoff(
             twgEdges,
             wipByAccountId,
             outgoingAccountId,
-            { maxResults: MAX_RECOMMENDED_REPLACEMENTS, collaboratorIndex }
+            { collaboratorIndex }
           );
 
       return {
@@ -117,6 +118,15 @@ export async function analyzeUserHandoff(
       };
     })
     .sort((a, b) => b.riskScore - a.riskScore);
+
+  // Aggregate before trimming the dropdowns. An eligible cross-project backup
+  // can fall outside one ticket's top 20.
+  const rankedBackups = singleUserMode ? [] : aggregateBackupCandidates(
+    analyzedTickets.map(ticket => ticket.recommendedReplacements)
+  );
+  for (const ticket of analyzedTickets) {
+    ticket.recommendedReplacements = ticket.recommendedReplacements.slice(0, MAX_RECOMMENDED_REPLACEMENTS);
+  }
 
   const { gaps, soloDocs } = detectTribalKnowledgeGaps(
     analyzedTickets,
@@ -137,6 +147,7 @@ export async function analyzeUserHandoff(
     tribalKnowledgeGapCount: gaps.filter((g) => g.kind === 'undocumented_ticket').length,
     soloMaintainedDocCount: soloDocs.length,
     twgSignalCount: twgEdges.length + twgContext.connectedWorkItemCount,
+    rankedBackups,
     uncheckedTicketCount: issues.filter(issue => issue.docsChecked === false).length,
     twgPartial: !twgContext.connected || twgContext.partial,
     confluenceAvailable: confluenceResult.available,
