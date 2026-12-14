@@ -221,7 +221,7 @@ export const TribalGapsTab: React.FC<TribalGapsTabProps> = ({
 
         {/* Full-Width Remediation Table */}
         {gaps.length === 0 ? (
-          <SectionMessage appearance={preview.confluencePartial || preview.truncated ? 'information' : 'success'}
+          <SectionMessage appearance={preview.confluencePartial || preview.truncated || preview.uncheckedTicketCount ? 'information' : 'success'}
             title="No gaps found in the scanned work">
             <Text>Baton found no undocumented active or high-priority tickets or solo-maintained pages in the data it could check.</Text>
           </SectionMessage>

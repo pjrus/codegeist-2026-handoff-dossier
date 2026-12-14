@@ -1,5 +1,7 @@
 import {
   getActiveIssuePlanId,
+  restorePreviousIssuePlan,
+  wasNestedHandoffRestored,
   getHandoffPlanById,
   getRawHandoffPlanById,
   saveHandoffPlan,
@@ -40,22 +42,24 @@ async function restoreTicketAssignee(
   }
   const issueKey = normalizeIssueKey(ticket.issueKey);
   return withHandoffLock(`issue:${issueKey}`, async () => {
+    if (ticket.previousPlanId && await wasNestedHandoffRestored(planId, issueKey)) return false;
     if (await getActiveIssuePlanId(issueKey) !== planId) {
       throw new Error('This plan no longer owns the active handoff. Verify the assignment in Jira.');
     }
     const live = await fetchIssueAssignment(issueKey);
     if (openOnly && live.done) throw new Error('This issue was closed. Refresh the catch-up brief.');
-    if (live.accountId === ticket.previousAssigneeAccountId && live.accountId !== ticket.newAssigneeAccountId) {
-      // A previous attempt may have restored Jira before saving its result.
-      return false;
-    }
-    if (live.accountId !== ticket.newAssigneeAccountId) {
+    const restored = live.accountId === ticket.previousAssigneeAccountId && live.accountId !== ticket.newAssigneeAccountId;
+    if (!restored && live.accountId !== ticket.newAssigneeAccountId) {
       throw new Error('The Jira assignee changed since this handoff. Review the issue in Jira.');
     }
-    await reassignJiraIssue(issueKey, ticket.previousAssigneeAccountId ?? null, {
+    if (!restored) await reassignJiraIssue(issueKey, ticket.previousAssigneeAccountId ?? null, {
       expectedAssigneeAccountId: live.accountId,
       requireOpen: openOnly,
     });
+    if (ticket.previousPlanId) {
+      await restorePreviousIssuePlan(planId, issueKey, ticket.previousPlanId, ticket.previousAssigneeAccountId ?? null);
+    }
+    if (restored) return false;
     return postJiraComment(issueKey, comment).then(() => true, () => false);
   });
 }

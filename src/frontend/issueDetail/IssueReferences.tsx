@@ -59,9 +59,13 @@ export function IssueReferences({ analyzed, blockerLinks, onSelectIssue }: Issue
       <Box xcss={cardRowStyle}>
         <Stack space="space.100">
           <Heading as="h3">
-            {`Linked Confluence Documentation (${analyzed.linkedPages.length})`}
+            {analyzed.issue.docsChecked === false ? 'Linked Confluence Documentation' : `Linked Confluence Documentation (${analyzed.linkedPages.length})`}
           </Heading>
-          {analyzed.linkedPages.length === 0 ? (
+          {analyzed.issue.docsChecked === false ? (
+            <SectionMessage appearance="warning" title="Unable to verify documentation">
+              <Text>Check the links in Jira before creating a runbook.</Text>
+            </SectionMessage>
+          ) : analyzed.linkedPages.length === 0 ? (
             <SectionMessage
               appearance={analyzed.hasTribalKnowledgeGap ? 'warning' : 'information'}
               title={

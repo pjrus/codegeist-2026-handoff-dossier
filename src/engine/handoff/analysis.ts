@@ -6,8 +6,10 @@ import {
   countOpenWipByAssignee,
   fetchOpenIssuesForUser,
   fetchSingleIssue,
+  fetchLatestJiraComment,
   getCurrentUser,
   listAssignableUsers,
+  assignableUsersByProject,
 } from '../jiraClient';
 import {
   buildContinuityBriefText,
@@ -17,7 +19,7 @@ import {
   hasTribalKnowledgeGap,
   rankReplacementCandidates,
 } from '../scoring';
-import { mapWithConcurrency, normalizeIssueKey, normalizeProjectKey } from '../queryUtils';
+import { normalizeIssueKey, normalizeProjectKey } from '../queryUtils';
 import { fetchTeamworkGraphContext } from '../twgClient';
 import {
   ActiveTicketHandoff,
@@ -54,10 +56,9 @@ export async function analyzeUserHandoff(
   const wipByAccountId = workload.partial ? undefined : workload.counts;
   const { issues, truncated } = issueSearch;
   const twgEdges = twgContext.edges;
-  const candidateProjects = [...new Set(issues.map((issue) => issue.projectKey).filter(Boolean))];
-  const usersByProject = new Map(await mapWithConcurrency(candidateProjects, 4, async (key) => [
-    key, key === normalizedProjectKey ? teammates : await listAssignableUsers(key),
-  ] as const));
+  const usersByProject = await assignableUsersByProject(
+    new Set(issues.map(issue => issue.projectKey)), normalizedProjectKey, teammates
+  );
 
   const outgoingUser =
     teammates.find((u) => u.accountId === outgoingAccountId) ??
@@ -136,6 +137,7 @@ export async function analyzeUserHandoff(
     tribalKnowledgeGapCount: gaps.filter((g) => g.kind === 'undocumented_ticket').length,
     soloMaintainedDocCount: soloDocs.length,
     twgSignalCount: twgEdges.length + twgContext.connectedWorkItemCount,
+    uncheckedTicketCount: issues.filter(issue => issue.docsChecked === false).length,
     twgPartial: !twgContext.connected || twgContext.partial,
     confluenceAvailable: confluenceResult.available,
     confluencePartial: !confluenceResult.available || confluenceResult.truncated || undefined,
@@ -240,7 +242,11 @@ export async function getTicketContinuityBrief(
   };
 
   const topCandidateName = recommendedReplacements[0]?.displayName ?? 'Incoming Owner';
-  const briefText = buildContinuityBriefText(analyzed, outgoingUser, topCandidateName);
+  const latest = issue.commentsTruncated ? await fetchLatestJiraComment(issue.key).catch(() => undefined) : undefined;
+  const briefTicket = issue.commentsTruncated
+    ? { ...analyzed, issue: { ...issue, comments: latest ? [latest] : [] } }
+    : analyzed;
+  const briefText = buildContinuityBriefText(briefTicket, outgoingUser, topCandidateName);
 
   let activeHandoff: ActiveTicketHandoff | undefined;
   if (activePlan) {

@@ -127,6 +127,8 @@ vi.mock('@forge/api', () => ({
 import {
   buildPlanKey,
   getActiveIssuePlanId,
+  restorePreviousIssuePlan,
+  wasNestedHandoffRestored,
   findLatestActivePlanForIssue,
   findLatestActivePlanForUser,
   getHandoffPlanById,
@@ -148,6 +150,9 @@ import {
   getProjectId,
   fetchOpenIssuesForUser,
   hasHandoffComment,
+  verifyAssignmentChange,
+  fetchJiraCommentsSince,
+  fetchLatestJiraComment,
   linkConfluencePageToJiraIssue,
   listAssignableUsers,
   listJiraProjects,
@@ -203,6 +208,19 @@ describe('historyStore — KVS indexing, pagination, and concurrent acks', () =>
   beforeEach(() => {
     kvsStore.clear();
     vi.clearAllMocks();
+  });
+
+  it('returns a nested issue to its earlier active plan and records the restoration', async () => {
+    const prior = makePlan('prior', '2026-12-01T00:00:00Z');
+    await saveHandoffPlan(prior);
+    await saveExecutionTicket('newer', { ...prior.tickets[0], brief: '', newAssigneeAccountId: 'sam' }, true);
+    await restorePreviousIssuePlan('newer', 'REL-1', 'prior', 'acc-maya');
+    expect((await findLatestActivePlanForIssue('REL-1'))?.id).toBe('prior');
+    expect(await wasNestedHandoffRestored('newer', 'REL-1')).toBe(true);
+    await saveHandoffPlan({ ...prior, reclaimedAt: '2026-12-03T00:00:00Z' });
+    await saveExecutionTicket('third', { ...prior.tickets[0], brief: '' }, true);
+    await restorePreviousIssuePlan('third', 'REL-1', 'prior', 'acc-maya');
+    expect(await getActiveIssuePlanId('REL-1')).toBe('third');
   });
 
   it('keeps the newer Welcome Back plan when an older plan is edited', async () => {
@@ -601,6 +619,35 @@ describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {
     vi.clearAllMocks();
   });
 
+  it('checks the newest assignee change, including the actor and time', async () => {
+    const verify = () => verifyAssignmentChange('REL-1', 'a', 'b', 'executor', '2026-12-01T00:00:00Z');
+    const page = (accountId: string, startAt: number, created = '2026-12-01T00:00:01Z') => ({
+      ok: true, json: async () => ({ startAt, total: 2, values: [
+        { author: { accountId }, created, items: [{ fieldId: 'assignee', from: 'a', to: 'b' }] },
+      ] }),
+    });
+    mockRequestJira.mockResolvedValueOnce(page('executor', 0)).mockResolvedValueOnce(page('other', 1));
+    expect(await verify()).toBe(false);
+    mockRequestJira.mockResolvedValueOnce(page('other', 0)).mockResolvedValueOnce(page('executor', 1));
+    expect(await verify()).toBe(true);
+    mockRequestJira.mockResolvedValueOnce(page('other', 0)).mockResolvedValueOnce(page('executor', 1, '2026-11-30'));
+    expect(await verify()).toBe(false);
+  });
+
+  it('stops pagination before the deadline and never mistakes a partial read for an absent brief', async () => {
+    const response = { ok: true, json: async () => ({ total: 2, comments: [{ created: '2026-12-01', body: 'update' }] }) };
+    mockRequestJira.mockResolvedValueOnce(response).mockResolvedValueOnce(response);
+    const budget = () => vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    const result = await fetchJiraCommentsSince('REL-1', 0, budget());
+    expect(result.partial).toBe(true);
+    expect(result.comments).toHaveLength(1);
+    await expect(hasHandoffComment('REL-1', 'plan', '2026-11-01', 'a', budget())).rejects.toThrow(/Paused/);
+    expect(mockRequestJira).toHaveBeenCalledTimes(2);
+    mockRequestJira.mockResolvedValueOnce(response);
+    expect((await fetchLatestJiraComment('REL-1'))?.excerpt).toBe('update');
+    expect(mockRequestJira).toHaveBeenLastCalledWith('/rest/api/3/issue/REL-1/comment?orderBy=-created&maxResults=1');
+  });
+
   it('builds ADF documents skipping blank lines', () => {
     const doc = buildAdfDoc(['Line 1', '   ', 'Line 2']) as {
       content: Array<{ content: Array<{ text: string }> }>;
@@ -902,12 +949,12 @@ describe('jiraClient — pagination, retries, ADF, and batch fetch', () => {
     });
 
     mockRequestJira.mockResolvedValueOnce(mockPage([quoted, otherAuthor, earlier]));
-    await expect(hasHandoffComment('REL-12', 'plan-1', since, 'acc-maya')).resolves.toBe(false);
+    await expect(hasHandoffComment('REL-12', 'plan-1', since, 'acc-maya', () => true)).resolves.toBe(false);
 
     mockRequestJira
       .mockResolvedValueOnce(mockPage([quoted, otherAuthor], 3))
       .mockResolvedValueOnce(mockPage([original], 3));
-    await expect(hasHandoffComment('REL-12', 'plan-1', since, 'acc-maya')).resolves.toBe(true);
+    await expect(hasHandoffComment('REL-12', 'plan-1', since, 'acc-maya', () => true)).resolves.toBe(true);
     expect(mockRequestJira).toHaveBeenLastCalledWith(
       '/rest/api/3/issue/REL-12/comment?orderBy=-created&startAt=2&maxResults=50'
     );

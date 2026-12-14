@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Box, Heading, Link, ProgressBar, SectionMessage, Spinner, Stack, Text } from '@forge/react';
 import type { getContinuityDashboard } from '../engine/handoffService';
 import { invoke } from './invoke';

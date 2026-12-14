@@ -2,6 +2,7 @@ import {
   findLatestActivePlanForUser,
   queryHandoffPlans,
   getActiveIssuePlanId,
+  wasNestedHandoffRestored,
   getHandoffPlanById,
 } from '../historyStore';
 import {
@@ -91,9 +92,9 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
     const live = liveByKey.get(normKey);
     if (!live) return undefined;
 
-    const comments = live.commentsTruncated
-      ? await fetchJiraCommentsSince(live.key, executedMs)
-      : live.comments.filter((comment) => Date.parse(comment.created) > executedMs);
+    const { comments, partial } = live.commentsTruncated
+      ? await fetchJiraCommentsSince(live.key, executedMs, canStartHandoffWork)
+      : { comments: live.comments.filter((comment) => Date.parse(comment.created) > executedMs), partial: false };
     const newComments = comments.filter((comment) => comment.batonPlanId !== plan.id);
     const latest = newComments.reduce<(typeof newComments)[number] | undefined>(
       (latest, comment) => !latest || Date.parse(comment.created) > Date.parse(latest.created) ? comment : latest,
@@ -104,7 +105,8 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
     const canReclaim = !isDone && !plan.rolledBackAt && !alreadyReclaimed && !rolledBackSet.has(normKey) &&
       t.previousAssigneeAccountId !== undefined &&
       (currentAssignee === t.newAssigneeAccountId || currentAssignee === t.previousAssigneeAccountId) &&
-      await getActiveIssuePlanId(normKey) === plan.id;
+      (await getActiveIssuePlanId(normKey) === plan.id ||
+        Boolean(t.previousPlanId && await wasNestedHandoffRestored(plan.id, normKey)));
     return {
       issueKey: live.key,
       summary: live.summary,
@@ -113,6 +115,7 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
       alreadyReclaimed,
       canReclaim,
       currentAssigneeName: live.assignee?.displayName ?? 'Unassigned',
+      commentsPartial: partial || undefined,
       newCommentsCount: newComments.length,
       latestCommentExcerpt: latest?.excerpt,
     };
@@ -139,6 +142,7 @@ export async function getWelcomeBackDiff(planId?: string): Promise<WelcomeBackDi
     reclaimableCount,
     canComplete,
     isFullyReclaimed: planFullyReclaimed,
+    commentsPartial: tickets.some(ticket => ticket.commentsPartial) || undefined,
     totalNewComments,
     tickets,
   };

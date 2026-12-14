@@ -22,16 +22,28 @@ export function mapJiraComment(comment: Record<string, unknown>): IssueCommentSu
   };
 }
 
+export async function fetchLatestJiraComment(issueKey: string) {
+  const key = assertSafeKey(issueKey, 'Jira issue key');
+  const res = await api.asUser().requestJira(
+    route`/rest/api/3/issue/${key}/comment?orderBy=-created&maxResults=1`
+  );
+  if (!res.ok) throw new Error('Could not verify the latest Jira comment.');
+  const page = await res.json() as { comments: Array<Record<string, unknown>> };
+  return page.comments[0] ? mapJiraComment(page.comments[0]) : undefined;
+}
+
 export async function hasHandoffComment(
   issueKey: string,
   planId: string,
   since: string,
-  executorAccountId: string
+  executorAccountId: string,
+  canContinue: () => boolean
 ): Promise<boolean> {
   const key = assertSafeKey(issueKey, 'Jira issue key');
   const sinceMs = Date.parse(since);
   let startAt = 0;
   while (true) {
+    if (!canContinue()) throw new Error('Paused before verifying the previous Jira comment.');
     const res = await api.asUser().requestJira(
       route`/rest/api/3/issue/${key}/comment?orderBy=-created&startAt=${startAt}&maxResults=50`
     );
@@ -49,11 +61,12 @@ export async function hasHandoffComment(
   }
 }
 
-export async function fetchJiraCommentsSince(issueKey: string, sinceMs: number): Promise<IssueCommentSummary[]> {
+export async function fetchJiraCommentsSince(issueKey: string, sinceMs: number, canContinue: () => boolean) {
   const key = assertSafeKey(issueKey, 'Jira issue key');
   const comments: IssueCommentSummary[] = [];
   let startAt = 0;
   while (true) {
+    if (!canContinue()) return { comments, partial: true };
     const res = await api.asUser().requestJira(
       route`/rest/api/3/issue/${key}/comment?orderBy=-created&startAt=${startAt}&maxResults=50`
     );
@@ -62,7 +75,7 @@ export async function fetchJiraCommentsSince(issueKey: string, sinceMs: number):
     comments.push(...page.comments.map(mapJiraComment).filter((comment) => Date.parse(comment.created) > sinceMs));
     startAt += page.comments.length;
     const oldest = page.comments.at(-1);
-    if (!oldest || startAt >= page.total || Date.parse(String(oldest.created)) <= sinceMs) return comments;
+    if (!oldest || startAt >= page.total || Date.parse(String(oldest.created)) <= sinceMs) return { comments, partial: false };
   }
 }
 

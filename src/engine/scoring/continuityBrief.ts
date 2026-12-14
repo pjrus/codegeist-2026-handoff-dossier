@@ -1,5 +1,4 @@
 import { AnalyzedTicket, JiraUser } from '../types';
-import { hasTribalKnowledgeGap } from './knowledgeGaps';
 
 /**
  * Generates a crisp, structured continuity brief posted as a Jira comment on reassigned tickets.
@@ -58,7 +57,7 @@ export function buildContinuityBriefText(
   }
 
   if (ticket.issue.comments.length > 0 && !leaveWindow?.forJiraComment) {
-    const latest = ticket.issue.comments[ticket.issue.comments.length - 1];
+    const latest = ticket.issue.comments.reduce((a, b) => Date.parse(b.created) > Date.parse(a.created) ? b : a);
     lines.push(`Latest Activity (${latest.authorDisplayName}): "${latest.excerpt}"`);
   }
 

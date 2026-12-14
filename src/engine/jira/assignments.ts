@@ -21,6 +21,38 @@ export async function fetchIssueAssignment(issueKey: string): Promise<{
   };
 }
 
+// Jira returns changes oldest first. Inspect the last page and fail closed if
+// the transition isn't visible, the page shifted, or another actor made it.
+export async function verifyAssignmentChange(
+  issueKey: string, from: string | null, to: string, executor: string, startedAt: string
+): Promise<boolean> {
+  const key = assertSafeKey(issueKey, 'Jira issue key');
+  type Change = {
+    created?: string;
+    author?: { accountId?: string };
+    items?: { fieldId?: string; field?: string; from?: string | null; to?: string }[];
+  };
+  async function readPage(startAt: number) {
+    const res = await api.asUser().requestJira(
+      route`/rest/api/3/issue/${key}/changelog?startAt=${startAt}&maxResults=100`
+    );
+    if (!res.ok) throw new Error('Could not verify Jira assignment history.');
+    return await res.json() as { total: number; values: Change[]; startAt: number };
+  }
+  const first = await readPage(0);
+  if (!first.values.length) return false;
+  const page = first.total > first.values.length ? await readPage(first.total - first.values.length) : first;
+  if (page.startAt + page.values.length !== page.total) return false;
+  for (const change of page.values.reverse()) {
+    const item = change.items?.find(i => (i.fieldId ?? i.field) === 'assignee');
+    if (!item) continue;
+    const elapsed = Date.parse(change.created ?? '') - Date.parse(startedAt);
+    return elapsed >= 0 && elapsed <= 60_000 && change.author?.accountId === executor &&
+      item.from === from && item.to === to;
+  }
+  return false;
+}
+
 export async function reassignJiraIssue(
   issueKey: string,
   newAssigneeAccountId: string | null,

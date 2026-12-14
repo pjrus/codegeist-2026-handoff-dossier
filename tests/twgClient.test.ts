@@ -149,6 +149,17 @@ describe('twgClient — Teamwork Graph Read & Ingestion', () => {
     mockGraph.updateTaskStatus.mockResolvedValue({ status: 'ACCEPTED' });
   });
 
+  it('indexes partial restoration and unverified assignments with the shared lifecycle status', () => {
+    const partial = buildHandoffPlanGraphObject(makePlan({ rolledBackIssueKeys: ['REL-1'] }));
+    expect(partial['atlassian:document'].labels).toContain('partially-restored');
+    expect(partial['atlassian:document'].content.text).toContain('Status: partially-restored');
+    const plan = makePlan();
+    plan.tickets[0].reassigned = false;
+    plan.tickets[0].assignmentUnverified = true;
+    plan.reassignedCount = 1;
+    expect(buildHandoffPlanGraphObject(plan)['atlassian:document'].labels).toContain('verification-required');
+  });
+
   it('links Jira-only plans to the Studio and advances the indexed revision', () => {
     mockApi.getAppContext.mockReturnValue({
       appAri: { appId: 'baton-app' },

@@ -1,8 +1,9 @@
 import { types as twgTypes } from '@forge/teamwork-graph';
+import { handoffStatus } from '../scoring';
 import { getStudioUrl } from '../jiraClient';
 import { ExecutedHandoffPlan } from '../types';
 
-export const PLAN_GRAPH_SCHEMA = 3;
+export const PLAN_GRAPH_SCHEMA = 4;
 
 /**
  * Everyone who is allowed to see a handoff plan in Baton: outgoing owner, executor,
@@ -21,14 +22,7 @@ export function getPlanParticipantAccountIds(plan: ExecutedHandoffPlan): string[
   return Array.from(ids);
 }
 
-function resolvePlanStatusLabel(plan: ExecutedHandoffPlan): 'rolled-back' | 'reclaimed' | 'active' {
-  if (plan.rolledBackAt) return 'rolled-back';
-  if (plan.reclaimedAt) return 'reclaimed';
-  return 'active';
-}
-
-function buildSearchablePlanContent(plan: ExecutedHandoffPlan): string {
-  const status = resolvePlanStatusLabel(plan);
+function buildSearchablePlanContent(plan: ExecutedHandoffPlan, status: string): string {
   const ackCount = Object.keys(plan.acknowledgments ?? {}).length;
   const lines: string[] = [
     `Baton Handoff Plan (${plan.id})`,
@@ -64,15 +58,16 @@ export function buildHandoffPlanGraphObject(
   plan: ExecutedHandoffPlan,
   siteBaseUrl?: string
 ): twgTypes.DocumentObject {
-  const status = resolvePlanStatusLabel(plan);
+  const { status } = handoffStatus(plan);
   const statusTag =
-    status === 'rolled-back' ? ' [Rolled Back]' : status === 'reclaimed' ? ' [Reclaimed]' : '';
+    status === 'rolled-back' ? ' [Rolled Back]' : status === 'reclaimed' ? ' [Reclaimed]' :
+    status === 'partially-restored' ? ' [Partially Restored]' : status === 'verification-required' ? ' [Verification Required]' : '';
   const acks = Object.values(plan.acknowledgments ?? {});
   const dates = [plan.executedAt, plan.updatedAt, plan.rolledBackAt, plan.reclaimedAt, ...acks.map((ack) => ack.acknowledgedAt)];
   const updateMs = Math.max(0, ...dates.map((date) => date ? Date.parse(date) : 0).filter(Number.isFinite));
   const lastUpdatedAt = new Date(updateMs).toISOString();
   const ackCount = acks.length;
-  // Advance both stored and legacy revisions so the backfill replaces schema 2 documents.
+  // Advance both stored and legacy revisions so the backfill replaces older documents.
   const updateSequenceNumber = plan.twgRevision === undefined
     ? updateMs * 1000 + Math.min(99, ackCount) + PLAN_GRAPH_SCHEMA * 100
     : plan.twgRevision + (PLAN_GRAPH_SCHEMA - 2) * 100;
@@ -119,7 +114,7 @@ export function buildHandoffPlanGraphObject(
       },
       content: {
         mimeType: 'text/plain',
-        text: buildSearchablePlanContent(plan),
+        text: buildSearchablePlanContent(plan, status),
       },
       labels: ['baton-handoff', status],
     },

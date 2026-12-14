@@ -219,7 +219,9 @@ export const MemberContinuityPage: React.FC<MemberContinuityPageProps> = ({
       },
       {
         key: `${t.issue.key}-docs`,
-        content: t.hasTribalKnowledgeGap ? (
+        content: t.issue.docsChecked === false ? (
+          <Lozenge appearance="moved">Unable to verify links</Lozenge>
+        ) : t.hasTribalKnowledgeGap ? (
           <Lozenge appearance="removed" isBold>
             Tribal Gap
           </Lozenge>

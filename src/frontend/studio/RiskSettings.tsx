@@ -1,5 +1,5 @@
 import { validThresholds } from '../../engine/scoring';
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Button, Inline, Label, SectionMessage, Stack, Text, Textfield } from '@forge/react';
 import type { RiskThresholds } from '../../engine/types';
 import { invoke } from '../invoke';

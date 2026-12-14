@@ -25,6 +25,9 @@ const mockJira = vi.hoisted(() => ({
   getSiteBaseUrl: vi.fn(async () => 'https://demo.atlassian.net'),
   getStudioUrl: vi.fn(() => 'https://demo.atlassian.net/jira/apps/app-id/env-id'),
   fetchIssueAssignment: vi.fn(),
+  verifyAssignmentChange: vi.fn(),
+  fetchLatestJiraComment: vi.fn(),
+  assignableUsersByProject: vi.fn(),
   hasHandoffComment: vi.fn(),
   listJiraProjects: vi.fn(),
   listAssignableUsers: vi.fn(),
@@ -98,6 +101,8 @@ const mockHistory = vi.hoisted(() => ({
   findLatestActivePlanForIssue: vi.fn(),
   findLatestActivePlanForUser: vi.fn(),
   getActiveIssuePlanId: vi.fn(),
+  restorePreviousIssuePlan: vi.fn(),
+  wasNestedHandoffRestored: vi.fn(),
 }));
 
 const { mitigationTasks, setMitigationTask } = vi.hoisted(() => ({
@@ -224,6 +229,10 @@ describe('Handoff service orchestration', () => {
     mockJira.getSiteBaseUrl.mockResolvedValue('https://demo.atlassian.net');
     mockJira.listJiraProjects.mockResolvedValue([{ id: '1', key: 'REL', name: 'Baton' }]);
     mockJira.listAssignableUsers.mockResolvedValue([alex, maya, sam]);
+    mockJira.assignableUsersByProject.mockImplementation(async (keys: Set<string>, scope: string, users: JiraUser[]) =>
+      new Map(await Promise.all([...keys].map(async key => [key, key === scope ? users : await mockJira.listAssignableUsers(key)] as const))));
+    mockJira.verifyAssignmentChange.mockResolvedValue(false);
+    mockHistory.wasNestedHandoffRestored.mockResolvedValue(false);
     mockJira.countOpenWipByAssignee.mockResolvedValue({ counts: { 'acc-maya': 1, 'acc-sam': 4 }, partial: false });
     mockJira.fetchIssuesByKeys.mockResolvedValue([]);
     mockConfluence.fetchConfluencePagesForUser.mockResolvedValue({ available: true, pages: [] });
@@ -457,6 +466,80 @@ describe('Handoff service orchestration', () => {
     expect(mockHistory.saveHandoffPlan).toHaveBeenCalledTimes(2);
   });
 
+  it('leaves manual changes unclaimed when the target matches an interrupted assignment', async () => {
+    mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue()]);
+    mockJira.reassignJiraIssue.mockRejectedValueOnce(new Error('Lost connection'));
+    await expect(executeBatchHandoff({
+      outgoingAccountId: alex.accountId,
+      assignments: [{ issueKey: 'REL-1', newAssigneeAccountId: maya.accountId }],
+    })).rejects.toThrow(/interrupted/);
+    const [id] = storedPlans.keys();
+    mockJira.fetchIssueAssignment.mockResolvedValueOnce({ accountId: maya.accountId, done: false });
+    const resumed = await resumeBatchHandoff(id);
+    expect(resumed.tickets[0]).toMatchObject({ reassigned: false, assignmentUnverified: true });
+    expect(mockJira.verifyAssignmentChange).toHaveBeenCalledWith('REL-1', alex.accountId, maya.accountId,
+      alex.accountId, expect.any(String));
+    expect(mockJira.postJiraComment).not.toHaveBeenCalled();
+    expect(mockHistory.saveExecutionTicket.mock.calls.some(call => call[2])).toBe(false);
+  });
+
+  it('preserves the predecessor through execution and restores it on rollback', async () => {
+    mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue()]);
+    mockHistory.getActiveIssuePlanId.mockResolvedValueOnce('prior');
+    const plan = await executeBatchHandoff({
+      outgoingAccountId: alex.accountId,
+      assignments: [{ issueKey: 'REL-1', newAssigneeAccountId: maya.accountId }],
+    });
+    expect(plan.tickets[0].previousPlanId).toBeUndefined();
+    expect(storedPlans.get(plan.id)?.tickets[0].previousPlanId).toBe('prior');
+    mockHistory.getHandoffPlanById.mockResolvedValueOnce(storedPlans.get(plan.id));
+    mockJira.fetchIssueAssignment.mockResolvedValueOnce({ accountId: maya.accountId, done: false });
+    await rollbackHandoffPlan(plan.id, ['REL-1']);
+    expect(mockHistory.restorePreviousIssuePlan).toHaveBeenCalledWith(plan.id, 'REL-1', 'prior', alex.accountId);
+  });
+
+  it('reports unchecked links separately from confirmed gaps', async () => {
+    mockJira.fetchOpenIssuesForUser.mockResolvedValueOnce({ issues: [
+      makeIssue({ docsChecked: false }), makeIssue({ key: 'REL-2' }),
+    ] });
+    expect(await analyzeUserHandoff(alex.accountId, 'REL')).toMatchObject({
+      uncheckedTicketCount: 1, tribalKnowledgeGapCount: 1,
+    });
+  });
+
+  it('uses the newest Jira comment when a detail response includes only the first comments', async () => {
+    const comment = { created: '2026-12-01', authorAccountId: maya.accountId, authorDisplayName: 'Maya', excerpt: 'old' };
+    mockJira.fetchSingleIssue.mockResolvedValueOnce(makeIssue({ commentsTruncated: true, comments: [comment] }));
+    mockJira.fetchLatestJiraComment.mockResolvedValueOnce({ ...comment, created: '2026-12-03', excerpt: 'update' });
+    const { briefText } = await getTicketContinuityBrief('REL-1');
+    expect(briefText).toContain('Latest Activity (Maya): "update"');
+    expect(briefText).not.toContain('"old"');
+  });
+
+  it('checks backup eligibility across every owned project and detects one active owner', async () => {
+    const comments = [{ authorAccountId: maya.accountId, authorDisplayName: 'Maya', created: '2026-12-01', excerpt: 'Hi' }];
+    mockJira.listAssignableUsers.mockImplementation(async project => project === 'OPS' ? [alex, sam] : [alex, maya, sam]);
+    mockJira.fetchOpenIssuesForProject.mockResolvedValueOnce({ issues: [
+      makeIssue({ comments }), makeIssue({ key: 'OPS-1', projectKey: 'OPS', comments }),
+    ] });
+    const report = await analyzeTeamBusFactor();
+    expect(report.singleUserConcentration).toBe(true);
+    expect(report.members.find(m => m.accountId === alex.accountId)?.topBackup).toBeUndefined();
+    mockJira.listAssignableUsers.mockResolvedValue([alex]);
+    mockJira.fetchOpenIssuesForProject.mockResolvedValueOnce({ issues: [makeIssue({ assignee: undefined })] });
+    expect((await analyzeTeamBusFactor('REL')).singleUserConcentration).toBe(false);
+  });
+
+  it('counts confirmed documentation gaps beyond the member detail cap', async () => {
+    const issues = Array.from({ length: 13 }, (_, i) => makeIssue({
+      key: 'REL-' + (i + 1), assignee: { accountId: 'owner-' + i, displayName: 'Owner ' + i },
+    }));
+    mockJira.fetchOpenIssuesForProject.mockResolvedValueOnce({ issues });
+    expect(await analyzeTeamBusFactor('REL')).toMatchObject({
+      totalUndocumentedTickets: 13, scannedMemberCount: 12, membersTruncated: true,
+    });
+  });
+
   it('resumes an uncertain Jira write from the pending plan and posts the brief once', async () => {
     mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue()]);
     let currentAssignee = alex.accountId;
@@ -476,6 +559,7 @@ describe('Handoff service orchestration', () => {
 
     const receipt = executionTickets.get(`${planId}:REL-1`)!;
     receipt.brief = 'Leave Window: 2026-12-15 to 2026-12-23\n' + receipt.brief;
+    mockJira.verifyAssignmentChange.mockResolvedValueOnce(true);
     mockJira.postJiraComment.mockRejectedValueOnce(new Error('Lost the Jira comment response'));
     await expect(resumeBatchHandoff(planId)).rejects.toThrow(/Handoff interrupted/);
     mockJira.hasHandoffComment.mockResolvedValueOnce(true);
@@ -748,7 +832,7 @@ describe('Handoff service orchestration', () => {
     }
   );
 
-  it('allows another mitigation submission after Jira rejects the first request', async () => {
+  it.each([400, 429])('allows another mitigation submission after Jira rejects the first request (%i)', async status => {
     const input = {
       projectKey: 'REL',
       targetAccountId: alex.accountId,
@@ -759,7 +843,7 @@ describe('Handoff service orchestration', () => {
       soloDocTitles: [],
     };
     mockJira.createContinuityGapJiraTask
-      .mockRejectedValueOnce(Object.assign(new Error('Jira rejected the request'), { status: 400 }))
+      .mockRejectedValueOnce(Object.assign(new Error('Jira rejected the request'), { status }))
       .mockResolvedValueOnce({ id: 12345, key: 'REL-88' });
     await expect(createContinuityGapMitigationTask(input)).rejects.toThrow('Jira rejected the request');
     expect(mitigationTasks.size).toBe(0);
@@ -820,11 +904,11 @@ describe('Handoff service orchestration', () => {
       created: '2026-12-05T12:00:00Z',
       excerpt: 'Waiting on legal review',
     };
-    mockJira.fetchJiraCommentsSince.mockResolvedValueOnce([
+    mockJira.fetchJiraCommentsSince.mockResolvedValueOnce({ partial: false, comments: [
       latestComment,
       { ...latestComment, created: '2026-12-02T12:00:00Z', excerpt: 'Read the handoff' },
       { ...latestComment, batonPlanId: savedPlan.id, excerpt: 'Original Baton brief' },
-    ]);
+    ] });
     mockJira.reassignJiraIssue.mockResolvedValue(undefined);
     mockJira.postJiraComment.mockResolvedValue(undefined);
 
@@ -833,7 +917,7 @@ describe('Handoff service orchestration', () => {
     expect(diff.stillOpenCount).toBe(1);
     expect(diff.totalNewComments).toBe(2);
     expect(diff.tickets[1].latestCommentExcerpt).toBe(latestComment.excerpt);
-    expect(mockJira.fetchJiraCommentsSince).toHaveBeenCalledExactlyOnceWith('REL-2', Date.parse(savedPlan.executedAt));
+    expect(mockJira.fetchJiraCommentsSince).toHaveBeenCalledExactlyOnceWith('REL-2', Date.parse(savedPlan.executedAt), expect.any(Function));
     expect(mockJira.fetchIssuesByKeys).toHaveBeenCalledTimes(1);
     expect(mockJira.fetchSingleIssue).not.toHaveBeenCalled();
 

@@ -1,5 +1,5 @@
 import api, { route } from '@forge/api';
-import { assertSafeKey } from '../queryUtils';
+import { assertSafeKey, mapWithConcurrency } from '../queryUtils';
 import { JiraProjectSummary, JiraUser } from '../types';
 
 export async function getCurrentUser(): Promise<JiraUser> {
@@ -12,6 +12,12 @@ export async function getCurrentUser(): Promise<JiraUser> {
     accountId: String(data.accountId ?? ''),
     displayName: String(data.displayName ?? 'Current User'),
   };
+}
+
+export async function assignableUsersByProject(projects: Set<string>, scope: string | undefined, teammates: JiraUser[]) {
+  return new Map(await mapWithConcurrency([...projects].filter(Boolean), 4, async key => [
+    key, key === scope ? teammates : await listAssignableUsers(key),
+  ] as const));
 }
 
 const MAX_PROJECT_PAGES = 10;

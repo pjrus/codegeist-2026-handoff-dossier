@@ -1,5 +1,5 @@
 export { buildAdfDoc } from './jira/adf';
-export { hasHandoffComment, fetchJiraCommentsSince, postJiraComment } from './jira/comments';
+export { fetchLatestJiraComment, hasHandoffComment, fetchJiraCommentsSince, postJiraComment } from './jira/comments';
 export {
   fetchOpenIssuesForUser,
   fetchIssuesByKeys,
@@ -7,13 +7,14 @@ export {
   countOpenWipByAssignee,
   fetchOpenIssuesForProject,
 } from './jira/issues';
-export { fetchIssueAssignment, reassignJiraIssue } from './jira/assignments';
+export { verifyAssignmentChange, fetchIssueAssignment, reassignJiraIssue } from './jira/assignments';
 export {
   getCurrentUser,
   getProjectId,
   canAdministerProject,
   listJiraProjects,
   listAssignableUsers,
+  assignableUsersByProject,
   resolveProjectIssueTypeName,
 } from './jira/directory';
 export {

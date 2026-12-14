@@ -10,6 +10,7 @@ import {
   findOpenContinuityGapTask,
   getCurrentUser,
   listAssignableUsers,
+  assignableUsersByProject,
 } from './jiraClient';
 import { assertSafeKey, jiraRejectedWrite, mapWithConcurrency, normalizeProjectKey } from './queryUtils';
 import {
@@ -61,8 +62,6 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
   for (const t of teammates) {
     if (t.accountId) userMap.set(t.accountId, t);
   }
-  // Only active assignable teammates are eligible as backup recommendations
-  const assignableTeammates = teammates;
   for (const issue of projectIssues) {
     if (issue.assignee?.accountId && !userMap.has(issue.assignee.accountId)) {
       userMap.set(issue.assignee.accountId, issue.assignee);
@@ -93,6 +92,9 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
     .slice(0, 12);
 
   const totalProjectTickets = projectIssues.length;
+  const projects = new Set(sortedUsers.flatMap(user =>
+    (issuesByUser.get(user.accountId) ?? []).map(issue => issue.projectKey)));
+  const eligibleByProject = await assignableUsersByProject(projects, normalizedProjectKey, teammates);
 
   // Fetch Confluence solo-doc counts for all scanned users (up to 12) with bounded concurrency,
   // short-circuiting immediately if Confluence is unavailable on this tenant.
@@ -146,6 +148,12 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
     const soloDocTitles = confluenceResults.get(user.accountId)?.soloDocTitles ?? [];
 
     // Estimate top backup across ALL of the teammate's owned issues + WIP balance
+    const ownedProjects = [...new Set(ownedIssues.map(issue => issue.projectKey))];
+    let assignableTeammates = eligibleByProject.get(ownedProjects[0]) ?? [];
+    for (const key of ownedProjects.slice(1)) {
+      const eligible = new Set(eligibleByProject.get(key)?.map(user => user.accountId));
+      assignableTeammates = assignableTeammates.filter(candidate => eligible.has(candidate.accountId));
+    }
     const topBackup = rankTeamMemberBackup(
       ownedIssues,
       assignableTeammates,
@@ -232,11 +240,11 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
   members.sort((a, b) => b.walkAwayRiskScore - a.walkAwayRiskScore);
 
   const nonUnassignedMembers = members.filter((m) => !m.isUnassigned);
-  const activeMembersWithLoad = nonUnassignedMembers.filter(
-    (m) => m.openTicketCount > 0 || m.soloMaintainedDocCount > 0
-  );
-  const singleUserConcentration =
-    nonUnassignedMembers.length <= 1 && (activeMembersWithLoad.length > 0 || totalProjectTickets > 0);
+  const owners = new Set(issuesByUser.keys());
+  for (const member of nonUnassignedMembers) {
+    if (member.soloMaintainedDocCount) owners.add(member.accountId);
+  }
+  const singleUserConcentration = owners.size === 1 && unassignedIssues.length === 0;
 
   const teamResilienceScore = computeTeamResilienceScore(
     members.filter((m) => m.openTicketCount > 0 || m.soloMaintainedDocCount > 0).map((m) => m.walkAwayRiskScore)
@@ -250,7 +258,7 @@ export async function analyzeTeamBusFactor(projectKey?: string): Promise<TeamBus
     criticalSpofCount: members.filter((m) => m.status === 'Critical SPOF').length,
     undocumentedHighRiskCount: [...highRisk].filter(issue =>
       hasTribalKnowledgeGap(issue, issue.remoteConfluencePageIds.length)).length,
-    totalUndocumentedTickets: members.reduce((sum, m) => sum + m.undocumentedTicketCount, 0),
+    totalUndocumentedTickets: projectIssues.filter(issue => hasTribalKnowledgeGap(issue, issue.remoteConfluencePageIds.length)).length,
     totalSoloDocs: members.reduce((sum, m) => sum + m.soloMaintainedDocCount, 0),
     unassignedHighRiskCount,
     singleUserConcentration,
@@ -339,7 +347,7 @@ export async function createContinuityGapMitigationTask(
       descriptionLines,
       requestLabel,
     }).catch(async (error: unknown) => {
-      if (jiraRejectedWrite(error)) {
+      if (jiraRejectedWrite(error) || (error as { status?: number } | null)?.status === 429) {
         if (saved === undefined) await kvs.delete(taskKey);
         else await kvs.set(taskKey, saved);
         throw error;

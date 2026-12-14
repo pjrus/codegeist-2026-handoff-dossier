@@ -77,6 +77,11 @@ export async function createContinuityGapJiraTask(params: {
   });
 
   if (!res.ok) {
+    if (res.status === 429) {
+      const seconds = Number(res.headers?.get('Retry-After'));
+      const when = seconds > 0 && Number.isFinite(seconds) ? `in ${Math.ceil(seconds)} seconds` : 'later';
+      throw Object.assign(new Error(`Jira rate limit reached. Retry ${when}.`), { status: 429 });
+    }
     const msg = await res.text().catch(() => '');
     throw Object.assign(new Error(`Failed to create Continuity Gap Task (${res.status}): ${msg.slice(0, 180)}`), {
       status: res.status,

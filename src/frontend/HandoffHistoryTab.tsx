@@ -290,13 +290,18 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
               <Stack space="space.200">
                 <SectionMessage
                   appearance="discovery"
-                  title={`While You Were Out: ${welcomeBackDiff.resolvedCount} resolved · ${welcomeBackDiff.stillOpenCount} still open · ${welcomeBackDiff.totalNewComments} new comment(s)`}
+                  title={`While You Were Out: ${welcomeBackDiff.resolvedCount} resolved · ${welcomeBackDiff.stillOpenCount} still open · ${welcomeBackDiff.commentsPartial ? 'at least ' : ''}${welcomeBackDiff.totalNewComments} new comment(s)`}
                 >
                   <Text>
                     Live status diff since handoff on{' '}
                     {welcomeBackDiff.executedAt.slice(0, 16).replace('T', ' ')}.
                   </Text>
                 </SectionMessage>
+                {welcomeBackDiff.commentsPartial && (
+                  <SectionMessage appearance="warning" title="Comment history is incomplete">
+                    <Text>Baton ran out of time to read every comment. Open the affected issues in Jira for the full discussion.</Text>
+                  </SectionMessage>
+                )}
                 {canReclaim && !canSubmitReclaim && !welcomeBackDiff.isFullyReclaimed ? (
                   <SectionMessage appearance="warning" title="Review remaining assignments in Jira">
                     <Text>Baton could not verify that the remaining tickets can be restored or that the handoff is complete.</Text>
@@ -321,7 +326,7 @@ export const HandoffHistoryModals: React.FC<HandoffHistoryModalsProps> = ({
                       </Inline>
                       <Text>{t.summary}</Text>
                       <Text>
-                        {t.newCommentsCount > 0
+                        {t.commentsPartial ? `Partial discussion · ${t.newCommentsCount} new comment(s) found. Check Jira for the full history.` : t.newCommentsCount > 0
                           ? `${t.newCommentsCount} new comment(s) — Latest: "${t.latestCommentExcerpt ?? ''}"`
                           : 'No new comments since handoff.'}
                       </Text>

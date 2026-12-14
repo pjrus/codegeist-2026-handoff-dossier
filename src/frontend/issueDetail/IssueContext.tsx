@@ -87,10 +87,10 @@ export function IssueContext({ analyzed, blockerCount }: IssueContextProps) {
             <Heading as="h2">{String(blockerCount)}</Heading>
           </Stack>
         </Box>
-        <Box xcss={analyzed.hasTribalKnowledgeGap ? kpiWarningStyle : kpiSuccessStyle}>
+        <Box xcss={issue.docsChecked === false ? kpiNeutralStyle : analyzed.hasTribalKnowledgeGap ? kpiWarningStyle : kpiSuccessStyle}>
           <Stack space="space.050">
             <Text>Linked Confluence Docs</Text>
-            <Heading as="h2">{String(analyzed.linkedPages.length)}</Heading>
+            <Heading as="h2">{issue.docsChecked === false ? 'Unknown' : String(analyzed.linkedPages.length)}</Heading>
           </Stack>
         </Box>
         <Box xcss={kpiNeutralStyle}>

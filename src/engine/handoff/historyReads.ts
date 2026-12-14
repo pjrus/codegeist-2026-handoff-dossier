@@ -66,9 +66,10 @@ function projectVisiblePlan(
   }
   const participant = isPlanParticipant(plan, userAccountId);
   const tickets = plan.tickets.filter((ticket) => visibleKeys.has(normalizeIssueKey(ticket.issueKey)))
-    .map((ticket) => participant ? ticket : {
+    .map((ticket) => participant ? { ...ticket, previousPlanId: undefined } : {
       ...ticket,
       summary: '(Restricted — participant view only)',
+      previousPlanId: undefined,
       previousAssigneeAccountId: undefined,
     });
   return {

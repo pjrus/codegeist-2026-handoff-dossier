@@ -211,7 +211,9 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
               key: `${t.issue.key}-docs`,
               content: (
                 <Stack space="space.050">
-                  {t.hasTribalKnowledgeGap ? (
+                  {t.issue.docsChecked === false ? (
+                    <Lozenge appearance="moved">Unable to verify links</Lozenge>
+                  ) : t.hasTribalKnowledgeGap ? (
                     <Lozenge appearance="removed" isBold>
                       Tribal Knowledge Gap
                     </Lozenge>
@@ -308,6 +310,11 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
             </SectionMessage>
           ) : null}
 
+          {preview.uncheckedTicketCount ? (
+            <SectionMessage appearance="warning" title="Documentation checks are incomplete">
+              <Text>Jira could not verify links on {preview.uncheckedTicketCount} ticket(s). Risk scores and gap counts may be understated.</Text>
+            </SectionMessage>
+          ) : null}
           {preview.confluencePartial ? <ConfluenceCoverageWarning /> : null}
           {preview.twgPartial ? (
             <SectionMessage appearance="information" title="Some Teamwork Graph signals are unavailable">

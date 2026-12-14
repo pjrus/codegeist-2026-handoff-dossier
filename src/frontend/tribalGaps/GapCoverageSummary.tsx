@@ -16,12 +16,11 @@ interface GapCoverageSummaryProps {
 }
 
 export function GapCoverageSummary({ preview, gapCount, undocumentedCount, soloDocCount }: GapCoverageSummaryProps) {
-  const totalOpenTickets = preview?.totalOpenTickets ?? 0;
-  const documentedTicketCount = preview
-    ? preview.tickets.filter((t) => t.linkedPages.length > 0).length
-    : 0;
+  const unchecked = preview.uncheckedTicketCount ?? 0;
+  const checked = preview.totalOpenTickets - unchecked;
+  const documentedTicketCount = preview.tickets.filter(t => t.linkedPages.length > 0).length;
   const docCoveragePct =
-    totalOpenTickets > 0 ? Math.round((documentedTicketCount / totalOpenTickets) * 100) : 100;
+    checked > 0 ? Math.round((documentedTicketCount / checked) * 100) : 0;
 
   return (
     <>
@@ -29,7 +28,7 @@ export function GapCoverageSummary({ preview, gapCount, undocumentedCount, soloD
       <Inline space="space.200" grow="fill">
         <Box
           xcss={
-            docCoveragePct >= 75
+            !checked ? kpiNeutralStyle : docCoveragePct >= 75
               ? kpiSuccessStyle
               : docCoveragePct >= 40
                 ? kpiWarningStyle
@@ -38,7 +37,7 @@ export function GapCoverageSummary({ preview, gapCount, undocumentedCount, soloD
         >
           <Stack space="space.050">
             <Text>Documentation Coverage</Text>
-            <Heading as="h2">{`${docCoveragePct}%`}</Heading>
+            <Heading as="h2">{checked ? `${docCoveragePct}%` : 'N/A'}</Heading>
           </Stack>
         </Box>
         <Box xcss={gapCount > 0 ? kpiDangerStyle : kpiNeutralStyle}>
@@ -67,13 +66,13 @@ export function GapCoverageSummary({ preview, gapCount, undocumentedCount, soloD
           <Inline spread="space-between" alignBlock="center">
             <Strong>Handoff Documentation Readiness</Strong>
             <Text>
-              {`${documentedTicketCount} of ${totalOpenTickets} open tickets documented · ${soloDocCount} solo-maintained page${soloDocCount === 1 ? '' : 's'}`}
+              {`${documentedTicketCount} of ${checked} checked tickets documented · ${unchecked} unverified · ${soloDocCount} solo-maintained page${soloDocCount === 1 ? '' : 's'}`}
             </Text>
           </Inline>
-          <ProgressBar
+          {checked > 0 && <ProgressBar
             value={docCoveragePct / 100}
             appearance={docCoveragePct >= 75 ? 'success' : 'default'}
-          />
+          />}
         </Stack>
       </Box>
     </>

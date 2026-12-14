@@ -13,6 +13,7 @@ import {
 import { canStartHandoffWork } from '../handoffLifecycleService';
 import {
   fetchIssueAssignment,
+  verifyAssignmentChange,
   fetchIssuesByKeys,
   fetchSingleIssue,
   getCurrentUser,
@@ -84,7 +85,7 @@ export async function executeSingleTicketHandoff(params: TicketAssignmentSelecti
   if (result.executionPending) {
     throw new Error('Handoff paused. Open Handoff History and select Resume handoff.');
   }
-  return result.tickets[0];
+  return { ...result.tickets[0], previousPlanId: undefined };
 }
 
 /**
@@ -183,7 +184,8 @@ export async function executeBatchHandoff(
     executor, outgoingUser: preview.outgoingUser, projectKey: preview.projectKey, siteBaseUrl, planned, input,
   });
   await savePendingHandoff(plan);
-  return resumeBatchHandoff(plan.id, executor);
+  const result = await resumeBatchHandoff(plan.id, executor);
+  return { ...result, tickets: result.tickets.map(ticket => ({ ...ticket, previousPlanId: undefined })) };
 }
 
 async function executePendingTicket(plan: ExecutedHandoffPlan, initial: PendingHandoffTicket) {
@@ -215,11 +217,23 @@ async function executePendingTicket(plan: ExecutedHandoffPlan, initial: PendingH
       }
       const alreadyApplied = ticket.assignmentStarted && live.accountId === ticket.newAssigneeAccountId;
       if (alreadyApplied) {
+        const verified = ticket.assignmentStartedAt && await verifyAssignmentChange(
+          ticket.issueKey, ticket.previousAssigneeAccountId ?? null, ticket.newAssigneeAccountId,
+          plan.executedByAccountId, ticket.assignmentStartedAt,
+        ).catch(() => false);
+        if (!verified) {
+          ticket.assignmentUnverified = true;
+          ticket.error = 'Baton could not verify who changed this assignment. Review Jira history before continuing.';
+          ticket.finished = true;
+          await saveExecutionTicket(plan.id, ticket);
+          return ticket;
+        }
         ticket.reassigned = true;
       } else if (live.done || live.accountId !== ticket.previousAssigneeAccountId) {
         ticket.error = 'Jira status or assignee changed. Review the issue before handing it off.';
       } else {
         ticket.assignmentStarted = true;
+        ticket.assignmentStartedAt = new Date().toISOString();
         ticket.previousPlanId = activePlanId;
         await saveExecutionTicket(plan.id, ticket);
         try {
@@ -243,7 +257,7 @@ async function executePendingTicket(plan: ExecutedHandoffPlan, initial: PendingH
     } else if (ticket.reassigned && !ticket.commentPosted) {
       const marker = `[Baton plan ${plan.id}]`;
       if (ticket.commentStarted && await hasHandoffComment(
-        ticket.issueKey, plan.id, plan.executedAt, plan.executedByAccountId,
+        ticket.issueKey, plan.id, plan.executedAt, plan.executedByAccountId, canStartHandoffWork,
       )) {
         ticket.commentPosted = true;
       } else {

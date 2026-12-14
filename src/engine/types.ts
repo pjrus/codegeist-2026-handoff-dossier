@@ -134,6 +134,7 @@ export interface HandoffPreview {
   tribalKnowledgeGapCount: number;
   soloMaintainedDocCount: number;
   twgSignalCount: number;
+  uncheckedTicketCount?: number;
   twgPartial?: boolean;
   confluenceAvailable: boolean;
   confluencePartial?: boolean;
@@ -180,6 +181,7 @@ export interface ExecutedTicketResult {
   newAssigneeDisplayName: string;
   reassigned: boolean;
   commentPosted: boolean;
+  previousPlanId?: string | null;
   previousAssigneeAccountId?: string | null;
   hasTribalKnowledgeGap?: boolean;
   assignmentUnverified?: boolean;
@@ -187,7 +189,7 @@ export interface ExecutedTicketResult {
 }
 
 export interface PendingHandoffTicket extends ExecutedTicketResult {
-  previousPlanId?: string | null;
+  assignmentStartedAt?: string;
   brief: string;
   assignmentStarted?: boolean;
   commentStarted?: boolean;
@@ -302,6 +304,7 @@ export interface WelcomeBackTicketDiff {
   alreadyReclaimed?: boolean;
   canReclaim: boolean;
   currentAssigneeName: string;
+  commentsPartial?: boolean;
   newCommentsCount: number;
   latestCommentExcerpt?: string;
 }
@@ -315,6 +318,7 @@ export interface WelcomeBackDiff {
   reclaimableCount: number;
   canComplete: boolean;
   isFullyReclaimed?: boolean;
+  commentsPartial?: boolean;
   totalNewComments: number;
   tickets: WelcomeBackTicketDiff[];
 }

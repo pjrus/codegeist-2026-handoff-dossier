@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { buildContinuityBriefText, hasTribalKnowledgeGap } from '../scoring';
+import { buildContinuityBriefText } from '../scoring';
 import { normalizeIssueKey } from '../queryUtils';
 import {
   AnalyzedTicket,
@@ -35,7 +35,7 @@ export function planTicket(
 }
 
 export function ticketResult(ticket: PendingHandoffTicket): ExecutedTicketResult {
-  const { brief, assignmentStarted, previousPlanId, commentStarted, finished, ...result } = ticket;
+  const { brief, assignmentStarted, assignmentStartedAt, commentStarted, finished, ...result } = ticket;
   return result;
 }
 

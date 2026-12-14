@@ -381,6 +381,29 @@ export async function saveHandoffPlan(plan: ExecutedHandoffPlan): Promise<void> 
   await withHandoffLock(key, () => write(key));
 }
 
+// Called under the issue lock. A receipt lets a retry finish the plan if its
+// final save failed after Jira and the active pointer were restored.
+export function wasNestedHandoffRestored(planId: string, key: string) {
+  return kvs.get<boolean>(`baton:restored:${planId}:${normalizeIssueKey(key)}`);
+}
+
+export async function restorePreviousIssuePlan(planId: string, key: string, previousId: string, assignee: string | null) {
+  const previous = await indexedPlan(previousId);
+  if (!previous) throw new Error('Unable to verify the previous handoff. Retry restoration.');
+  const issueKey = normalizeIssueKey(key);
+  // The previous owner may still have other tickets waiting for batch resume.
+  const ticket = previous.pendingExecution
+    ? await getExecutionTicket(previousId, issueKey)
+    : previous.tickets.find(t => normalizeIssueKey(t.issueKey) === issueKey);
+  if (!ticket?.reassigned || ticket.newAssigneeAccountId !== assignee || previous.rolledBackAt || previous.reclaimedAt ||
+      [...(previous.reclaimedIssueKeys ?? []), ...(previous.rolledBackIssueKeys ?? [])]
+        .some(k => normalizeIssueKey(k) === issueKey)) return;
+  await kvs.transact()
+    .set(buildActiveIssueKey(issueKey), previousId)
+    .set(`baton:restored:${planId}:${issueKey}`, true)
+    .execute();
+}
+
 export function getActiveIssuePlanId(issueKey: string) {
   return kvs.get<string>(buildActiveIssueKey(issueKey));
 }

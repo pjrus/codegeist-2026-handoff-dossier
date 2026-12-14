@@ -294,7 +294,9 @@ export const IssueContinuityPanel: React.FC<{ issueKey: string }> = ({ issueKey 
             <Text>
               <Strong>Documentation Coverage</Strong>
             </Text>
-            {analyzed.hasTribalKnowledgeGap ? (
+            {analyzed.issue.docsChecked === false ? (
+              <Lozenge appearance="moved">Unable to verify links</Lozenge>
+            ) : analyzed.hasTribalKnowledgeGap ? (
               <Lozenge appearance="removed" isBold>
                 Tribal Knowledge Gap — No Linked Confluence Spec
               </Lozenge>

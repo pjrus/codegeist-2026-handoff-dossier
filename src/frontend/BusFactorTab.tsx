@@ -390,7 +390,7 @@ export const BusFactorTab: React.FC<BusFactorTabProps> = ({
                 title="100% Concentration Alert — Single Point of Failure Detected"
               >
                 <Text>
-                  Only 1 assignable team member holds active work in this scope. Invite additional
+                  One person holds all the owned work Baton found in this scan. Invite additional
                   teammates or assign backup doc owners to reduce walk-away risk.
                 </Text>
               </SectionMessage>

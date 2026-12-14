@@ -216,6 +216,7 @@ describe('Rovo & MCP action handlers (src/rovo/actions.ts)', () => {
           twgSignalCount: 4,
           twgPartial: false,
           confluencePartial: false,
+          uncheckedTicketCount: 0,
           wipPartial: false,
           truncated: true,
         },
