@@ -35,16 +35,24 @@ export function IssueHandoffForm({
 }: IssueHandoffFormProps) {
   const { issue } = analyzed;
   const issueClosed = issue.statusCategory.toLowerCase() === 'done';
-  const backupOptions =
-    analyzed.recommendedReplacements.length > 0
-      ? analyzed.recommendedReplacements.map((c, idx) => ({
-          label: `${idx === 0 ? '★ ' : ''}${c.displayName} (Score ${c.score}${c.currentWip === undefined ? '' : ` · ${c.currentWip} open`})`,
-          value: c.accountId,
-        }))
-      : users.map((u) => ({
-          label: u.displayName,
-          value: u.accountId,
-        }));
+  const rankedOptions = analyzed.recommendedReplacements.map((c, idx) => ({
+    label: `${idx === 0 ? '★ ' : ''}${c.displayName} (Score ${c.score}${c.currentWip === undefined ? '' : ` · ${c.currentWip} open`})`,
+    value: c.accountId,
+  }));
+  const rankedIds = new Set(rankedOptions.map((o) => o.value));
+  const extraUsers = users
+    .filter(
+      (u) =>
+        !rankedIds.has(u.accountId) &&
+        (rankedOptions.length === 0 ||
+          u.accountId !== issue.assignee?.accountId ||
+          u.accountId === selectedBackupId)
+    )
+    .map((u) => ({
+      label: u.displayName,
+      value: u.accountId,
+    }));
+  const backupOptions = [...rankedOptions, ...extraUsers];
 
   const backupHead = {
     cells: [

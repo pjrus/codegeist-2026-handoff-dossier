@@ -131,6 +131,7 @@ import {
   wasNestedHandoffRestored,
   findLatestActivePlanForIssue,
   findLatestActivePlanForUser,
+  findActivePlansForUsers,
   getHandoffPlanById,
   getRawHandoffPlanById,
   hydratePlans,
@@ -144,9 +145,12 @@ import {
 } from '../src/engine/historyStore';
 import {
   buildAdfDoc,
+  canAdministerProject,
   countOpenWipByAssignee,
   createBackupDocReviewJiraTask,
   fetchIssuesByKeys,
+  findOpenContinuityGapTask,
+  findReviewByRequest,
   getProjectId,
   fetchOpenIssuesForUser,
   hasHandoffComment,
@@ -162,6 +166,7 @@ import {
   createConfluenceRunbookStub,
   fetchConfluencePageDetailsById,
   fetchConfluencePagesForUser,
+  listConfluencePagesBySpaceKey,
   listConfluenceSpaces,
   publishConfluenceHandoffDossier,
 } from '../src/engine/confluenceClient';
@@ -1255,5 +1260,112 @@ describe('confluenceClient — XHTML escaping, status reporting, and contributor
     await expect(createConfluenceRunbookStub({ spaceId: '10', titleSuffix: '6b6de6da' }))
       .resolves.toEqual({ id: '701', title, url: '/wiki/pages/701' });
     expect(mockRequestConfluence).toHaveBeenCalledTimes(2);
+  });
+
+  it('listConfluencePagesBySpaceKey supports personal space keys starting with ~ and rejects CQL injection', async () => {
+    const personalKey = '~712020a1b2c3d4e5f678901234567890abcdef';
+    mockRequestConfluence.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        _links: { base: 'https://demo.atlassian.net/wiki' },
+        results: [
+          {
+            id: '901',
+            title: 'Personal Runbook',
+            space: { key: personalKey },
+            _links: { webui: `/spaces/${personalKey}/pages/901` },
+          },
+        ],
+      }),
+    });
+
+    const pages = await listConfluencePagesBySpaceKey(personalKey);
+    expect(pages).toEqual([
+      {
+        id: '901',
+        title: 'Personal Runbook',
+        url: `https://demo.atlassian.net/wiki/spaces/${personalKey}/pages/901`,
+        spaceKey: personalKey,
+      },
+    ]);
+    await expect(listConfluencePagesBySpaceKey('ENG" OR 1=1')).rejects.toThrow(
+      /Invalid Confluence space key/
+    );
+  });
+
+  it('findActivePlansForUsers batch-loads active plans and ignores closed plans', async () => {
+    const active = makePlan('plan-active-maya', '2026-12-14T10:00:00.000Z', 'REL-10');
+    active.outgoingAccountId = '712020:maya';
+    const closed = makePlan('plan-closed-sam', '2026-12-14T11:00:00.000Z', 'REL-11');
+    closed.outgoingAccountId = '712020:sam';
+    closed.reclaimedAt = '2026-12-15T10:00:00.000Z';
+
+    await saveHandoffPlan(active);
+    await saveHandoffPlan(closed);
+
+    const found = await findActivePlansForUsers(['712020:maya', '712020:sam', '712020:none']);
+    expect(found.map((p) => p.id)).toEqual(['plan-active-maya']);
+  });
+
+  it('listAssignableUsers throws on Jira HTTP errors instead of silently returning an empty list', async () => {
+    mockRequestJira.mockResolvedValueOnce({ ok: false, status: 429 });
+    await expect(listAssignableUsers('REL')).rejects.toThrow(/429/);
+
+    mockRequestJira.mockResolvedValueOnce({ ok: false, status: 500 });
+    await expect(listAssignableUsers()).rejects.toThrow(/500/);
+  });
+
+  it('canAdministerProject checks ADMINISTER_PROJECTS permission and throws on HTTP failure', async () => {
+    mockRequestJira
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ permissions: { ADMINISTER_PROJECTS: { havePermission: true } } }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ permissions: { ADMINISTER_PROJECTS: { havePermission: false } } }),
+      })
+      .mockResolvedValueOnce({ ok: false, status: 500 });
+
+    expect(await canAdministerProject('REL')).toBe(true);
+    expect(await canAdministerProject('REL')).toBe(false);
+    await expect(canAdministerProject('REL')).rejects.toThrow(/verify Jira project permissions/);
+  });
+
+  it('findOpenContinuityGapTask falls back to label search when a saved issue ID was deleted (HTTP 400)', async () => {
+    mockRequestJira
+      .mockResolvedValueOnce({ ok: false, status: 400 })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ issues: [] }),
+      });
+
+    expect(await findOpenContinuityGapTask('REL', 'acc-alex', 99999)).toBeNull();
+    expect(mockRequestJira).toHaveBeenCalledTimes(2);
+    const secondBody = JSON.parse((mockRequestJira.mock.calls[1][1] as { body: string }).body);
+    expect(secondBody.jql).not.toContain('id = 99999');
+  });
+
+  it('findReviewByRequest checks confirmed issue IDs directly and validates unconfirmed request labels', async () => {
+    // Confirmed ID that was deleted -> treated as done so a new review can be created
+    mockRequestJira.mockResolvedValueOnce({ ok: false, status: 404 });
+    expect(await findReviewByRequest('REL', undefined, 777)).toEqual({ key: '', done: true });
+
+    // Confirmed ID still open in same project -> reused directly
+    mockRequestJira.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        key: 'REL-77',
+        fields: { project: { key: 'REL' }, status: { statusCategory: { key: 'indeterminate' } } },
+      }),
+    });
+    expect(await findReviewByRequest('REL', undefined, 777)).toEqual({ id: 777, key: 'REL-77', done: false });
+
+    // Unconfirmed request label with 0 matches -> throws recovery guidance
+    mockRequestJira.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ issues: [] }),
+    });
+    await expect(findReviewByRequest('REL', 'baton-request-abc')).rejects.toThrow(/baton-request-abc/);
   });
 });

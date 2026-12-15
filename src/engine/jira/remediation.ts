@@ -17,9 +17,20 @@ export async function findOpenContinuityGapTask(
   const safeProject = assertSafeKey(projectKey, 'Jira project key');
   const ownerLabel = buildOwnerLabel(targetAccountId);
   const labels = `labels = "baton-continuity-gap" AND labels = "${ownerLabel}"`;
-  const taskMatch = lastCreatedId === undefined ? labels : `((${labels}) OR id = ${lastCreatedId})`;
-  const jql = `project = "${escapeQueryLiteral(safeProject)}" AND ${taskMatch} AND statusCategory != Done`;
-  const match = await searchContinuityGapTask(jql, lastCreatedId);
+  const buildJql = (match: string) =>
+    `project = "${escapeQueryLiteral(safeProject)}" AND ${match} AND statusCategory != Done`;
+  let match: Awaited<ReturnType<typeof searchContinuityGapTask>>;
+  if (lastCreatedId !== undefined) {
+    try {
+      match = await searchContinuityGapTask(buildJql(`((${labels}) OR id = ${lastCreatedId})`), lastCreatedId);
+    } catch (error) {
+      if ((error as { status?: number })?.status !== 400) throw error;
+      // Jira Cloud rejects `id = <deletedOrHiddenId>` with HTTP 400; fall back to label search.
+      match = await searchContinuityGapTask(buildJql(labels));
+    }
+  } else {
+    match = await searchContinuityGapTask(buildJql(labels));
+  }
   return match ? { key: match.key, summary: match.summary } : null;
 }
 
@@ -38,7 +49,12 @@ async function searchContinuityGapTask(jql: string, lastCreatedId?: number) {
       ...(lastCreatedId === undefined ? {} : { reconcileIssues: [lastCreatedId] }),
     }),
   });
-  if (!res.ok) throw new Error(`Could not check for an existing continuity task (${res.status}). Try again.`);
+  if (!res.ok) {
+    throw Object.assign(
+      new Error(`Could not check for an existing continuity task (${res.status}). Try again.`),
+      { status: res.status }
+    );
+  }
   const data = (await res.json()) as { issues?: Array<Record<string, unknown>> };
   const first = data.issues?.[0];
   if (!first?.key) return null;
@@ -136,20 +152,51 @@ export async function linkConfluencePageToJiraIssue(params: {
   }
 }
 
-export async function findReviewByRequest(project: string, requestLabel: string) {
-  const jql = `project = "${assertSafeKey(project, 'project')}" AND labels = "baton-doc-backup-review" AND labels = "${escapeQueryLiteral(requestLabel)}"`;
+export async function findReviewByRequest(
+  project: string,
+  requestLabel?: string,
+  issueId?: number
+): Promise<{ id?: number; key: string; done: boolean }> {
+  const safeProject = assertSafeKey(project, 'project');
+  if (issueId !== undefined) {
+    const res = await api
+      .asUser()
+      .requestJira(route`/rest/api/3/issue/${String(issueId)}?fields=status,project`);
+    if (res.status === 404 || res.status === 403) {
+      return { key: '', done: true };
+    }
+    if (!res.ok) throw new Error('Could not check the earlier review request. Retry later.');
+    const issue = (await res.json()) as {
+      key?: string;
+      fields?: {
+        project?: { key?: string };
+        status?: { statusCategory?: { key?: string } };
+      };
+    };
+    const sameProject = issue.fields?.project?.key?.toUpperCase() === safeProject.toUpperCase();
+    const done = !sameProject || issue.fields?.status?.statusCategory?.key?.toLowerCase() === 'done';
+    return { id: issueId, key: String(issue.key ?? ''), done };
+  }
+
+  const label = requestLabel ?? '';
+  const jql = `project = "${safeProject}" AND labels = "baton-doc-backup-review" AND labels = "${escapeQueryLiteral(label)}"`;
   const res = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ jql, fields: ['status'], maxResults: 2 }),
   });
   if (!res.ok) throw new Error('Could not check the earlier review request. Retry later.');
-  const result = await res.json() as { issues?: { key: string; fields?: { status?: { statusCategory?: { key?: string } } } }[] };
+  const result = await res.json() as { issues?: { id?: string; key: string; fields?: { status?: { statusCategory?: { key?: string } } } }[] };
   if (result.issues?.length !== 1 || !result.issues[0].key) {
-    throw new Error(`Check Jira for the request label ${requestLabel}. Baton needs one matching review before it can continue.`);
+    throw new Error(`Check Jira for the request label ${label}. Baton needs one matching review before it can continue.`);
   }
   const issue = result.issues[0];
-  return { key: issue.key, done: issue.fields?.status?.statusCategory?.key === 'done' };
+  const parsedId = Number(issue.id);
+  return {
+    id: Number.isSafeInteger(parsedId) && parsedId > 0 ? parsedId : undefined,
+    key: issue.key,
+    done: issue.fields?.status?.statusCategory?.key?.toLowerCase() === 'done',
+  };
 }
 
 export async function createBackupDocReviewJiraTask(params: {
@@ -161,7 +208,7 @@ export async function createBackupDocReviewJiraTask(params: {
   outgoingDisplayName: string;
   notes?: string;
   requestLabel?: string;
-}): Promise<{ key: string; linkFailed?: boolean }> {
+}): Promise<{ id?: number; key: string; linkFailed?: boolean }> {
   const safeProject = assertSafeKey(params.projectKey, 'Jira project key');
   const issueTypeName = await resolveProjectIssueTypeName(safeProject);
   const descriptionLines = [
@@ -195,9 +242,11 @@ export async function createBackupDocReviewJiraTask(params: {
     throw Object.assign(new Error(`Failed to create doc review task (${res.status}): ${msg.slice(0, 160)}`), { status: res.status });
   }
 
-  const created = (await res.json()) as { key?: string };
+  const created = (await res.json()) as { id?: string; key?: string };
   const key = String(created.key ?? '');
   if (!key) throw new Error('Jira did not return a task key. Check Jira before retrying.');
+  const parsedId = Number(created.id);
+  const id = Number.isSafeInteger(parsedId) && parsedId > 0 ? parsedId : undefined;
   if (params.pageId) {
     try {
       await linkConfluencePageToJiraIssue({
@@ -207,8 +256,8 @@ export async function createBackupDocReviewJiraTask(params: {
         pageUrl: '',
       });
     } catch {
-      return { key, linkFailed: true };
+      return { id, key, linkFailed: true };
     }
   }
-  return { key };
+  return { id, key };
 }

@@ -12,6 +12,7 @@ import {
 } from '../historyStore';
 import { canStartHandoffWork } from '../handoffLifecycleService';
 import {
+  assignableUsersByProject,
   fetchIssueAssignment,
   fetchIssuesByKeys,
   fetchSingleIssue,
@@ -105,9 +106,9 @@ async function buildLightweightExecutionPreview(
     .map((s) => normalizeIssueKey(s.issueKey));
 
   const normalizedProjectKey = normalizeProjectKey(input.projectKey);
-  const [fetchedIssues, teammates] = await Promise.all([
+  const [fetchedIssues, scopedTeammates] = await Promise.all([
     fetchIssuesByKeys(requestedKeys, { includeRemoteLinks: true }),
-    listAssignableUsers(normalizedProjectKey),
+    normalizedProjectKey ? listAssignableUsers(normalizedProjectKey) : Promise.resolve([]),
   ]);
 
   const openSelectedIssues = fetchedIssues.filter(
@@ -115,6 +116,19 @@ async function buildLightweightExecutionPreview(
       issue.statusCategory.toLowerCase() !== 'done' &&
       (!issue.assignee?.accountId || issue.assignee.accountId === outgoingAccountId) &&
       (!normalizedProjectKey || normalizeProjectKey(issue.projectKey) === normalizedProjectKey)
+  );
+
+  const usersByProject = await assignableUsersByProject(
+    new Set(openSelectedIssues.map((issue) => issue.projectKey)),
+    normalizedProjectKey,
+    scopedTeammates
+  );
+  const teammates = Array.from(
+    new Map(
+      [...scopedTeammates, ...[...usersByProject.values()].flat(), executor]
+        .filter((u) => Boolean(u.accountId))
+        .map((u) => [u.accountId, u])
+    ).values()
   );
 
   const outgoingUser =
@@ -139,14 +153,11 @@ async function buildLightweightExecutionPreview(
     };
   });
 
-  const otherTeammates = teammates.filter((t) => t.accountId !== outgoingAccountId);
-  const singleUserMode = otherTeammates.length === 0;
-
   return {
     outgoingUser,
     projectKey: normalizedProjectKey,
     tickets: analyzedTickets,
-    availableTeammates: singleUserMode ? [executor] : otherTeammates,
+    availableTeammates: teammates,
   };
 }
 

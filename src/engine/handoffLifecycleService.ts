@@ -3,6 +3,7 @@ export {
   isPlanParticipant,
   canUserViewPlan,
   redactPlanForViewer,
+  filterVisiblePlans,
   listVisibleHandoffHistory,
   listPendingHandoffs,
   listHandoffHistory,

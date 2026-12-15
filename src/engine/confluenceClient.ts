@@ -163,11 +163,19 @@ export async function publishConfluenceHandoffDossier(params: {
   }
 }
 
+function assertSafeSpaceKey(spaceKey: string): string {
+  const trimmed = spaceKey.trim();
+  if (!/^~?[A-Za-z0-9_-]{1,255}$/.test(trimmed)) {
+    throw new Error(`Invalid Confluence space key: "${spaceKey}"`);
+  }
+  return trimmed;
+}
+
 export async function listConfluencePagesBySpaceKey(
   spaceKey?: string
 ): Promise<Array<{ id: string; title: string; url: string; spaceKey?: string }>> {
+  const safeSpace = spaceKey ? assertSafeSpaceKey(spaceKey) : undefined;
   try {
-    const safeSpace = spaceKey ? assertSafeKey(spaceKey, 'Confluence space key') : undefined;
     const cql = safeSpace
       ? `type = page AND space = "${escapeQueryLiteral(safeSpace)}" ORDER BY lastmodified DESC`
       : `type = page ORDER BY lastmodified DESC`;
@@ -198,15 +206,11 @@ export async function listConfluencePagesBySpaceKey(
 
 export async function createConfluenceRunbookStub(params: {
   spaceId: string;
-  studioUrl?: string;
   titleSuffix?: string;
 }): Promise<{ id: string; title: string; url: string }> {
   const title = `Baton Continuity Runbook — ${params.titleSuffix ?? new Date().toISOString()}`;
   const body = [
     '<p>Use your Jira access to review the source work in Baton before adding content to this space.</p>',
-    params.studioUrl
-      ? `<p><a href="${escapeHtml(params.studioUrl)}">Open Baton Handoff Studio</a></p>`
-      : '',
     '<h2>Operational checklist</h2>',
     '<ul><li>Confirm stakeholders and escalation contacts.</li>',
     '<li>Document rollback, failover, and approval steps appropriate for this audience.</li>',

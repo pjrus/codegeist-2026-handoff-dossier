@@ -99,6 +99,7 @@ const mockHistory = vi.hoisted(() => ({
   getRawHandoffPlanById: vi.fn(),
   findLatestActivePlanForIssue: vi.fn(),
   findLatestActivePlanForUser: vi.fn(),
+  findActivePlansForUsers: vi.fn(),
   getActiveIssuePlanId: vi.fn(),
   restorePreviousIssuePlan: vi.fn(),
   wasNestedHandoffRestored: vi.fn(),
@@ -290,6 +291,7 @@ describe('Handoff service orchestration', () => {
     mockHistory.hydratePlans.mockImplementation(async (plans: ExecutedHandoffPlan[]) => plans);
     mockHistory.findLatestActivePlanForIssue.mockResolvedValue(undefined);
     mockHistory.findLatestActivePlanForUser.mockResolvedValue(undefined);
+    mockHistory.findActivePlansForUsers.mockResolvedValue([]);
     mockHistory.getActiveIssuePlanId.mockReset().mockImplementation(async (issueKey: string) => {
       const receipt = [...executionTickets.entries()].reverse().find(([, ticket]) =>
         ticket.issueKey === issueKey && ticket.reassigned
@@ -3032,7 +3034,7 @@ describe('Handoff service orchestration', () => {
         },
       ],
     };
-    mockHistory.queryHandoffPlans.mockResolvedValue({ plans: [mayaActivePlan], nextCursor: undefined });
+    mockHistory.findActivePlansForUsers.mockResolvedValueOnce([mayaActivePlan]);
 
     const preview = await analyzeUserHandoff(alex.accountId, 'REL');
     expect(preview.activeLeaveTeammates).toEqual([
@@ -3150,5 +3152,139 @@ describe('Handoff service orchestration', () => {
       accessDenied: true,
       studioUrl: 'https://demo.atlassian.net/jira/apps/app-id/env-id',
     });
+  });
+
+  it('returns visible plans found within the 8-page history scan cap instead of throwing past 400 plans', async () => {
+    const visiblePlan: ExecutedHandoffPlan = {
+      id: 'plan-visible-1',
+      executedAt: '2026-12-14T10:00:00.000Z',
+      executedByAccountId: alex.accountId,
+      outgoingAccountId: alex.accountId,
+      outgoingDisplayName: alex.displayName,
+      projectKey: 'REL',
+      totalTickets: 1,
+      reassignedCount: 1,
+      criticalOrHighRiskCount: 0,
+      tribalKnowledgeGapCount: 0,
+      twgIngested: false,
+      tickets: [
+        {
+          issueKey: 'REL-1',
+          issueId: '101',
+          summary: 'Visible ticket',
+          riskLevel: 'Low',
+          riskScore: 10,
+          newAssigneeAccountId: maya.accountId,
+          newAssigneeDisplayName: maya.displayName,
+          reassigned: true,
+          commentPosted: true,
+        },
+      ],
+    };
+    const hiddenPlan: ExecutedHandoffPlan = {
+      ...visiblePlan,
+      id: 'plan-hidden',
+      executedByAccountId: sam.accountId,
+      outgoingAccountId: sam.accountId,
+      projectKey: 'SECRET',
+      tickets: [{ ...visiblePlan.tickets[0], issueKey: 'SECRET-1', issueId: '999' }],
+    };
+
+    mockJira.getCurrentUser.mockResolvedValue(alex);
+    mockJira.listJiraProjects.mockResolvedValue([{ id: '1', key: 'REL', name: 'Baton' }]);
+    mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue({ id: '101', key: 'REL-1' })]);
+    let pageCalls = 0;
+    mockHistory.queryHandoffPlans.mockImplementation(async () => {
+      pageCalls += 1;
+      return {
+        plans: pageCalls === 1 ? [visiblePlan] : [{ ...hiddenPlan, id: `plan-hidden-${pageCalls}` }],
+        nextCursor: `cursor-${pageCalls}`,
+      };
+    });
+
+    const history = await listHandoffHistory(10);
+    expect(pageCalls).toBe(8);
+    expect(history.map((p) => p.id)).toEqual(['plan-visible-1']);
+  });
+
+  it('retries contended plan locks during acknowledgeTicketHandoff and runs TWG upload outside the lock', async () => {
+    const plan: ExecutedHandoffPlan = {
+      id: 'plan-ack-retry',
+      executedAt: '2026-12-14T10:00:00.000Z',
+      executedByAccountId: alex.accountId,
+      outgoingAccountId: alex.accountId,
+      outgoingDisplayName: alex.displayName,
+      projectKey: 'REL',
+      totalTickets: 1,
+      reassignedCount: 1,
+      criticalOrHighRiskCount: 0,
+      tribalKnowledgeGapCount: 0,
+      twgIngested: false,
+      tickets: [
+        {
+          issueKey: 'REL-55',
+          issueId: '55',
+          summary: 'Contended ack ticket',
+          riskLevel: 'Medium',
+          riskScore: 30,
+          newAssigneeAccountId: maya.accountId,
+          newAssigneeDisplayName: maya.displayName,
+          reassigned: true,
+          commentPosted: true,
+        },
+      ],
+    };
+
+    mockJira.getCurrentUser.mockResolvedValue(maya);
+    mockJira.fetchSingleIssue.mockResolvedValue(
+      makeIssue({ id: '55', key: 'REL-55', assignee: maya })
+    );
+    mockHistory.getHandoffPlanById.mockResolvedValue(plan);
+    mockHistory.getActiveIssuePlanId.mockResolvedValue(plan.id);
+    mockHistory.saveTicketAcknowledgment.mockResolvedValue(2026);
+
+    let planLockAttempts = 0;
+    let planLockHeld = false;
+    mockHistory.withHandoffLock.mockImplementation(async (key: string, op: () => Promise<unknown>) => {
+      if (key === `plan:${plan.id}`) {
+        planLockAttempts += 1;
+        if (planLockAttempts === 1) {
+          throw new Error('Could not acquire the handoff lock.');
+        }
+        planLockHeld = true;
+        try {
+          return await op();
+        } finally {
+          planLockHeld = false;
+        }
+      }
+      return op();
+    });
+    mockTwg.ingestHandoffPlansToTeamworkGraph.mockImplementationOnce(async () => {
+      expect(planLockHeld).toBe(false);
+      return { ingested: true, acceptedCount: 1, rejectedCount: 0, connectionCount: 1, entityIds: ['twg:1'], errors: [] };
+    });
+
+    const ack = await acknowledgeTicketHandoff({ issueKey: 'REL-55', planId: plan.id });
+    expect(planLockAttempts).toBe(2);
+    expect(ack.acknowledgedCount).toBe(1);
+    expect(mockTwg.ingestHandoffPlansToTeamworkGraph).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves org-wide batch handoff backup display names per project via assignableUsersByProject', async () => {
+    const farUser: JiraUser = { accountId: 'acc-600', displayName: 'Zoe Faraway' };
+    const issue = makeIssue({ id: '600', key: 'OPS-600', projectKey: 'OPS', assignee: alex });
+
+    mockJira.getCurrentUser.mockResolvedValue(alex);
+    mockJira.fetchIssuesByKeys.mockResolvedValue([issue]);
+    mockJira.listAssignableUsers.mockResolvedValue([alex]);
+    mockJira.assignableUsersByProject.mockResolvedValue(new Map([['OPS', [alex, farUser]]]));
+    mockJira.fetchIssueAssignment.mockResolvedValue({ issueId: '600', accountId: alex.accountId, done: false });
+
+    const plan = await executeBatchHandoff({
+      outgoingAccountId: alex.accountId,
+      assignments: [{ issueKey: 'OPS-600', newAssigneeAccountId: farUser.accountId, expectedAssigneeAccountId: alex.accountId }],
+    });
+    expect(plan.tickets[0].newAssigneeDisplayName).toBe('Zoe Faraway');
   });
 });

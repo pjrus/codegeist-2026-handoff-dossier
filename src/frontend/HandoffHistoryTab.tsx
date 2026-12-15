@@ -1,4 +1,7 @@
-import { remainingRollbackKeys as getRemainingRollbackIssueKeys } from '../engine/scoring';
+import {
+  acknowledgmentCounts,
+  remainingRollbackKeys as getRemainingRollbackIssueKeys,
+} from '../engine/scoring';
 import React from 'react';
 import {
   Box,
@@ -20,7 +23,6 @@ import {
   Strong,
   Text,
 } from '@forge/react';
-import { normalizeIssueKey } from '../engine/queryUtils';
 import { ExecutedHandoffPlan, WelcomeBackDiff } from '../engine/types';
 import { cardRowStyle, tabPanelContentStyle } from './styles';
 
@@ -114,13 +116,7 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
                 </SectionMessage>
               );
             }
-            const reassignedKeys = new Set(
-              plan.tickets.filter((t) => t.reassigned).map((t) => normalizeIssueKey(t.issueKey))
-            );
-            const totalHandedOff = reassignedKeys.size || plan.reassignedCount;
-            const acknowledgedCount = Object.keys(plan.acknowledgments ?? {}).filter((k) =>
-              reassignedKeys.size > 0 ? reassignedKeys.has(normalizeIssueKey(k)) : true
-            ).length;
+            const { acknowledgedCount, totalHandedOff } = acknowledgmentCounts(plan);
             const isRolledBack = Boolean(plan.rolledBackAt);
             const canManagePlan = isPlanCoordinator(plan, currentUserAccountId);
 

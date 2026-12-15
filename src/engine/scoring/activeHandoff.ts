@@ -26,6 +26,21 @@ export function handoffStatus(plan: ExecutedHandoffPlan) {
   return { status, outstandingCount, dossierPending: Boolean(plan.dossierPending) };
 }
 
+export function acknowledgmentCounts(
+  plan: Pick<ExecutedHandoffPlan, 'tickets' | 'reassignedCount' | 'acknowledgments'>
+): { acknowledgedCount: number; totalHandedOff: number } {
+  const reassignedKeys = new Set(
+    plan.tickets.filter((t) => t.reassigned).map((t) => normalizeIssueKey(t.issueKey))
+  );
+  const totalHandedOff = reassignedKeys.size || plan.reassignedCount;
+  const ackKeys = new Set(
+    Object.keys(plan.acknowledgments ?? {})
+      .map(normalizeIssueKey)
+      .filter((key) => (reassignedKeys.size > 0 ? reassignedKeys.has(key) : Boolean(key)))
+  );
+  return { acknowledgedCount: ackKeys.size, totalHandedOff };
+}
+
 export function executionSummary(plan: ExecutedHandoffPlan) {
   return {
     executionPending: plan.executionPending,

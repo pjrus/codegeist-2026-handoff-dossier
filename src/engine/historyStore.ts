@@ -582,3 +582,50 @@ export async function findLatestActivePlanForUser(
 
   return undefined;
 }
+
+/**
+ * Looks up active handoff plans for a list of teammates in batches via the O(1)
+ * `baton:user-active:<accountId>` index so active-leave detection does not scan
+ * recent history or miss teammates out for more than 25 plans.
+ */
+export async function findActivePlansForUsers(
+  accountIds: string[]
+): Promise<ExecutedHandoffPlan[]> {
+  const uniqueIds = Array.from(new Set(accountIds.map((id) => id.trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) return [];
+
+  const planIdByAccount = new Map<string, string>();
+  const keyToAccount = new Map(uniqueIds.map((id) => [buildUserActiveKey(id), id]));
+  const keys = Array.from(keyToAccount.keys());
+
+  for (let index = 0; index < keys.length; index += 25) {
+    const batch = keys.slice(index, index + 25).map((key) => ({ key }));
+    const { successfulKeys, failedKeys } = await kvs.batchGet<string | OwnerIndex>(batch);
+    const retried = await mapWithConcurrency(failedKeys, 6, async ({ key }) => ({
+      key,
+      value: await kvs.get<string | OwnerIndex>(key),
+    }));
+    for (const entry of [...successfulKeys, ...retried]) {
+      const accountId = keyToAccount.get(entry.key);
+      const value = entry.value;
+      const planId = typeof value === 'string' ? value : value?.[0]?.id;
+      if (accountId && planId) {
+        planIdByAccount.set(accountId, planId);
+      }
+    }
+  }
+
+  if (planIdByAccount.size === 0) return [];
+
+  const results = await mapWithConcurrency(
+    Array.from(planIdByAccount.entries()),
+    6,
+    async ([accountId, planId]) => {
+      const plan = await getRawHandoffPlanById(planId);
+      return plan && plan.outgoingAccountId === accountId && isActiveHandoff(plan)
+        ? plan
+        : undefined;
+    }
+  );
+  return results.filter((plan): plan is ExecutedHandoffPlan => Boolean(plan));
+}

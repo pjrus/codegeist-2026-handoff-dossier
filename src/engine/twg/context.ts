@@ -149,7 +149,6 @@ export async function fetchTeamworkGraphContext(
                 targetAccountId,
                 targetDisplayName: edge.node?.name,
                 weight: 2,
-                relationType: 'TEAM_COLLABORATOR',
               });
             }
           }

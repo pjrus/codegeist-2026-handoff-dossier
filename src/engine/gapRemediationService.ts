@@ -170,9 +170,14 @@ export async function assignBackupDocReview(params: {
   const identity = JSON.stringify([project, params.pageId, params.assigneeAccountId]);
   const taskKey = `baton:review:${createHash('sha256').update(identity).digest('hex')}`;
   const created = await withHandoffLock(taskKey, async () => {
-    const previous = await kvs.get<string>(taskKey);
-    if (previous) {
-      const review = await findReviewByRequest(project, previous);
+    const previous = await kvs.get<number | string | { requestLabel: string }>(taskKey);
+    if (previous !== undefined) {
+      const review = typeof previous === 'number'
+        ? await findReviewByRequest(project, undefined, previous)
+        : await findReviewByRequest(project, typeof previous === 'string' ? previous : previous.requestLabel);
+      if (typeof previous !== 'number' && review.id) {
+        await kvs.set(taskKey, review.id).catch(() => undefined);
+      }
       if (!review.done) {
         // The remote link has a stable globalId. Repeating it repairs a lost
         // response without creating a second review or exposing the page title.
@@ -183,13 +188,15 @@ export async function assignBackupDocReview(params: {
       }
     }
     const requestLabel = `baton-request-${randomUUID()}`;
-    await kvs.set(taskKey, requestLabel);
+    await kvs.set(taskKey, { requestLabel });
     try {
       const result = await createBackupDocReviewJiraTask({ ...params, requestLabel });
+      if (result.id) await kvs.set(taskKey, result.id).catch(() => undefined);
       return { ...result, recovered: false };
     } catch (error) {
       if (jiraRejectedWrite(error, true)) {
-        await kvs.delete(taskKey);
+        if (typeof previous === 'number') await kvs.set(taskKey, previous);
+        else await kvs.delete(taskKey);
         throw error;
       }
       throw new Error(`Review creation is unconfirmed. Check Jira for ${requestLabel}, then retry to recover the task.`, { cause: error });

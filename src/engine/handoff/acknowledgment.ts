@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   findLatestActivePlanForIssue,
   getActiveIssuePlanId,
@@ -7,8 +8,24 @@ import {
 } from '../historyStore';
 import { fetchSingleIssue, getCurrentUser, getSiteBaseUrl } from '../jiraClient';
 import { normalizeIssueKey } from '../queryUtils';
+import { acknowledgmentCounts } from '../scoring';
 import { ingestHandoffPlansToTeamworkGraph } from '../twgClient';
-import { AcknowledgeHandoffResult, HandoffAcknowledgment } from '../types';
+import { AcknowledgeHandoffResult, ExecutedHandoffPlan, HandoffAcknowledgment, JiraUser } from '../types';
+
+async function withPlanLockRetry<T>(planId: string, operation: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    let acquired = false;
+    try {
+      return await withHandoffLock(`plan:${planId}`, async () => {
+        acquired = true;
+        return operation();
+      });
+    } catch (error) {
+      if (acquired || attempt === 3) throw error;
+      await delay(100 * 2 ** attempt);
+    }
+  }
+}
 
 /**
  * Records incoming owner acknowledgment sign-off for a handed-off ticket on its active plan.
@@ -21,18 +38,29 @@ export async function acknowledgeTicketHandoff(params: {
 }): Promise<AcknowledgeHandoffResult> {
   const issueKey = normalizeIssueKey(params.issueKey);
   if (!issueKey) throw new Error('issueKey is required to acknowledge a handoff.');
-  const lookup = params.planId ? undefined : await fetchSingleIssue(issueKey);
+  const [currentUser, siteBaseUrl, lookup] = await Promise.all([
+    getCurrentUser(),
+    getSiteBaseUrl(),
+    params.planId ? Promise.resolve(undefined) : fetchSingleIssue(issueKey),
+  ]);
   const planId = params.planId ?? (await findLatestActivePlanForIssue(issueKey, lookup?.id))?.id;
   if (!planId) throw new Error(`No active handoff plan found for issue ${issueKey}.`);
-  return withHandoffLock(`plan:${planId}`, () => performAcknowledgment(issueKey, planId));
+
+  const { result, updatedPlan } = await withPlanLockRetry(planId, () =>
+    performAcknowledgment(issueKey, planId, currentUser)
+  );
+  if (updatedPlan) {
+    await ingestHandoffPlansToTeamworkGraph([updatedPlan], { siteBaseUrl }).catch(() => undefined);
+  }
+  return result;
 }
 
-async function performAcknowledgment(requestedKey: string, planId: string): Promise<AcknowledgeHandoffResult> {
-  const [currentUser, plan, siteBaseUrl] = await Promise.all([
-    getCurrentUser(),
-    getHandoffPlanById(planId),
-    getSiteBaseUrl(),
-  ]);
+async function performAcknowledgment(
+  requestedKey: string,
+  planId: string,
+  currentUser: JiraUser
+): Promise<{ result: AcknowledgeHandoffResult; updatedPlan?: ExecutedHandoffPlan }> {
+  const plan = await getHandoffPlanById(planId);
 
   if (!plan) {
     throw new Error(`No active handoff plan found for issue ${requestedKey}.`);
@@ -94,22 +122,21 @@ async function performAcknowledgment(requestedKey: string, planId: string): Prom
     ...plan.acknowledgments,
     [issueKey]: acknowledgment,
   };
+  const updatedPlan = existing ? undefined : { ...plan, twgRevision, acknowledgments };
 
-  if (!existing) {
-    const updatedPlan = { ...plan, twgRevision, acknowledgments };
-    await ingestHandoffPlansToTeamworkGraph([updatedPlan], { siteBaseUrl }).catch(() => undefined);
-  }
-
-  const reassignedTickets = plan.tickets.filter((t) => t.reassigned);
-  const trackedKeys = new Set(reassignedTickets.map((t) => normalizeIssueKey(t.issueKey)));
-  const acknowledgedCount = new Set(Object.keys(acknowledgments).map(normalizeIssueKey)
-    .filter(key => trackedKeys.has(key))).size;
+  const { acknowledgedCount, totalHandedOff } = acknowledgmentCounts({
+    ...plan,
+    acknowledgments,
+  });
 
   return {
-    planId: plan.id,
-    issueKey: requestedKey,
-    acknowledgment,
-    acknowledgedCount,
-    totalHandedOffCount: reassignedTickets.length,
+    updatedPlan,
+    result: {
+      planId: plan.id,
+      issueKey: requestedKey,
+      acknowledgment,
+      acknowledgedCount,
+      totalHandedOffCount: totalHandedOff,
+    },
   };
 }

@@ -1,7 +1,7 @@
 import { rovo } from '@forge/bridge';
 
-export const BATON_ROVO_AGENT_NAME = 'Baton Handoff Concierge';
-export const BATON_ROVO_AGENT_KEY = 'baton-handoff-agent';
+const BATON_ROVO_AGENT_NAME = 'Baton Handoff Concierge';
+const BATON_ROVO_AGENT_KEY = 'baton-handoff-agent';
 
 /**
  * Opens Baton's Rovo Agent sidebar with the given prompt.

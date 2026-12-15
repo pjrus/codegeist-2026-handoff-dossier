@@ -7,8 +7,8 @@ import {
 } from '../handoffLifecycleService';
 import { getHandoffPlanById } from '../historyStore';
 import { getCurrentUser, getSiteBaseUrl, getStudioUrl, listJiraProjects } from '../jiraClient';
-import { normalizeIssueKey, normalizeProjectKey } from '../queryUtils';
-import { handoffStatus, isActiveHandoff } from '../scoring';
+import { normalizeProjectKey } from '../queryUtils';
+import { acknowledgmentCounts, handoffStatus, isActiveHandoff } from '../scoring';
 import { ExecutedHandoffPlan } from '../types';
 
 export interface ContinuityActivePlanSummary {
@@ -88,13 +88,7 @@ async function getPinnedPlanDashboard(planId: string): Promise<ContinuityPlanDas
     return { mode: 'plan', planId, accessDenied: true, studioUrl };
   }
 
-  const reassignedKeys = new Set(
-    redacted.tickets.filter((t) => t.reassigned).map((t) => normalizeIssueKey(t.issueKey))
-  );
-  const totalHandedOff = reassignedKeys.size || redacted.reassignedCount;
-  const acknowledgedCount = Object.keys(redacted.acknowledgments ?? {}).filter((k) =>
-    reassignedKeys.has(normalizeIssueKey(k))
-  ).length;
+  const { acknowledgedCount, totalHandedOff } = acknowledgmentCounts(redacted);
 
   return {
     mode: 'plan',

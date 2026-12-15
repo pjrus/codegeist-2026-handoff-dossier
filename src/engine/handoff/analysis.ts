@@ -1,7 +1,7 @@
 import { readThresholds, thresholdsByProject } from './thresholds';
 import { fetchConfluencePagesForUser } from '../confluenceClient';
-import { findLatestActivePlanForIssue } from '../historyStore';
-import { isPlanParticipant, listHandoffHistory } from '../handoffLifecycleService';
+import { findActivePlansForUsers, findLatestActivePlanForIssue } from '../historyStore';
+import { filterVisiblePlans, isPlanParticipant } from '../handoffLifecycleService';
 import {
   countOpenWipByAssignee,
   fetchOpenIssuesForUser,
@@ -64,6 +64,23 @@ function extractActiveLeaveTeammates(
   return { activeLeaveTeammates, unavailableByAccountId };
 }
 
+async function loadVisibleActiveLeave(
+  candidateAccountIds: string[],
+  outgoingAccountId: string,
+  viewerAccountId: string
+): Promise<{
+  activeLeaveTeammates: ActiveLeaveTeammate[];
+  unavailableByAccountId: Map<string, { returnDate?: string }>;
+}> {
+  try {
+    const activePlans = await findActivePlansForUsers(candidateAccountIds);
+    const visiblePlans = await filterVisiblePlans(activePlans, viewerAccountId);
+    return extractActiveLeaveTeammates(visiblePlans, outgoingAccountId);
+  } catch {
+    return { activeLeaveTeammates: [], unavailableByAccountId: new Map() };
+  }
+}
+
 export async function analyzeUserHandoff(
   requestedAccountId: string,
   projectKey?: string,
@@ -76,18 +93,13 @@ export async function analyzeUserHandoff(
       : requestedAccountId;
 
   const normalizedProjectKey = normalizeProjectKey(projectKey);
-  const [issueSearch, teammates, workload, confluenceResult, twgContext, recentPlans] = await Promise.all([
+  const [issueSearch, teammates, workload, confluenceResult, twgContext] = await Promise.all([
     fetchOpenIssuesForUser(outgoingAccountId, normalizedProjectKey, undefined, reconcileIssues),
     listAssignableUsers(normalizedProjectKey),
     countOpenWipByAssignee(normalizedProjectKey),
     fetchConfluencePagesForUser(outgoingAccountId),
     fetchTeamworkGraphContext(outgoingAccountId),
-    listHandoffHistory(25, true).catch(() => [] as ExecutedHandoffPlan[]),
   ]);
-  const { activeLeaveTeammates, unavailableByAccountId } = extractActiveLeaveTeammates(
-    recentPlans,
-    outgoingAccountId
-  );
   const wipByAccountId = workload.partial ? undefined : workload.counts;
   const { issues, truncated } = issueSearch;
   const twgEdges = twgContext.edges;
@@ -106,10 +118,12 @@ export async function analyzeUserHandoff(
     [...usersByProject.values()].flat().filter((user) => user.accountId !== outgoingAccountId)
       .map((user) => [user.accountId, user])
   ).values()];
-  const otherTeammateIds = new Set(otherTeammates.map((u) => u.accountId));
-  const relevantActiveLeaveTeammates = activeLeaveTeammates.filter((t) =>
-    otherTeammateIds.has(t.accountId)
-  );
+  const { activeLeaveTeammates: relevantActiveLeaveTeammates, unavailableByAccountId } =
+    await loadVisibleActiveLeave(
+      otherTeammates.map((u) => u.accountId),
+      outgoingAccountId,
+      currentUser.accountId
+    );
   const singleUserMode = otherTeammates.length === 0 && issues.length > 0 &&
     issues.every((issue) => usersByProject.get(issue.projectKey)?.some((user) => user.accountId === currentUser.accountId));
 
@@ -238,7 +252,7 @@ export async function getTicketContinuityBrief(
   let unavailableByAccountId = new Map<string, { returnDate?: string }>();
 
   if (includeRecommendations) {
-    const [fetchedTeammates, fetchedWip, fetchedConfluence, twgContext, foundPlan, recentPlans] =
+    const [fetchedTeammates, fetchedWip, fetchedConfluence, twgContext, foundPlan] =
       await Promise.all([
         listAssignableUsers(issue.projectKey),
         countOpenWipByAssignee(issue.projectKey),
@@ -249,14 +263,21 @@ export async function getTicketContinuityBrief(
           ? fetchTeamworkGraphContext(outgoingAccountId)
           : Promise.resolve({ edges: [], connectedWorkItemCount: 0, connected: false }),
         findLatestActivePlanForIssue(normalizedKey, issue.id).catch(() => undefined),
-        listHandoffHistory(25, true).catch(() => [] as ExecutedHandoffPlan[]),
       ]);
     teammates = fetchedTeammates;
     wipByAccountId = fetchedWip.partial ? undefined : fetchedWip.counts;
     confluenceResult = fetchedConfluence;
     twgEdges = twgContext.edges;
     activePlan = foundPlan;
-    unavailableByAccountId = extractActiveLeaveTeammates(recentPlans, outgoingAccountId).unavailableByAccountId;
+    unavailableByAccountId = (
+      await loadVisibleActiveLeave(
+        fetchedTeammates
+          .filter((u) => u.accountId !== outgoingAccountId)
+          .map((u) => u.accountId),
+        outgoingAccountId,
+        currentUser.accountId
+      )
+    ).unavailableByAccountId;
   } else {
     const [fetchedConfluence, foundPlan] = await Promise.all([
       issue.remoteConfluencePageIds.length > 0 && outgoingAccountId

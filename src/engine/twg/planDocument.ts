@@ -1,5 +1,5 @@
 import { types as twgTypes } from '@forge/teamwork-graph';
-import { handoffStatus } from '../scoring';
+import { acknowledgmentCounts, handoffStatus } from '../scoring';
 import { getStudioUrl } from '../jiraClient';
 import { ExecutedHandoffPlan } from '../types';
 
@@ -23,7 +23,7 @@ export function getPlanParticipantAccountIds(plan: ExecutedHandoffPlan): string[
 }
 
 function buildSearchablePlanContent(plan: ExecutedHandoffPlan, status: string): string {
-  const ackCount = Object.keys(plan.acknowledgments ?? {}).length;
+  const { acknowledgedCount: ackCount } = acknowledgmentCounts(plan);
   const lines: string[] = [
     `Baton Handoff Plan (${plan.id})`,
     `Status: ${status}`,
@@ -66,7 +66,7 @@ export function buildHandoffPlanGraphObject(
   const dates = [plan.executedAt, plan.updatedAt, plan.rolledBackAt, plan.reclaimedAt, ...acks.map((ack) => ack.acknowledgedAt)];
   const updateMs = Math.max(0, ...dates.map((date) => date ? Date.parse(date) : 0).filter(Number.isFinite));
   const lastUpdatedAt = new Date(updateMs).toISOString();
-  const ackCount = acks.length;
+  const ackCount = acknowledgmentCounts(plan).acknowledgedCount;
   // Advance both stored and legacy revisions so the backfill replaces older documents.
   const updateSequenceNumber = plan.twgRevision === undefined
     ? updateMs * 1000 + Math.min(99, ackCount) + PLAN_GRAPH_SCHEMA * 100

@@ -97,11 +97,12 @@ export async function listAssignableUsers(projectKey?: string): Promise<JiraUser
       .requestJira(
         route`/rest/api/3/user/assignable/search?project=${safeProject}&query=&maxResults=${ASSIGNABLE_SEARCH_MAX_RESULTS}&startAt=0`
       );
-    if (res.ok) {
-      const raw = (await res.json()) as Array<Record<string, unknown>>;
-      if (Array.isArray(raw)) {
-        addValidUsers(raw, usersById);
-      }
+    if (!res.ok) {
+      throw new Error(`Could not load assignable users for project ${safeProject} (${res.status}).`);
+    }
+    const raw = (await res.json()) as Array<Record<string, unknown>>;
+    if (Array.isArray(raw)) {
+      addValidUsers(raw, usersById);
     }
     return Array.from(usersById.values());
   }
@@ -115,7 +116,9 @@ export async function listAssignableUsers(projectKey?: string): Promise<JiraUser
     const res = await api
       .asUser()
       .requestJira(route`/rest/api/3/users/search?maxResults=${pageSize}&startAt=${startAt}`);
-    if (!res.ok) break;
+    if (!res.ok) {
+      throw new Error(`Could not load assignable users (${res.status}).`);
+    }
     const raw = (await res.json()) as Array<Record<string, unknown>>;
     if (!Array.isArray(raw) || raw.length === 0) break;
     addValidUsers(raw, usersById);

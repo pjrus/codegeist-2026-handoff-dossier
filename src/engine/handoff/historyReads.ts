@@ -146,13 +146,31 @@ export async function listVisibleHandoffHistory(
       visible.push(...projected.filter((plan) => plan.totalTickets > 0 || isPlanParticipant(plan, userAccountId)));
     }
     if (visible.length >= capped || !res.nextCursor) break;
-    if (page === MAX_HISTORY_SCAN_PAGES - 1) {
-      throw new Error('Could not verify recent visible handoffs within the history scan limit.');
-    }
     cursor = res.nextCursor;
   }
 
   return visible;
+}
+
+/**
+ * Permission-checks a small list of candidate plans (such as active-leave lookups)
+ * without scanning history or fetching Jira projects when the input is empty.
+ */
+export async function filterVisiblePlans(
+  plans: ExecutedHandoffPlan[],
+  userAccountId: string
+): Promise<ExecutedHandoffPlan[]> {
+  if (plans.length === 0) return [];
+  const visibleProjects = await listJiraProjects(true);
+  const visibleProjectKeys = new Set(
+    visibleProjects.map((p) => normalizeProjectKey(p.key)).filter((k): k is string => Boolean(k))
+  );
+  const candidates = plans.filter((plan) => canUserViewPlan(plan, userAccountId, visibleProjectKeys));
+  if (candidates.length === 0) return [];
+  const readable = await readVisibleKeys(candidates);
+  return candidates
+    .map((plan) => projectVisiblePlan(plan, userAccountId, readable))
+    .filter((plan) => plan.totalTickets > 0 || isPlanParticipant(plan, userAccountId));
 }
 
 /**

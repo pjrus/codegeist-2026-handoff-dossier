@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  acknowledgmentCounts,
   aggregateBackupCandidates,
   autoBalanceAssignments,
   buildContinuityBriefText,
@@ -129,7 +130,6 @@ describe('Baton deterministic scoring engine', () => {
         sourceAccountId: 'user-alex',
         targetAccountId: 'user-maya',
         weight: 3,
-        relationType: 'COLLABORATES_WITH',
       },
     ];
 
@@ -353,7 +353,7 @@ describe('Baton deterministic scoring engine', () => {
       [],
       [criticalIssue],
       teammates,
-      [{ sourceAccountId: 'user-alex', targetAccountId: 'user-maya', weight: 4, relationType: 'COLLABORATES' }],
+      [{ sourceAccountId: 'user-alex', targetAccountId: 'user-maya', weight: 4 }],
       { 'user-maya': 0, 'user-sam': 2 },
       'user-alex',
       { unavailableByAccountId: unavailable }
@@ -423,5 +423,22 @@ describe('Baton deterministic scoring engine', () => {
       new Set(['user-maya', 'user-sam'])
     );
     expect(noneLeft).toEqual({});
+  });
+
+  it('acknowledgmentCounts deduplicates case-insensitive keys and counts only reassigned tickets', () => {
+    const counts = acknowledgmentCounts({
+      reassignedCount: 2,
+      tickets: [
+        { issueKey: 'REL-1', summary: 'A', riskLevel: 'High', riskScore: 60, newAssigneeAccountId: 'u2', newAssigneeDisplayName: 'Bob', reassigned: true, commentPosted: true },
+        { issueKey: 'REL-2', summary: 'B', riskLevel: 'Low', riskScore: 10, newAssigneeAccountId: 'u2', newAssigneeDisplayName: 'Bob', reassigned: true, commentPosted: true },
+        { issueKey: 'REL-3', summary: 'C', riskLevel: 'Low', riskScore: 10, newAssigneeAccountId: 'u2', newAssigneeDisplayName: 'Bob', reassigned: false, commentPosted: false },
+      ],
+      acknowledgments: {
+        'rel-1': { issueKey: 'rel-1', acknowledgedByAccountId: 'u2', acknowledgedByDisplayName: 'Bob', acknowledgedAt: '2026-12-14T10:00:00Z' },
+        'REL-1': { issueKey: 'REL-1', acknowledgedByAccountId: 'u2', acknowledgedByDisplayName: 'Bob', acknowledgedAt: '2026-12-14T10:00:00Z' },
+        'REL-3': { issueKey: 'REL-3', acknowledgedByAccountId: 'u2', acknowledgedByDisplayName: 'Bob', acknowledgedAt: '2026-12-14T10:00:00Z' },
+      },
+    });
+    expect(counts).toEqual({ acknowledgedCount: 1, totalHandedOff: 2 });
   });
 });

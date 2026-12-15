@@ -82,7 +82,6 @@ export interface TwgCollaborationEdge {
   targetAccountId: string;
   targetDisplayName?: string;
   weight: number;
-  relationType: string;
 }
 
 export interface RiskFactor {
