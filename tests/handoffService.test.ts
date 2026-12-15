@@ -2983,4 +2983,172 @@ describe('Handoff service orchestration', () => {
     // Stopped on page 1 instead of looping through all 8 scan pages
     expect(mockHistory.queryHandoffPlans).toHaveBeenCalledTimes(1);
   });
+
+  it('auto-detects teammates on active handoffs and skips them as default backups in analyzeUserHandoff', async () => {
+    const sam: JiraUser = { accountId: 'acc-sam', displayName: 'Sam Patel' };
+    const issue = makeIssue({
+      key: 'REL-42',
+      comments: [
+        {
+          authorAccountId: maya.accountId,
+          authorDisplayName: maya.displayName,
+          created: '2026-12-10T09:00:00Z',
+          excerpt: 'Maya knows this deeply',
+        },
+      ],
+    });
+    mockJira.getCurrentUser.mockResolvedValue(alex);
+    mockJira.listJiraProjects.mockResolvedValue([{ id: '1', key: 'REL', name: 'Baton' }]);
+    mockJira.fetchOpenIssuesForUser.mockResolvedValue({ issues: [issue], truncated: false });
+    mockJira.listAssignableUsers.mockResolvedValue([alex, maya, sam]);
+    mockJira.assignableUsersByProject.mockResolvedValue(new Map([['REL', [alex, maya, sam]]]));
+    mockJira.countOpenWipByAssignee.mockResolvedValue({ counts: { [maya.accountId]: 0, [sam.accountId]: 1 }, partial: false });
+    mockJira.fetchIssuesByKeys.mockResolvedValue([makeIssue({ key: 'REL-99', id: '99' })]);
+
+    const mayaActivePlan: ExecutedHandoffPlan = {
+      id: 'plan-maya-ooo',
+      executedAt: '2026-12-14T10:00:00.000Z',
+      executedByAccountId: alex.accountId,
+      outgoingAccountId: maya.accountId,
+      outgoingDisplayName: maya.displayName,
+      projectKey: 'REL',
+      returnDate: '2026-12-29',
+      totalTickets: 1,
+      reassignedCount: 1,
+      criticalOrHighRiskCount: 1,
+      tribalKnowledgeGapCount: 0,
+      twgIngested: false,
+      tickets: [
+        {
+          issueKey: 'REL-99',
+          issueId: '99',
+          summary: 'Maya ticket',
+          riskLevel: 'High',
+          riskScore: 60,
+          newAssigneeAccountId: sam.accountId,
+          newAssigneeDisplayName: sam.displayName,
+          reassigned: true,
+          commentPosted: true,
+        },
+      ],
+    };
+    mockHistory.queryHandoffPlans.mockResolvedValue({ plans: [mayaActivePlan], nextCursor: undefined });
+
+    const preview = await analyzeUserHandoff(alex.accountId, 'REL');
+    expect(preview.activeLeaveTeammates).toEqual([
+      {
+        accountId: maya.accountId,
+        displayName: maya.displayName,
+        planId: 'plan-maya-ooo',
+        returnDate: '2026-12-29',
+      },
+    ]);
+    expect(preview.tickets[0].defaultReplacementAccountId).toBe(sam.accountId);
+    expect(preview.tickets[0].recommendedReplacements[0].accountId).toBe(sam.accountId);
+    expect(preview.tickets[0].recommendedReplacements[1]).toMatchObject({
+      accountId: maya.accountId,
+      onActiveLeave: true,
+      leaveReturnDate: '2026-12-29',
+    });
+    expect(preview.rankedBackups?.map((b) => b.accountId)).toEqual([sam.accountId]);
+  });
+
+  it('supports project-scoped team continuity and permission-checked pinned plan mode in getContinuityDashboard', async () => {
+    const engIssue = makeIssue({ key: 'ENG-1', projectKey: 'ENG', dueDate: '2020-01-01' });
+    const opsIssue = makeIssue({ key: 'OPS-1', projectKey: 'OPS' });
+    mockJira.getCurrentUser.mockResolvedValue(alex);
+    mockJira.listJiraProjects.mockResolvedValue([
+      { id: '1', key: 'ENG', name: 'Engineering' },
+      { id: '2', key: 'OPS', name: 'Operations' },
+    ]);
+    mockJira.fetchOpenIssuesForProject.mockResolvedValue({ issues: [engIssue], truncated: false });
+    mockJira.fetchIssuesByKeys.mockResolvedValue([engIssue, opsIssue]);
+
+    const engPlan: ExecutedHandoffPlan = {
+      id: 'plan-eng-1',
+      executedAt: '2026-12-14T08:00:00.000Z',
+      executedByAccountId: alex.accountId,
+      outgoingAccountId: alex.accountId,
+      outgoingDisplayName: alex.displayName,
+      projectKey: 'ENG',
+      leaveStartDate: '2026-12-16',
+      returnDate: '2026-12-30',
+      totalTickets: 1,
+      reassignedCount: 1,
+      criticalOrHighRiskCount: 1,
+      tribalKnowledgeGapCount: 1,
+      twgIngested: true,
+      acknowledgments: {
+        'ENG-1': {
+          issueKey: 'ENG-1',
+          acknowledgedByAccountId: maya.accountId,
+          acknowledgedByDisplayName: maya.displayName,
+          acknowledgedAt: '2026-12-14T09:00:00.000Z',
+        },
+      },
+      tickets: [
+        {
+          issueKey: 'ENG-1',
+          summary: 'Critical rollout',
+          riskLevel: 'Critical',
+          riskScore: 90,
+          newAssigneeAccountId: maya.accountId,
+          newAssigneeDisplayName: maya.displayName,
+          reassigned: true,
+          commentPosted: true,
+        },
+      ],
+    };
+    const opsPlan: ExecutedHandoffPlan = {
+      ...engPlan,
+      id: 'plan-ops-1',
+      projectKey: 'OPS',
+      tickets: [{ ...engPlan.tickets[0], issueKey: 'OPS-1' }],
+    };
+    mockHistory.queryHandoffPlans.mockResolvedValue({ plans: [engPlan, opsPlan], nextCursor: undefined });
+
+    const teamResult = await getContinuityDashboard({ projectKey: 'eng' });
+    expect(teamResult).toMatchObject({
+      mode: 'team',
+      projectKey: 'ENG',
+      active: 1,
+      historyCount: 1,
+    });
+    if (teamResult.mode === 'team') {
+      expect(teamResult.activePlans).toHaveLength(1);
+      expect(teamResult.activePlans[0]).toMatchObject({
+        id: 'plan-eng-1',
+        outgoingDisplayName: alex.displayName,
+        returnDate: '2026-12-30',
+        studioPlanUrl: 'https://demo.atlassian.net/jira/apps/app-id/env-id?dossierPlan=plan-eng-1',
+      });
+    }
+    expect(mockHistory.hydratePlans).not.toHaveBeenCalled();
+
+    // Pinned plan mode — authorized viewer sees live permission-checked dossier
+    mockHistory.getHandoffPlanById.mockResolvedValueOnce(engPlan);
+    mockJira.fetchIssuesByKeys.mockResolvedValueOnce([engIssue]);
+    const pinnedResult = await getContinuityDashboard({ planId: 'plan-eng-1' });
+    expect(pinnedResult).toMatchObject({
+      mode: 'plan',
+      planId: 'plan-eng-1',
+      accessDenied: false,
+      acknowledgedCount: 1,
+      totalHandedOff: 1,
+      studioPlanUrl: 'https://demo.atlassian.net/jira/apps/app-id/env-id?dossierPlan=plan-eng-1',
+    });
+
+    // Pinned plan mode — unauthorized viewer (not a participant & no access to project) gets accessDenied
+    const outsider: JiraUser = { accountId: 'acc-outsider', displayName: 'Outside Viewer' };
+    mockJira.getCurrentUser.mockResolvedValueOnce(outsider);
+    mockJira.listJiraProjects.mockResolvedValueOnce([]);
+    mockHistory.getHandoffPlanById.mockResolvedValueOnce(engPlan);
+    const deniedResult = await getContinuityDashboard({ planId: 'plan-eng-1' });
+    expect(deniedResult).toEqual({
+      mode: 'plan',
+      planId: 'plan-eng-1',
+      accessDenied: true,
+      studioUrl: 'https://demo.atlassian.net/jira/apps/app-id/env-id',
+    });
+  });
 });

@@ -54,6 +54,17 @@ modules:
       tooltip: Inspect Confluence page Bus Factor, contributors, and assign a backup reviewer
       icon: resource:assets;logo.png
 
+  macro:
+    - key: baton-confluence-continuity-macro
+      title: Baton — Team Continuity & Handoff Dossier
+      description: Live, permission-checked team resilience, bus factor risks, and active handoff coverage for Confluence pages.
+      resource: macro-view
+      render: native
+      resolver:
+        function: resolver
+      config: true
+      category: reporting
+
   rovo:skill:
     - key: work-handoff-continuity
       source:
@@ -332,6 +343,8 @@ modules:
 resources:
   - key: main
     path: src/frontend/index.tsx
+  - key: macro-view
+    path: src/frontend/macroIndex.tsx
   - key: assets
     path: assets
 

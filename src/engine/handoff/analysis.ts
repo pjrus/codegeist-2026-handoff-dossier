@@ -1,7 +1,7 @@
 import { readThresholds, thresholdsByProject } from './thresholds';
 import { fetchConfluencePagesForUser } from '../confluenceClient';
 import { findLatestActivePlanForIssue } from '../historyStore';
-import { isPlanParticipant } from '../handoffLifecycleService';
+import { isPlanParticipant, listHandoffHistory } from '../handoffLifecycleService';
 import {
   countOpenWipByAssignee,
   fetchOpenIssuesForUser,
@@ -18,11 +18,14 @@ import {
   computeRiskScore,
   detectTribalKnowledgeGaps,
   hasTribalKnowledgeGap,
+  isActiveHandoff,
   rankReplacementCandidates,
+  selectDefaultReplacement,
 } from '../scoring';
 import { normalizeIssueKey, normalizeProjectKey } from '../queryUtils';
 import { fetchTeamworkGraphContext } from '../twgClient';
 import {
+  ActiveLeaveTeammate,
   ActiveTicketHandoff,
   AnalyzedTicket,
   ConfluencePageSnapshot,
@@ -34,6 +37,32 @@ import {
 import { resolveLinkedConfluencePages } from './linkedPages';
 
 const MAX_RECOMMENDED_REPLACEMENTS = 20;
+
+function extractActiveLeaveTeammates(
+  plans: ExecutedHandoffPlan[],
+  outgoingAccountId: string
+): {
+  activeLeaveTeammates: ActiveLeaveTeammate[];
+  unavailableByAccountId: Map<string, { returnDate?: string }>;
+} {
+  const activeLeaveTeammates: ActiveLeaveTeammate[] = [];
+  const unavailableByAccountId = new Map<string, { returnDate?: string }>();
+  for (const plan of plans) {
+    if (!isActiveHandoff(plan)) continue;
+    const accountId = plan.outgoingAccountId?.trim();
+    if (!accountId || accountId === outgoingAccountId || unavailableByAccountId.has(accountId)) {
+      continue;
+    }
+    unavailableByAccountId.set(accountId, { returnDate: plan.returnDate });
+    activeLeaveTeammates.push({
+      accountId,
+      displayName: plan.outgoingDisplayName,
+      planId: plan.id,
+      ...(plan.returnDate ? { returnDate: plan.returnDate } : {}),
+    });
+  }
+  return { activeLeaveTeammates, unavailableByAccountId };
+}
 
 export async function analyzeUserHandoff(
   requestedAccountId: string,
@@ -47,13 +76,18 @@ export async function analyzeUserHandoff(
       : requestedAccountId;
 
   const normalizedProjectKey = normalizeProjectKey(projectKey);
-  const [issueSearch, teammates, workload, confluenceResult, twgContext] = await Promise.all([
+  const [issueSearch, teammates, workload, confluenceResult, twgContext, recentPlans] = await Promise.all([
     fetchOpenIssuesForUser(outgoingAccountId, normalizedProjectKey, undefined, reconcileIssues),
     listAssignableUsers(normalizedProjectKey),
     countOpenWipByAssignee(normalizedProjectKey),
     fetchConfluencePagesForUser(outgoingAccountId),
     fetchTeamworkGraphContext(outgoingAccountId),
+    listHandoffHistory(25, true).catch(() => [] as ExecutedHandoffPlan[]),
   ]);
+  const { activeLeaveTeammates, unavailableByAccountId } = extractActiveLeaveTeammates(
+    recentPlans,
+    outgoingAccountId
+  );
   const wipByAccountId = workload.partial ? undefined : workload.counts;
   const { issues, truncated } = issueSearch;
   const twgEdges = twgContext.edges;
@@ -72,6 +106,10 @@ export async function analyzeUserHandoff(
     [...usersByProject.values()].flat().filter((user) => user.accountId !== outgoingAccountId)
       .map((user) => [user.accountId, user])
   ).values()];
+  const otherTeammateIds = new Set(otherTeammates.map((u) => u.accountId));
+  const relevantActiveLeaveTeammates = activeLeaveTeammates.filter((t) =>
+    otherTeammateIds.has(t.accountId)
+  );
   const singleUserMode = otherTeammates.length === 0 && issues.length > 0 &&
     issues.every((issue) => usersByProject.get(issue.projectKey)?.some((user) => user.accountId === currentUser.accountId));
 
@@ -103,7 +141,7 @@ export async function analyzeUserHandoff(
             twgEdges,
             wipByAccountId,
             outgoingAccountId,
-            { collaboratorIndex }
+            { collaboratorIndex, unavailableByAccountId }
           );
 
       return {
@@ -114,7 +152,9 @@ export async function analyzeUserHandoff(
         linkedPages,
         hasTribalKnowledgeGap: hasGap,
         recommendedReplacements,
-        defaultReplacementAccountId: recommendedReplacements[0]?.accountId,
+        defaultReplacementAccountId: singleUserMode
+          ? recommendedReplacements[0]?.accountId
+          : selectDefaultReplacement(recommendedReplacements),
       };
     })
     .sort((a, b) => b.riskScore - a.riskScore);
@@ -158,6 +198,9 @@ export async function analyzeUserHandoff(
     gaps,
     soloDocs,
     availableTeammates: singleUserMode ? [currentUser] : otherTeammates,
+    ...(relevantActiveLeaveTeammates.length > 0
+      ? { activeLeaveTeammates: relevantActiveLeaveTeammates }
+      : {}),
     wipByAccountId,
     wipThreshold: normalizedProjectKey ? thresholds.get(normalizedProjectKey)?.wipThreshold : undefined,
     wipPartial: workload.partial || undefined,
@@ -192,9 +235,10 @@ export async function getTicketContinuityBrief(
   };
   let twgEdges: TwgCollaborationEdge[] = [];
   let activePlan: ExecutedHandoffPlan | undefined;
+  let unavailableByAccountId = new Map<string, { returnDate?: string }>();
 
   if (includeRecommendations) {
-    const [fetchedTeammates, fetchedWip, fetchedConfluence, twgContext, foundPlan] =
+    const [fetchedTeammates, fetchedWip, fetchedConfluence, twgContext, foundPlan, recentPlans] =
       await Promise.all([
         listAssignableUsers(issue.projectKey),
         countOpenWipByAssignee(issue.projectKey),
@@ -205,12 +249,14 @@ export async function getTicketContinuityBrief(
           ? fetchTeamworkGraphContext(outgoingAccountId)
           : Promise.resolve({ edges: [], connectedWorkItemCount: 0, connected: false }),
         findLatestActivePlanForIssue(normalizedKey, issue.id).catch(() => undefined),
+        listHandoffHistory(25, true).catch(() => [] as ExecutedHandoffPlan[]),
       ]);
     teammates = fetchedTeammates;
     wipByAccountId = fetchedWip.partial ? undefined : fetchedWip.counts;
     confluenceResult = fetchedConfluence;
     twgEdges = twgContext.edges;
     activePlan = foundPlan;
+    unavailableByAccountId = extractActiveLeaveTeammates(recentPlans, outgoingAccountId).unavailableByAccountId;
   } else {
     const [fetchedConfluence, foundPlan] = await Promise.all([
       issue.remoteConfluencePageIds.length > 0 && outgoingAccountId
@@ -237,7 +283,7 @@ export async function getTicketContinuityBrief(
         twgEdges,
         wipByAccountId,
         outgoingAccountId,
-        { maxResults: MAX_RECOMMENDED_REPLACEMENTS }
+        { maxResults: MAX_RECOMMENDED_REPLACEMENTS, unavailableByAccountId }
       )
     : [];
 
@@ -249,10 +295,13 @@ export async function getTicketContinuityBrief(
     linkedPages,
     hasTribalKnowledgeGap: hasGap,
     recommendedReplacements,
-    defaultReplacementAccountId: recommendedReplacements[0]?.accountId,
+    defaultReplacementAccountId: selectDefaultReplacement(recommendedReplacements),
   };
 
-  const topCandidateName = recommendedReplacements[0]?.displayName ?? 'Incoming Owner';
+  const topCandidateName =
+    recommendedReplacements.find((c) => c.accountId === analyzed.defaultReplacementAccountId)?.displayName ??
+    recommendedReplacements[0]?.displayName ??
+    'Incoming Owner';
   const latest = issue.commentsTruncated ? await fetchLatestJiraComment(issue.key).catch(() => undefined) : undefined;
   const briefTicket = issue.commentsTruncated
     ? { ...analyzed, issue: { ...issue, comments: latest ? [latest] : [] } }

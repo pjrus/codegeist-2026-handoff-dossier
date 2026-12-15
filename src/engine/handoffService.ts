@@ -27,5 +27,11 @@ export {
   resumeHandoffSummary,
 } from './handoff/execution';
 export { publishDraftHandoffDossier } from './handoff/dossiers';
-export { getContinuityDashboard } from './handoff/dashboard';
+export {
+  getContinuityDashboard,
+  type ContinuityActivePlanSummary,
+  type ContinuityTeamDashboard,
+  type ContinuityPlanDashboard,
+  type ContinuityDashboardResult,
+} from './handoff/dashboard';
 export { projectThresholds } from './handoff/thresholds';

@@ -13,8 +13,8 @@ When a team member goes on planned leave, takes an unexpected absence, or transi
 
 **Baton — Work Handoff & Continuity** gives Managers and Team Leads a **Handoff Studio** across Jira and Confluence that:
 1. Deterministically computes **Handoff Risk Scores (0–100)**, **Tribal Knowledge Gap Flags**, **Proactive Team Bus Factor Radar**, and **Smart Replacement Rankings** from Jira, Confluence, and Teamwork Graph.
-2. Provides a **Preview-then-Apply** workflow with workload auto-balancing, backup overload guardrails, and editable assignee dropdowns before executing in one click.
-3. Batch-reassigns Jira issues, posts tailored continuity briefs as issue comments, publishes a **Confluence Handoff Dossier** landing page, tracks acknowledgments, reclaims, and rollbacks in Forge KVS, and ingests executed Handoff Plans into **Teamwork Graph**.
+2. Provides a **Preview-then-Apply** workflow with workload auto-balancing, backup overload guardrails, active-leave / holiday overlap exclusions, and editable assignee dropdowns before executing in one click.
+3. Batch-reassigns Jira issues, posts tailored continuity briefs as issue comments, publishes a **Confluence Handoff Dossier** landing page, embeds live permission-checked continuity and pinned handoff dossiers via a **Confluence Macro** and **Jira Dashboard Gadget**, tracks acknowledgments, reclaims, and rollbacks in Forge KVS, and ingests executed Handoff Plans into **Teamwork Graph**.
 4. Powers an action-capable **Rovo Agent ("Baton Handoff Concierge")** with a `rovo:skill` playbook and **Forge MCP tools** (including `get_handoff_context` and `get_ticket_continuity_brief`, with aliases for existing callers) reusing the same backend engine.
 
 ## Hackathon Target

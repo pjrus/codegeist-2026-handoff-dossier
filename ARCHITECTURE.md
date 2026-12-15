@@ -41,6 +41,7 @@ flowchart LR
 | `jira:dashboardGadget` | Shows resilience, critical dependencies, undocumented high-risk work and active handoffs among the last 10 visible plans | Core Product / Design |
 | `jira:issuePanel` | Shows the issue continuity card and handoff acknowledgment | Core Product / Design |
 | `confluence:globalPage` / `confluence:contentBylineItem` | Opens Studio from Confluence and shows document continuity information | Core Product / Design |
+| `macro` (`baton-confluence-continuity-macro`) | Embeddable Confluence macro (`macro-view` resource with `config: true`) rendering live, permission-checked Team Continuity (optional `projectKey`) or a pinned Handoff Dossier (`planId`) | Core Product / Business Teams |
 | `rovo:agent` | **Handoff Concierge** conversational agent | Best Agents (Rovo) |
 | `action` / `rovo:skill` | Reusable analysis, ticket brief, history, Welcome Back, Bus Factor, preview, and publishing actions | Best Agents (Rovo) |
 | `rovo:mcp` | Exposes `get_handoff_context` and `get_ticket_continuity_brief` | Best App with Atlassian MCP |
@@ -56,7 +57,7 @@ Public callers keep importing the entry modules. Those files re-export the imple
 
 | Module | Responsibility |
 | :--- | :--- |
-| [handoff/dashboard.ts](src/engine/handoff/dashboard.ts) | Combines the Bus Factor scan with permission-filtered history. Summary reads batch Jira checks, skip acknowledgments and report unavailable counts on failure. |
+| [handoff/dashboard.ts](src/engine/handoff/dashboard.ts) | Combines the Bus Factor scan with permission-filtered history (optional `projectKey`) and supports permission-checked pinned Handoff Plan mode (`planId`) for the Confluence macro and Jira gadget. Summary reads batch Jira checks, skip acknowledgments and report unavailable counts on failure. |
 | [handoff/thresholds.ts](src/engine/handoff/thresholds.ts) | Stores urgency and workload settings by Jira project ID. The first read copies existing project-key settings without overwriting newer values. Only project admins can change settings. |
 | [handoff/studio.ts](src/engine/handoff/studio.ts) | Studio bootstrap and preparing a ticket handoff inside Studio |
 | [handoff/analysis.ts](src/engine/handoff/analysis.ts) | User handoff analysis and the ticket continuity brief |
@@ -85,7 +86,7 @@ Public callers keep importing the entry modules. Those files re-export the imple
 
 ### Studio UI
 
-[App.tsx](src/frontend/App.tsx) routes Forge product context to the issue panel, the Confluence byline, or Handoff Studio. Studio keeps request state next to the workflow that uses it.
+[App.tsx](src/frontend/App.tsx) routes Forge product context to the issue panel, the Confluence byline, the Jira Dashboard Gadget ([ContinuityGadget.tsx](src/frontend/ContinuityGadget.tsx)), or Handoff Studio. The Confluence macro uses its own entry point ([macroIndex.tsx](src/frontend/macroIndex.tsx) → [ConfluenceContinuityMacro.tsx](src/frontend/ConfluenceContinuityMacro.tsx)) so `ForgeReconciler.addConfig` stays isolated to the macro resource; both the gadget and macro share [ContinuityCard.tsx](src/frontend/ContinuityCard.tsx). Studio keeps request state next to the workflow that uses it.
 
 | Module | Responsibility |
 | :--- | :--- |
@@ -123,6 +124,7 @@ For each Jira issue, ranks eligible teammates by:
 - Participation as reporter or commenter on other sampled issues in the same project (`+2` per issue)
 - Teamwork Graph collaboration (`+3` per unit of edge weight, capped at 12 points)
 - Open work adjustment (subtracts one point for every two open issues, capped at 10 points, when workload data is available)
+- Active-leave & holiday overlap guardrail: caller-visible active Baton handoffs automatically flag outgoing teammates (`onActiveLeave`) and soft-exclude them from default recommendations, whole-handoff backup aggregation, and Auto-Balance while keeping them visible for manual override; Studio also provides an instant client-side "Also out" multi-select exclusion.
 
 The [scoring module](src/engine/scoring.ts) also computes walk-away risk and projected backup workload for the Bus Factor and preview views. If document checks fail, Baton can omit the corresponding gap signal. If Graph context is partial, Jira and Confluence evidence still feeds the same ranking.
 

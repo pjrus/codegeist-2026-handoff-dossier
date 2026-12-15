@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  aggregateBackupCandidates,
   autoBalanceAssignments,
   buildContinuityBriefText,
   computeProjectedWorkloads,
@@ -8,7 +9,9 @@ import {
   computeWalkAwayRiskScore,
   detectTribalKnowledgeGaps,
   hasTribalKnowledgeGap,
+  orderReplacementCandidates,
   rankReplacementCandidates,
+  selectDefaultReplacement,
 } from '../src/engine/scoring';
 import {
   AnalyzedTicket,
@@ -339,5 +342,86 @@ describe('Baton deterministic scoring engine', () => {
     expect(balanced['REL-1']).toBe('user-maya');
     expect(mayaCount).toBe(2);
     expect(samCount).toBe(2);
+  });
+
+  it('deprioritizes teammates on active leave in ranking, default selection, and whole-handoff aggregation', () => {
+    const unavailable = new Map<string, { returnDate?: string }>([
+      ['user-maya', { returnDate: '2026-12-28' }],
+    ]);
+    const ranked = rankReplacementCandidates(
+      criticalIssue,
+      [],
+      [criticalIssue],
+      teammates,
+      [{ sourceAccountId: 'user-alex', targetAccountId: 'user-maya', weight: 4, relationType: 'COLLABORATES' }],
+      { 'user-maya': 0, 'user-sam': 2 },
+      'user-alex',
+      { unavailableByAccountId: unavailable }
+    );
+
+    // Maya has a much higher collaboration score, but Sam sorts first because Maya is on active leave
+    expect(ranked[0].accountId).toBe('user-sam');
+    expect(ranked[0].onActiveLeave).toBeUndefined();
+    expect(ranked[1]).toMatchObject({
+      accountId: 'user-maya',
+      onActiveLeave: true,
+      leaveReturnDate: '2026-12-28',
+    });
+    expect(ranked[1].reasons[0]).toContain('2026-12-28');
+    expect(selectDefaultReplacement(ranked)).toBe('user-sam');
+    expect(aggregateBackupCandidates([ranked]).map((c) => c.accountId)).toEqual(['user-sam']);
+
+    // When Sam is also manually excluded, no default replacement is picked and ordering pushes both to the back
+    const excluded = new Set(['user-sam']);
+    expect(selectDefaultReplacement(ranked, excluded)).toBeUndefined();
+    expect(orderReplacementCandidates(ranked, excluded).map((c) => c.accountId)).toEqual([
+      'user-maya',
+      'user-sam',
+    ]);
+  });
+
+  it('skips on-leave and manually excluded teammates during auto-balance', () => {
+    const tickets: AnalyzedTicket[] = [
+      {
+        issue: { ...criticalIssue, key: 'REL-1' },
+        riskScore: 90,
+        riskLevel: 'Critical',
+        riskFactors: [],
+        linkedPages: [],
+        hasTribalKnowledgeGap: false,
+        recommendedReplacements: [
+          { accountId: 'user-maya', displayName: 'Maya Chen', score: 15, reasons: [], currentWip: 0 },
+          { accountId: 'user-sam', displayName: 'Sam Patel', score: 10, reasons: [], currentWip: 1 },
+          {
+            accountId: 'user-lee',
+            displayName: 'Lee Jordan',
+            score: 18,
+            reasons: ['Currently on active handoff'],
+            currentWip: 0,
+            onActiveLeave: true,
+          },
+        ],
+      },
+    ];
+
+    // Exclude Maya manually ("Also out"); Lee is already on active leave -> Sam must be chosen
+    const balanced = autoBalanceAssignments(
+      tickets,
+      ['REL-1'],
+      [...teammates.slice(1), { accountId: 'user-lee', displayName: 'Lee Jordan' }],
+      undefined,
+      new Set(['user-maya'])
+    );
+    expect(balanced).toEqual({ 'REL-1': 'user-sam' });
+
+    // Exclude both Maya and Sam -> no available backup remains
+    const noneLeft = autoBalanceAssignments(
+      tickets,
+      ['REL-1'],
+      [...teammates.slice(1), { accountId: 'user-lee', displayName: 'Lee Jordan' }],
+      undefined,
+      new Set(['user-maya', 'user-sam'])
+    );
+    expect(noneLeft).toEqual({});
   });
 });

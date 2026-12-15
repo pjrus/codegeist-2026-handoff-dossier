@@ -1,6 +1,10 @@
 import { Dispatch, SetStateAction, useCallback, useMemo, useRef, useState } from 'react';
 import { invoke } from './invoke';
-import { autoBalanceAssignments, computeProjectedWorkloads } from '../engine/scoring';
+import {
+  autoBalanceAssignments,
+  computeProjectedWorkloads,
+  selectDefaultReplacement,
+} from '../engine/scoring';
 import { normalizeProjectKey } from '../engine/queryUtils';
 import {
   AnalyzedTicket,
@@ -76,6 +80,7 @@ export function useHandoffPreview({
   const [filterMode, setFilterMode] = useState<PreviewFilterMode>('all');
   const [selectedKeys, setSelectedKeys] = useState<Record<string, boolean>>({});
   const [assignments, setAssignments] = useState<Record<string, string>>({});
+  const [excludedAccountIds, setExcludedAccountIds] = useState<string[]>([]);
   const [autoBalanceMessage, setAutoBalanceMessage] = useState<string | null>(null);
 
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -89,6 +94,7 @@ export function useHandoffPreview({
     setHandoffNotes('');
     setLeaveStartDate('');
     setReturnDate('');
+    setExcludedAccountIds([]);
   }, []);
 
   const runAnalysis = useCallback(
@@ -135,6 +141,9 @@ export function useHandoffPreview({
         }
         setAssignments(initialAssignments);
         setSelectedKeys(initialSelected);
+        if (!preserveExecutionBanner) {
+          setExcludedAccountIds([]);
+        }
         setAutoBalanceMessage(null);
         setFilterMode('all');
       } catch (err) {
@@ -147,6 +156,16 @@ export function useHandoffPreview({
       }
     },
     [selectedUserId, selectedProjectKey, setErrorMessage, clearHandoffMetadata]
+  );
+
+  const activeLeaveAccountIdSet = useMemo(
+    () => new Set((preview?.activeLeaveTeammates ?? []).map((t) => t.accountId)),
+    [preview]
+  );
+
+  const unavailableAccountIdSet = useMemo(
+    () => new Set([...activeLeaveAccountIdSet, ...excludedAccountIds]),
+    [activeLeaveAccountIdSet, excludedAccountIds]
   );
 
   const selectedTickets = useMemo(() => {
@@ -162,6 +181,44 @@ export function useHandoffPreview({
         ? preview.tickets.filter((t) => selectedKeys[t.issue.key]).map((t) => t.issue.key)
         : [],
     [preview, selectedKeys]
+  );
+
+  const unavailableAssignedCount = useMemo(
+    () =>
+      selectedTickets.filter((t) => unavailableAccountIdSet.has(assignments[t.issue.key])).length,
+    [selectedTickets, unavailableAccountIdSet, assignments]
+  );
+
+  const unassignedSelectedCount = useMemo(() => {
+    if (!preview) return 0;
+    return preview.tickets.filter(
+      (t) => selectedKeys[t.issue.key] && !assignments[t.issue.key]
+    ).length;
+  }, [preview, selectedKeys, assignments]);
+
+  const handleChangeExcludedTeammates = useCallback(
+    (nextExcluded: string[]) => {
+      const uniqueNext = Array.from(new Set(nextExcluded.filter(Boolean)));
+      setExcludedAccountIds(uniqueNext);
+      setAutoBalanceMessage(null);
+      if (!preview) return;
+
+      const excludedSet = new Set(uniqueNext);
+      const nextUnavailable = new Set([...activeLeaveAccountIdSet, ...uniqueNext]);
+
+      setAssignments((prev) => {
+        const next: Record<string, string> = { ...prev };
+        for (const ticket of preview.tickets) {
+          const current = prev[ticket.issue.key] ?? '';
+          if (!current || excludedSet.has(current)) {
+            next[ticket.issue.key] =
+              selectDefaultReplacement(ticket.recommendedReplacements, nextUnavailable) ?? '';
+          }
+        }
+        return next;
+      });
+    },
+    [preview, activeLeaveAccountIdSet]
   );
 
   const projectedWorkloadByAccountId = useMemo(() => {
@@ -190,26 +247,42 @@ export function useHandoffPreview({
       preview.tickets,
       selectedKeyList,
       preview.availableTeammates,
-      preview.wipByAccountId
+      preview.wipByAccountId,
+      unavailableAccountIdSet
     );
 
     let reassignedDiffCount = 0;
+    let skippedNoBackupCount = 0;
     const nextAssignments: Record<string, string> = { ...assignments };
-    for (const [issueKey, accountId] of Object.entries(balanced)) {
-      if (nextAssignments[issueKey] !== accountId) {
+    for (const issueKey of selectedKeyList) {
+      const nextAssignee = balanced[issueKey] ?? '';
+      if (!nextAssignee) {
+        skippedNoBackupCount += 1;
+      }
+      if ((nextAssignments[issueKey] ?? '') !== nextAssignee) {
         reassignedDiffCount += 1;
       }
-      nextAssignments[issueKey] = accountId;
+      nextAssignments[issueKey] = nextAssignee;
     }
 
     setAssignments(nextAssignments);
     const distinctOwners = new Set(Object.values(balanced).filter(Boolean));
+    if (distinctOwners.size === 0) {
+      setAutoBalanceMessage(
+        'No available backup teammates remain after excluding teammates on leave or marked unavailable.'
+      );
+      return;
+    }
+    const skippedSuffix =
+      skippedNoBackupCount > 0
+        ? ` (${skippedNoBackupCount} ticket${skippedNoBackupCount === 1 ? '' : 's'} had no available backup)`
+        : '';
     setAutoBalanceMessage(
       reassignedDiffCount > 0
-        ? `Auto-balanced ${selectedKeyList.length} selected ticket(s) across ${distinctOwners.size} teammate(s) (${reassignedDiffCount} updated) to reduce peak WIP while preserving familiarity.`
-        : `Workload is already optimally balanced across ${distinctOwners.size} qualified teammate(s).`
+        ? `Auto-balanced ${selectedKeyList.length - skippedNoBackupCount} selected ticket(s) across ${distinctOwners.size} available teammate(s) (${reassignedDiffCount} updated) to reduce peak WIP while preserving familiarity.${skippedSuffix}`
+        : `Workload is already optimally balanced across ${distinctOwners.size} available teammate(s).${skippedSuffix}`
     );
-  }, [preview, selectedKeyList, assignments]);
+  }, [preview, selectedKeyList, assignments, unavailableAccountIdSet]);
 
   const readinessRatio = useMemo(() => {
     if (!preview || preview.tickets.length === 0) return 0;
@@ -306,6 +379,9 @@ export function useHandoffPreview({
     selectedTickets,
     selectedKeys,
     assignments,
+    excludedAccountIds,
+    unavailableAssignedCount,
+    unassignedSelectedCount,
     projectedWorkloadByAccountId,
     overloadedBackups,
     readinessRatio,
@@ -323,6 +399,7 @@ export function useHandoffPreview({
     setReturnDate,
     runAnalysis,
     handleAutoBalanceWorkload,
+    handleChangeExcludedTeammates,
     handleExecuteHandoff,
     handleToggleTicket,
     handleChangeAssignment,

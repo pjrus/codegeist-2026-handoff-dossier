@@ -46,6 +46,7 @@ const mockHandoffService = vi.hoisted(() => ({
   executeBatchHandoff: vi.fn(),
   executeSingleTicketHandoff: vi.fn(),
   getConfluencePageContinuity: vi.fn(),
+  getContinuityDashboard: vi.fn(),
   getStudioBootstrapData: vi.fn(),
   getTicketContinuityBrief: vi.fn(),
   getWelcomeBackDiff: vi.fn(),
@@ -266,5 +267,17 @@ describe('Forge resolver entrypoints (src/index.ts)', () => {
     await expect(definedResolvers.get('seedSampleScenario')!({ payload: {} })).rejects.toThrow(
       /projectKey is required/i
     );
+
+    const dashboardResolver = definedResolvers.get('getContinuityDashboard')!;
+    mockHandoffService.getContinuityDashboard.mockResolvedValueOnce({ mode: 'team' });
+    await dashboardResolver({ payload: {} });
+    expect(mockHandoffService.getContinuityDashboard).toHaveBeenLastCalledWith(undefined);
+
+    mockHandoffService.getContinuityDashboard.mockResolvedValueOnce({ mode: 'plan' });
+    await dashboardResolver({ payload: { projectKey: ' ENG ', planId: ' plan-42 ' } });
+    expect(mockHandoffService.getContinuityDashboard).toHaveBeenLastCalledWith({
+      projectKey: 'ENG',
+      planId: 'plan-42',
+    });
   });
 });

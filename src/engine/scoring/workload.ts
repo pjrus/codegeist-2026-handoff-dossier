@@ -111,9 +111,14 @@ export function autoBalanceAssignments(
   tickets: AnalyzedTicket[],
   selectedKeys: Set<string> | string[],
   availableTeammates: JiraUser[],
-  wipByAccountId?: Record<string, number>
+  wipByAccountId?: Record<string, number>,
+  excludedAccountIds?: ReadonlySet<string> | string[]
 ): Record<string, string> {
   const selectedSet = selectedKeys instanceof Set ? selectedKeys : new Set(selectedKeys);
+  const excludedSet =
+    excludedAccountIds instanceof Set
+      ? excludedAccountIds
+      : new Set(excludedAccountIds ?? []);
   const selectedTickets = tickets
     .filter((t) => selectedSet.has(t.issue.key))
     .sort((a, b) => b.riskScore - a.riskScore || a.issue.key.localeCompare(b.issue.key));
@@ -135,7 +140,9 @@ export function autoBalanceAssignments(
 
   for (const ticket of selectedTickets) {
     const isHighRisk = ticket.riskLevel === 'Critical' || ticket.riskLevel === 'High';
-    const candidates = ticket.recommendedReplacements;
+    const candidates = ticket.recommendedReplacements.filter(
+      (c) => !c.onActiveLeave && !excludedSet.has(c.accountId)
+    );
 
     if (candidates.length === 0) continue;
 

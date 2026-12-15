@@ -53,7 +53,16 @@ function handoffNotes(value: unknown): string | undefined {
   return value.trim() || undefined;
 }
 
-defineLicensed('getContinuityDashboard', () => getContinuityDashboard());
+defineLicensed('getContinuityDashboard', ({ payload }) => {
+  const input = (payload ?? {}) as { projectKey?: unknown; planId?: unknown };
+  const projectKey =
+    typeof input.projectKey === 'string' && input.projectKey.trim()
+      ? input.projectKey.trim()
+      : undefined;
+  const planId =
+    typeof input.planId === 'string' && input.planId.trim() ? input.planId.trim() : undefined;
+  return getContinuityDashboard(projectKey || planId ? { projectKey, planId } : undefined);
+});
 
 defineLicensed('projectThresholds', ({ payload }) =>
   projectThresholds(requireString(payload?.projectKey, 'Project key'), payload?.update)

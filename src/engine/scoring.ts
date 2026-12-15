@@ -11,6 +11,8 @@ export {
   type ProjectCollaboratorIndex,
   buildProjectCollaboratorIndex,
   rankReplacementCandidates,
+  orderReplacementCandidates,
+  selectDefaultReplacement,
   STRONG_BACKUP_SCORE_THRESHOLD,
   type AggregatedBackupCandidate,
   aggregateBackupCandidates,

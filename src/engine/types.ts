@@ -96,6 +96,15 @@ export interface ReplacementCandidate {
   score: number;
   reasons: string[];
   currentWip?: number;
+  onActiveLeave?: boolean;
+  leaveReturnDate?: string;
+}
+
+export interface ActiveLeaveTeammate {
+  accountId: string;
+  displayName: string;
+  planId: string;
+  returnDate?: string;
 }
 
 export interface AnalyzedTicket {
@@ -147,6 +156,7 @@ export interface HandoffPreview {
   gaps: TribalKnowledgeGap[];
   soloDocs: ConfluencePageSnapshot[];
   availableTeammates: JiraUser[];
+  activeLeaveTeammates?: ActiveLeaveTeammate[];
   wipThreshold?: number;
   wipByAccountId?: Record<string, number>;
   wipPartial?: boolean;

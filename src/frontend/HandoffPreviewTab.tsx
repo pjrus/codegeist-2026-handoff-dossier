@@ -1,4 +1,8 @@
-import { executionSummary } from '../engine/scoring';
+import {
+  DEFAULT_OVERLOAD_HIGH_RISK_THRESHOLD,
+  executionSummary,
+  orderReplacementCandidates,
+} from '../engine/scoring';
 import { ConfluenceCoverageWarning } from './ConfluenceCoverageWarning';
 import React, { useMemo } from 'react';
 import {
@@ -31,7 +35,6 @@ import {
   HandoffPreview,
   ProjectedBackupWorkload,
 } from '../engine/types';
-import { DEFAULT_OVERLOAD_HIGH_RISK_THRESHOLD } from '../engine/scoring';
 import {
   controlFieldStyle,
   flushPressableStyle,
@@ -67,6 +70,9 @@ interface HandoffPreviewTabProps {
   selectedTickets: AnalyzedTicket[];
   selectedKeys: Record<string, boolean>;
   assignments: Record<string, string>;
+  excludedAccountIds: string[];
+  unavailableAssignedCount: number;
+  unassignedSelectedCount: number;
   projectedWorkloadByAccountId: Record<string, ProjectedBackupWorkload>;
   overloadedBackups: ProjectedBackupWorkload[];
   readinessRatio: number;
@@ -79,6 +85,7 @@ interface HandoffPreviewTabProps {
   onFilterChange: (mode: PreviewFilterMode) => void;
   onToggleTicket: (issueKey: string, checked: boolean) => void;
   onChangeAssignment: (issueKey: string, accountId: string) => void;
+  onChangeExcludedTeammates: (accountIds: string[]) => void;
   onAutoBalance: () => void;
   onSelectIssue: (issueKey: string) => void;
   onChangeLeaveStartDate: (val: string) => void;
@@ -96,6 +103,9 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
   selectedTickets,
   selectedKeys,
   assignments,
+  excludedAccountIds,
+  unavailableAssignedCount,
+  unassignedSelectedCount,
   projectedWorkloadByAccountId,
   overloadedBackups,
   readinessRatio,
@@ -108,6 +118,7 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
   onFilterChange,
   onToggleTicket,
   onChangeAssignment,
+  onChangeExcludedTeammates,
   onAutoBalance,
   onSelectIssue,
   onChangeLeaveStartDate,
@@ -115,6 +126,31 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
   onChangeHandoffNotes,
   onOpenConfirm,
 }) => {
+  const activeLeaveIds = useMemo(
+    () => new Set((preview?.activeLeaveTeammates ?? []).map((t) => t.accountId)),
+    [preview]
+  );
+  const manualExcludedSet = useMemo(() => new Set(excludedAccountIds), [excludedAccountIds]);
+
+  const excludeTeammateOptions = useMemo<SelectOption[]>(() => {
+    if (!preview || preview.singleUserMode) return [];
+    return preview.availableTeammates
+      .filter((t) => !activeLeaveIds.has(t.accountId))
+      .map((t) => ({ label: t.displayName, value: t.accountId }));
+  }, [preview, activeLeaveIds]);
+
+  const selectedExcludeOptions = useMemo(
+    () => excludeTeammateOptions.filter((o) => manualExcludedSet.has(o.value)),
+    [excludeTeammateOptions, manualExcludedSet]
+  );
+
+  const availableBackupCount = useMemo(() => {
+    if (!preview) return 0;
+    return preview.availableTeammates.filter(
+      (t) => !activeLeaveIds.has(t.accountId) && !manualExcludedSet.has(t.accountId)
+    ).length;
+  }, [preview, activeLeaveIds, manualExcludedSet]);
+
   const ticketTableHead = useMemo(
     () => ({
       cells: [
@@ -131,16 +167,37 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
   const ticketTableRows = useMemo(
     () =>
       filteredTickets.map((t) => {
+        const orderedCandidates = orderReplacementCandidates(
+          t.recommendedReplacements,
+          manualExcludedSet
+        );
+        const topAvailableId = orderedCandidates.find(
+          (c) => !c.onActiveLeave && !manualExcludedSet.has(c.accountId)
+        )?.accountId;
         const candidateOptions: SelectOption[] =
-          t.recommendedReplacements.length > 0
-            ? t.recommendedReplacements.map((c, idx) => ({
-                label: `${idx === 0 ? '★ ' : ''}${c.displayName} (Score ${c.score}${c.currentWip === undefined ? '' : ` · WIP ${c.currentWip}`})`,
-                value: c.accountId,
-              }))
+          orderedCandidates.length > 0
+            ? orderedCandidates.map((c) => {
+                const isTopAvailable = c.accountId === topAvailableId;
+                const statusTag = c.onActiveLeave
+                  ? c.leaveReturnDate
+                    ? ` [On leave · returns ${c.leaveReturnDate}]`
+                    : ' [On leave]'
+                  : manualExcludedSet.has(c.accountId)
+                    ? ' [Also out]'
+                    : '';
+                return {
+                  label: `${isTopAvailable ? '★ ' : ''}${c.displayName} (Score ${c.score}${c.currentWip === undefined ? '' : ` · WIP ${c.currentWip}`})${statusTag}`,
+                  value: c.accountId,
+                };
+              })
             : [];
 
         const selectedAssignee = assignments[t.issue.key] ?? '';
-        const selectedOption = candidateOptions.find((o) => o.value === selectedAssignee);
+        const selectedOption = candidateOptions.find((o) => o.value === selectedAssignee) ?? null;
+        const selectedCandidate = orderedCandidates.find((c) => c.accountId === selectedAssignee);
+        const selectedOnLeave = Boolean(selectedCandidate?.onActiveLeave);
+        const selectedManuallyExcluded =
+          Boolean(selectedAssignee) && manualExcludedSet.has(selectedAssignee);
         const projectedLoad = selectedAssignee
           ? projectedWorkloadByAccountId[selectedAssignee]
           : undefined;
@@ -242,6 +299,20 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
                       }
                     }}
                   />
+                  {isTicketSelected && !selectedAssignee ? (
+                    <Lozenge appearance="removed" isBold>
+                      No available backup
+                    </Lozenge>
+                  ) : null}
+                  {isTicketSelected && (selectedOnLeave || selectedManuallyExcluded) ? (
+                    <Lozenge appearance="moved" isBold>
+                      {selectedOnLeave
+                        ? selectedCandidate?.leaveReturnDate
+                          ? `On active leave · returns ${selectedCandidate.leaveReturnDate}`
+                          : 'On active leave'
+                        : 'Marked also out'}
+                    </Lozenge>
+                  ) : null}
                   {isTicketSelected && projectedLoad ? (
                     projectedLoad.isOverloaded ? (
                       <Inline space="space.050" alignBlock="center">
@@ -271,6 +342,7 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
       preview?.availableTeammates,
       assignments,
       selectedKeys,
+      manualExcludedSet,
       projectedWorkloadByAccountId,
       onToggleTicket,
       onSelectIssue,
@@ -400,7 +472,10 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
                     <Button
                       appearance="default"
                       isDisabled={
-                        preview.wipPartial || selectedTickets.length === 0 || preview.availableTeammates.length <= 1
+                        preview.wipPartial ||
+                        preview.singleUserMode ||
+                        availableBackupCount === 0 ||
+                        (selectedTickets.length === 0 && unassignedSelectedCount === 0)
                       }
                       onClick={onAutoBalance}
                     >
@@ -413,8 +488,68 @@ export const HandoffPreviewTab: React.FC<HandoffPreviewTabProps> = ({
                   appearance={readinessRatio >= 1 ? 'success' : 'default'}
                   ariaLabel="Handoff readiness progress"
                 />
+                {!preview.singleUserMode && excludeTeammateOptions.length > 0 ? (
+                  <Stack space="space.050">
+                    <Label labelFor="exclude-also-out">
+                      Exclude unavailable / also-out teammates (Holiday overlap)
+                    </Label>
+                    <Select
+                      id="exclude-also-out"
+                      isMulti
+                      isClearable
+                      isSearchable
+                      placeholder="Select teammates who are also out or unavailable..."
+                      options={excludeTeammateOptions}
+                      value={selectedExcludeOptions}
+                      onChange={(selected) => {
+                        const list = Array.isArray(selected) ? selected : selected ? [selected] : [];
+                        onChangeExcludedTeammates(
+                          list
+                            .map((opt) => (opt && typeof opt.value === 'string' ? opt.value : ''))
+                            .filter(Boolean)
+                        );
+                      }}
+                    />
+                  </Stack>
+                ) : null}
               </Stack>
             </Box>
+          ) : null}
+
+          {preview.activeLeaveTeammates && preview.activeLeaveTeammates.length > 0 ? (
+            <SectionMessage
+              appearance="information"
+              title={`Active Leave Guardrail — ${preview.activeLeaveTeammates.length} teammate${preview.activeLeaveTeammates.length === 1 ? '' : 's'} currently out`}
+            >
+              <Text>
+                {`${preview.activeLeaveTeammates
+                  .map((t) => (t.returnDate ? `${t.displayName} (returns ${t.returnDate})` : t.displayName))
+                  .join(' · ')} already ${preview.activeLeaveTeammates.length === 1 ? 'has' : 'have'} an active handoff in Baton and ${preview.activeLeaveTeammates.length === 1 ? 'is' : 'are'} skipped by default recommendations and Auto-Balance.`}
+              </Text>
+            </SectionMessage>
+          ) : null}
+
+          {unassignedSelectedCount > 0 ? (
+            <SectionMessage
+              appearance="warning"
+              title={`${unassignedSelectedCount} selected ticket${unassignedSelectedCount === 1 ? '' : 's'} ha${unassignedSelectedCount === 1 ? 's' : 've'} no available backup`}
+            >
+              <Text>
+                All qualified backups for these issues are currently on active leave or marked unavailable.
+                Remove an exclusion, pick a manual override from the dropdown, or uncheck tickets to skip them.
+              </Text>
+            </SectionMessage>
+          ) : null}
+
+          {unavailableAssignedCount > 0 ? (
+            <SectionMessage
+              appearance="warning"
+              title={`Manual override: ${unavailableAssignedCount} ticket${unavailableAssignedCount === 1 ? '' : 's'} assigned to someone on leave or marked also out`}
+            >
+              <Text>
+                Double-check before executing — or click Auto-Balance Workload to re-route these issues to available teammates.
+              </Text>
+            </SectionMessage>
           ) : null}
 
           {overloadedBackups.length > 0 ? (

@@ -4,6 +4,7 @@ import {
   Box,
   Button,
   ButtonGroup,
+  Code,
   Heading,
   Inline,
   Link,
@@ -170,6 +171,7 @@ export const HandoffHistoryTab: React.FC<HandoffHistoryTabProps> = ({
                       ) : null}
                     </Inline>
                     <Inline space="space.100" alignBlock="center">
+                      <Code>{plan.id}</Code>
                       <Text>{plan.executedAt.slice(0, 16).replace('T', ' ')}</Text>
                       {!isRolledBack && plan.reassignedCount > 0 ? (
                         <ButtonGroup>

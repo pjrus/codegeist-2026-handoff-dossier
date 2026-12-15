@@ -53,6 +53,7 @@ export function rankReplacementCandidates(
   options?: {
     maxResults?: number;
     collaboratorIndex?: ProjectCollaboratorIndex;
+    unavailableByAccountId?: Map<string, { returnDate?: string }>;
   }
 ): ReplacementCandidate[] {
   const candidates = teamMembers.filter((m) => m.accountId !== outgoingAccountId);
@@ -128,17 +129,67 @@ export function rankReplacementCandidates(
       reasons.push(`Current WIP: ${currentWip} open`);
     }
 
+    const leaveInfo = options?.unavailableByAccountId?.get(member.accountId);
+    if (leaveInfo) {
+      reasons.unshift(
+        leaveInfo.returnDate
+          ? `Currently on active handoff (returns ${leaveInfo.returnDate})`
+          : 'Currently on active handoff'
+      );
+    }
+
     return {
       accountId: member.accountId,
       displayName: member.displayName,
       score,
       reasons,
       currentWip,
+      ...(leaveInfo
+        ? {
+            onActiveLeave: true,
+            ...(leaveInfo.returnDate ? { leaveReturnDate: leaveInfo.returnDate } : {}),
+          }
+        : {}),
     };
   });
 
-  scored.sort((a, b) => b.score - a.score || (a.currentWip ?? 0) - (b.currentWip ?? 0));
+  scored.sort(
+    (a, b) =>
+      Number(Boolean(a.onActiveLeave)) - Number(Boolean(b.onActiveLeave)) ||
+      b.score - a.score ||
+      (a.currentWip ?? 0) - (b.currentWip ?? 0)
+  );
   return options?.maxResults ? scored.slice(0, options.maxResults) : scored;
+}
+
+/**
+ * Returns candidates ordered with available teammates first (preserving score order within each group).
+ */
+export function orderReplacementCandidates(
+  candidates: ReplacementCandidate[],
+  excludedAccountIds?: ReadonlySet<string>
+): ReplacementCandidate[] {
+  const isUnavailable = (c: ReplacementCandidate) =>
+    Boolean(c.onActiveLeave || excludedAccountIds?.has(c.accountId));
+  return [...candidates].sort(
+    (a, b) =>
+      Number(isUnavailable(a)) - Number(isUnavailable(b)) ||
+      b.score - a.score ||
+      (a.currentWip ?? 0) - (b.currentWip ?? 0)
+  );
+}
+
+/**
+ * Picks the highest-ranked available replacement candidate, skipping teammates on active leave
+ * or manually excluded as unavailable.
+ */
+export function selectDefaultReplacement(
+  candidates: ReplacementCandidate[],
+  excludedAccountIds?: ReadonlySet<string>
+): string | undefined {
+  return candidates.find(
+    (c) => !c.onActiveLeave && !excludedAccountIds?.has(c.accountId)
+  )?.accountId;
 }
 
 export const STRONG_BACKUP_SCORE_THRESHOLD = 6;
@@ -173,6 +224,7 @@ export function aggregateBackupCandidates(
 
   for (const candidates of perTicketCandidates) {
     for (const cand of candidates) {
+      if (cand.onActiveLeave) continue;
       const existing = byId.get(cand.accountId);
       if (existing) {
         existing.totalScore += cand.score;

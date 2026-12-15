@@ -48,6 +48,9 @@ Focus: Maximize manager confidence, close the outgoing ↔ incoming teammate loo
   - Surface an **Active Handoffs / Returning Soon** banner at the top of Handoff Studio with a 1-click jump to **Welcome Back Catch-Up** & **Reclaim Tickets**.
 - [x] **1-Click Rollback / Undo Handoff**
   - Add a **Rollback Reassignments** action on executed plans in Handoff History to restore the recorded Jira assignees after checking for newer assignments (with confirmation modal) if leave is cancelled or run accidentally.
+- [x] **Active-Leave & Holiday Overlap Guardrail**
+  - Automatically detect teammates currently out on caller-visible active Baton handoffs across Studio, Rovo, and MCP, soft-excluding them from default recommendations and Auto-Balance while keeping them manually selectable with an `[On leave]` badge.
+  - Add an instant client-side **"Exclude unavailable / also-out teammates"** multi-select in Handoff Studio to handle holiday overlaps with zero network latency.
 
 **Exit Gate:** Managers can auto-balance handoffs without overloading a single backup, track incoming teammate acknowledgments, schedule return dates, and safely roll back a handoff in one click.
 
@@ -75,13 +78,12 @@ Focus: Extend Baton from an on-demand studio into an always-visible, proactive B
 
 - [x] **Jira Dashboard Gadget (`jira:dashboardGadget`) — "Team Continuity & Bus Factor"**
   - Verified the classic gadget schema via Forge MCP. Plan migration before the announced May 2027 deprecation.
-  - Native gadget shows site-wide resilience, critical SPOFs, undocumented high-risk issues and active handoffs among the latest 10 visible plans. Includes a Studio link. Live-site QA pending.
-- [ ] **Confluence Live Macro (`confluence:macro`) — "Baton Team Continuity Widget"**
-  - Verify `confluence:macro` manifest schema via Forge MCP.
-  - Build an embeddable Confluence macro for Team Home pages and Handoff Dossiers showing live Bus Factor status and active handoff coverage for non-Jira business stakeholders.
-- [ ] **Proactive Forge Triggers (`scheduledTrigger` & `trigger`)**
-  - **Weekly Bus Factor Digest (`scheduledTrigger`):** Periodically evaluates team continuity and updates a designated Confluence "Team Continuity Health" page (or flags newly emerged Critical SPOFs).
-  - **Ad-Hoc Reassignment Detector (`avi:jira:updated:issue`):** Detects when a Critical/High-risk or undocumented issue is reassigned outside Baton and posts a lightweight continuity checklist nudge.
+  - Native gadget shares the polished UI Kit Continuity Card showing site-wide resilience, critical SPOFs, undocumented high-risk issues, and active handoffs among the latest 10 visible plans. Includes a Studio link. Live-site QA pending.
+- [x] **Confluence Live Macro (`macro`) — "Baton — Team Continuity & Handoff Dossier"**
+  - Verified the `macro` manifest schema with `config: true`, `render: native`, dedicated `macro-view` resource (`ForgeReconciler.addConfig`), and `forge lint`.
+  - Dual-purpose embeddable Confluence macro: defaults to live Team Continuity & Active Handoffs (with optional Jira `projectKey` filter) and supports pinning a specific `planId` to render a live, permission-checked Handoff Dossier card inside Confluence using `api.asUser()`.
+- [ ] **Proactive Forge Triggers (`scheduledTrigger` & `trigger`) — Deferred Post-Codegeist**
+  - Explicitly cut for the Codegeist 2026 submission freeze to keep scopes minimal, avoid unsolicited Jira comment noise during Marketplace review, and focus remaining time on live QA, Marketplace submission, and demo video.
 
 **Exit Gate:** Teams see live continuity health directly on Jira Dashboards and Confluence Team Hubs, and Baton proactively catches ad-hoc handoffs and emerging SPOFs.
 

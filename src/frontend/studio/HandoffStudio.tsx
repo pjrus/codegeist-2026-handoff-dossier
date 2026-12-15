@@ -82,6 +82,9 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
     selectedTickets,
     selectedKeys,
     assignments,
+    excludedAccountIds,
+    unavailableAssignedCount,
+    unassignedSelectedCount,
     projectedWorkloadByAccountId,
     overloadedBackups,
     readinessRatio,
@@ -99,6 +102,7 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
     setReturnDate,
     runAnalysis,
     handleAutoBalanceWorkload,
+    handleChangeExcludedTeammates,
     handleExecuteHandoff,
     handleToggleTicket,
     handleChangeAssignment,
@@ -353,6 +357,9 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
               selectedTickets={selectedTickets}
               selectedKeys={selectedKeys}
               assignments={assignments}
+              excludedAccountIds={excludedAccountIds}
+              unavailableAssignedCount={unavailableAssignedCount}
+              unassignedSelectedCount={unassignedSelectedCount}
               projectedWorkloadByAccountId={projectedWorkloadByAccountId}
               overloadedBackups={overloadedBackups}
               readinessRatio={readinessRatio}
@@ -365,6 +372,7 @@ export const HandoffStudio: React.FC<{ contextProjectKey?: string }> = ({ contex
               onFilterChange={setFilterMode}
               onToggleTicket={handleToggleTicket}
               onChangeAssignment={handleChangeAssignment}
+              onChangeExcludedTeammates={handleChangeExcludedTeammates}
               onAutoBalance={handleAutoBalanceWorkload}
               onSelectIssue={handleSelectIssue}
               onChangeLeaveStartDate={setLeaveStartDate}
