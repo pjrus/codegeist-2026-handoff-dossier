@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Baton — Work Handoff &amp; Continuity Privacy Policy</title>
+    <meta
+      name="description"
+      content="Overview and privacy policy for Baton, a 100% native Atlassian Forge app for Jira, Confluence, Rovo, and Teamwork Graph."
+    />
+    <link rel="icon" href="./logo.png" type="image/png" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="#top" aria-label="Baton home">
+          <img src="./logo.png" alt="Baton logo" width="32" height="32" />
+          <span>Baton</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary">
+          <a href="#overview">Overview</a>
+          <a href="#privacy-policy">Privacy policy</a>
+          <a
+            href="https://github.com/pjrus/codegeist-2026-handoff-dossier"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Source
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="top">
+      <section class="intro" aria-labelledby="intro-heading">
+        <div class="container intro-inner">
+          <h1 id="intro-heading">Baton keeps team work moving when someone steps away.</h1>
+          <p class="lead">
+            A 100% native Atlassian Forge app that turns Jira commitments, Confluence
+            documentation, and Teamwork Graph collaboration signals into clear, zero-drop handoffs.
+          </p>
+          <div class="actions">
+            <a class="button button-primary" href="#privacy-policy">Read the privacy policy</a>
+            <a class="button button-quiet" href="#overview">How Baton works</a>
+          </div>
+        </div>
+      </section>
+
+      <section id="overview" class="overview" aria-labelledby="overview-heading">
+        <div class="container">
+          <div class="section-head">
+            <h2 id="overview-heading">Brief overview</h2>
+            <p>
+              When a teammate takes planned leave, has an unexpected absence, or changes roles,
+              managers use Baton inside Jira and Confluence to see what needs coverage before work
+              stalls.
+            </p>
+          </div>
+
+          <dl class="overview-list">
+            <div>
+              <dt>Deterministic scoring</dt>
+              <dd>
+                Calculates a Handoff Risk Score (0–100) from priority, due-date pressure, blocker
+                links, missing documentation, and stakeholder visibility.
+              </dd>
+            </div>
+            <div>
+              <dt>Knowledge gap detection</dt>
+              <dd>
+                Flags undocumented active tickets, solo-maintained Confluence pages, and single
+                points of failure through the Bus Factor Radar.
+              </dd>
+            </div>
+            <div>
+              <dt>Preview before applying</dt>
+              <dd>
+                Ranks backup owners from co-commenting, page editing, Teamwork Graph collaboration,
+                and current workload. Managers review and edit every assignee before anything
+                changes.
+              </dd>
+            </div>
+            <div>
+              <dt>Closed-loop recovery</dt>
+              <dd>
+                Supports incoming owner acknowledgments, Confluence Handoff Dossiers, interrupted
+                run resume, assignment rollback, and Welcome Back catch-up diffs.
+              </dd>
+            </div>
+            <div>
+              <dt>Built natively on Forge</dt>
+              <dd>
+                Runs entirely inside Atlassian Cloud (Node.js 24, UI Kit, Forge KVS) with Rovo and
+                MCP support. No external servers, databases, or paid Forge LLM API calls are used.
+              </dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+
+      <section id="privacy-policy" class="policy" aria-labelledby="policy-heading">
+        <div class="container policy-layout">
+          <aside class="policy-toc" aria-label="Privacy policy sections">
+            <p class="toc-title">On this page</p>
+            <ul>
+              <li><a href="#architecture">Native Forge architecture</a></li>
+              <li><a href="#data-stored">Data stored in Forge KVS</a></li>
+              <li><a href="#data-use">How data is used</a></li>
+              <li><a href="#permissions">Permissions and access</a></li>
+              <li><a href="#retention">Retention and deletion</a></li>
+              <li><a href="#third-parties">Third-party transfers</a></li>
+              <li><a href="#security">Security and updates</a></li>
+              <li><a href="#contact">Contact and support</a></li>
+            </ul>
+          </aside>
+
+          <article class="policy-body">
+            <div class="policy-header">
+              <h2 id="policy-heading">Privacy policy</h2>
+              <p class="meta">Effective date: December 21, 2026 &middot; App: Baton — Work Handoff &amp; Continuity</p>
+            </div>
+
+            <p>
+              This privacy policy explains what data Baton accesses, stores, and processes when
+              installed on an Atlassian Cloud site (Jira, Confluence, Rovo, and Teamwork Graph).
+              Baton is developed by Paarangat Jain as a 100% native Atlassian Forge application.
+            </p>
+
+            <section id="architecture">
+              <h3>Native Forge architecture</h3>
+              <p>
+                Baton runs exclusively on Atlassian’s hosted Forge platform. It does not operate
+                external servers, remote backends, external databases, analytics trackers, or
+                third-party logging services. All app data remains inside your Atlassian Cloud
+                environment.
+              </p>
+              <p>
+                Baton does not call paid Forge LLM APIs or external AI providers. Conversational
+                assistance is provided natively through Atlassian Rovo using your existing Atlassian
+                permissions.
+              </p>
+            </section>
+
+            <section id="data-stored">
+              <h3>Data stored in Forge KVS</h3>
+              <p>
+                To persist handoff workflows, recovery checkpoints, and settings within your
+                installation, Baton stores the following records in Atlassian Forge Key-Value Store
+                (KVS):
+              </p>
+              <ul>
+                <li>
+                  <strong>Atlassian user identifiers and display names:</strong>
+                  <code>accountId</code> and <code>displayName</code> values for outgoing owners,
+                  executors, incoming backup assignees, and users who acknowledge a handoff.
+                </li>
+                <li>
+                  <strong>Handoff plans and recovery state:</strong> Jira issue IDs and keys,
+                  assignment before/after records, execution and comment receipts, acknowledgment
+                  timestamps, and rollback or reclaim status.
+                </li>
+                <li>
+                  <strong>User-provided context:</strong> optional leave start and return dates,
+                  manager handoff notes, and caller-owned preview drafts.
+                </li>
+                <li>
+                  <strong>Configuration and sync metadata:</strong> per-project risk threshold
+                  settings (urgency window and WIP warning threshold), Confluence dossier links,
+                  mitigation/review request labels, and Teamwork Graph connector connection IDs,
+                  sync cursors, and upload receipts.
+                </li>
+              </ul>
+              <p>
+                Baton does not store passwords, API tokens, email addresses, billing details, or
+                copies of private Jira/Confluence bodies in Forge KVS.
+              </p>
+            </section>
+
+            <section id="data-use">
+              <h3>How data is used</h3>
+              <p>Baton uses this data strictly to provide core app functionality:</p>
+              <ul>
+                <li>
+                  Computing handoff risk scores, tribal knowledge gaps, bus factor summaries, and
+                  replacement owner rankings.
+                </li>
+                <li>
+                  Executing previewed Jira reassignments, posting continuity brief comments, and
+                  publishing Confluence Handoff Dossier landing pages.
+                </li>
+                <li>
+                  Enabling per-ticket acknowledgment, resume of interrupted runs, rollback,
+                  Welcome Back catch-up diffs, and ticket reclaim.
+                </li>
+                <li>
+                  Serving the same permission-checked context to the Baton Rovo Agent, Forge MCP
+                  tools, Jira Dashboard Widget, and Confluence Live Macro.
+                </li>
+              </ul>
+              <p>
+                Baton never sells, rents, shares, or uses customer data for advertising, profiling,
+                or training external machine learning models.
+              </p>
+            </section>
+
+            <section id="permissions">
+              <h3>Permissions and access</h3>
+              <p>
+                Product reads and writes to Jira and Confluence execute under the acting user’s own
+                Atlassian permissions (<code>api.asUser()</code>). History, Welcome Back, and
+                macro views verify current Jira access before displaying ticket details.
+              </p>
+              <p>
+                When the Teamwork Graph connector is enabled by a site administrator, Baton publishes
+                participant-only plan summaries restricted to the outgoing owner, executor, and
+                incoming assignees of successfully reassigned tickets using native Atlassian user
+                access controls. Summaries are never shared workspace-wide.
+              </p>
+              <p>
+                Confluence Handoff Dossiers and generated runbooks provide links back to Baton so
+                readers view Jira details using their own permissions rather than exposing
+                restricted issue content on Confluence pages.
+              </p>
+            </section>
+
+            <section id="retention">
+              <h3>Retention and deletion</h3>
+              <ul>
+                <li>
+                  <strong>Handoff plans and audit records:</strong> Executed, reclaimed, and
+                  rolled-back plans remain in Forge KVS as operational audit records within your
+                  installation.
+                </li>
+                <li>
+                  <strong>Caller-owned drafts:</strong> Temporary Rovo preview drafts are scoped
+                  to the requesting user and expire automatically after 30 days.
+                </li>
+                <li>
+                  <strong>Teamwork Graph objects:</strong> Disconnecting or uninstalling the
+                  Teamwork Graph connector in Atlassian Admin triggers Atlassian to delete all
+                  ingested plan summaries for that connection, and Baton clears its connection
+                  registry entry.
+                </li>
+                <li>
+                  <strong>App uninstallation:</strong> Uninstalling Baton from your Atlassian site
+                  removes access to app data in accordance with the Atlassian Forge app storage
+                  lifecycle.
+                </li>
+              </ul>
+            </section>
+
+            <section id="third-parties">
+              <h3>Third-party transfers</h3>
+              <p>
+                Baton has no external egress permissions declared in its Forge manifest and does not
+                transmit data to any third-party servers, subcontractors, or external endpoints.
+                Optional external MCP clients connect directly through Atlassian’s own MCP gateway
+                only if a site or organization administrator explicitly enables them.
+              </p>
+            </section>
+
+            <section id="security">
+              <h3>Security and updates</h3>
+              <p>
+                Baton follows least-privilege Forge manifest scopes and uses locks and state
+                verification before writing Jira reassignments or recording acknowledgments. Changes
+                to this privacy policy will be published on this page with an updated effective date.
+              </p>
+            </section>
+
+            <section id="contact">
+              <h3>Contact and support</h3>
+              <p>
+                For privacy questions, data inquiries, or support requests, open an issue in the
+                Baton repository:
+              </p>
+              <p>
+                <a
+                  href="https://github.com/pjrus/codegeist-2026-handoff-dossier/issues"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  github.com/pjrus/codegeist-2026-handoff-dossier/issues
+                </a>
+              </p>
+            </section>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <p>Baton — Work Handoff &amp; Continuity</p>
+        <div class="footer-links">
+          <a
+            href="https://github.com/pjrus/codegeist-2026-handoff-dossier/blob/main/LICENSE"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            MIT License
+          </a>
+          <a
+            href="https://github.com/pjrus/codegeist-2026-handoff-dossier"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub
+          </a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>
