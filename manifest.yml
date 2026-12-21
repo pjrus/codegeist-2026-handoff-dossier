@@ -350,8 +350,6 @@ resources:
 app:
   runtime:
     name: nodejs24.x
-  licensing:
-    enabled: true
   storage:
     entities:
       - name: handoff-lock
@@ -360,7 +358,7 @@ app:
             type: string
           expiresAt:
             type: float
-  id: ari:cloud:ecosystem::app/062fb841-1fd9-4985-8170-76e17dda2c3f
+  id: ari:cloud:ecosystem::app/cbe2a99a-0fec-416e-ba22-fe44007596fe
   rovo:
     tag: baton
     description: Analyze work handoff risks, bus factor, and tribal knowledge across Jira & Confluence
