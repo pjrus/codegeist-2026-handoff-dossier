@@ -19,29 +19,10 @@
 
 ## 2. Pre-Coding Setup Checklist
 
-Before writing code, complete these setup steps:
-
-- [ ] **Node.js 24.x** installed (`node -v`)
-- [ ] **Forge CLI** installed and authenticated:
-  ```bash
-  npm install -g @forge/cli
-  forge login
-  ```
-- [ ] **Atlassian Developer Site** ready with **Jira**, **Confluence**, and **Rovo** enabled
-- [ ] **Official Atlassian Forge MCP Server** configured in your AI coding client so the agent always uses up-to-date Forge manifest schemas, UI Kit components, scopes, and Rovo/MCP module specs:
-  - **Endpoint:** `https://mcp.atlassian.com/v1/forge/mcp` (HTTP transport, no login required for Forge docs)
-  - **JSON config:**
-    ```json
-    {
-      "mcpServers": {
-        "forge-knowledge": {
-          "url": "https://mcp.atlassian.com/v1/forge/mcp",
-          "transport": "http"
-        }
-      }
-    }
-    ```
-  - *(Or via `mcp-remote` proxy if your client requires stdio: `npx -y mcp-remote https://mcp.atlassian.com/v1/forge/mcp`)*
+- [x] **Node.js 24.x** configured (`.nvmrc`, `engines.node`, `app.runtime.name: nodejs24.x`)
+- [x] **Forge CLI** installed and authenticated
+- [x] **Atlassian Developer Site** provisioned with **Jira**, **Confluence**, and **Rovo**
+- [x] **Official Atlassian Forge MCP Server** configured (`FORGE_MCP_SETUP.md`)
 
 ---
 
@@ -71,34 +52,48 @@ A **Manager / Team Lead** initiates a handoff when a team member goes on planned
 
 ---
 
-## 4. Architecture & Planned Directory Structure
+## 4. Architecture & Implemented Directory Structure
+
+For the live module map, dependency rules, and recovery semantics, see [**ARCHITECTURE.md**](./ARCHITECTURE.md).
 
 ```text
 handoff-dossier-forge/
-├── manifest.yml                  # Forge modules, scopes, Rovo agent/actions, MCP server, TWG config
+├── manifest.yml                  # Forge modules, scopes, Rovo agent/skill/actions, MCP server, TWG connector
 ├── package.json
 ├── tsconfig.json
+├── skills/work-handoff-continuity/SKILL.md
+├── tests/                        # Vitest unit test suites (251 tests)
 └── src/
-    ├── index.ts                  # Resolver & module entrypoints
+    ├── index.ts                  # Resolver, Rovo action handlers, and TWG connector entrypoints
+    ├── license.ts                # Forge licensing check
     ├── engine/
-    │   ├── jiraClient.ts         # Fetch user's open issues, comments, links, project members; batch reassign & comment
-    │   ├── confluenceClient.ts   # Fetch linked/authored pages, contributors; create Handoff Dossier page
-    │   ├── twgClient.ts          # Query Teamwork Graph relationships + ingest Handoff Plan entities
-    │   ├── scoring.ts            # Deterministic Risk Score, Tribal Knowledge Gaps, Smart Replacement Ranking
-    │   └── handoffService.ts     # Orchestrates Preview & Execute Handoff (shared by UI, Rovo, and MCP)
+    │   ├── handoffService.ts     # Public entry (re-exports src/engine/handoff/, busFactor, gapRemediation, lifecycle)
+    │   ├── handoffLifecycleService.ts # Public entry (history reads, ack, Welcome Back, rollback, reclaim)
+    │   ├── jiraClient.ts         # Public entry (re-exports src/engine/jira/)
+    │   ├── scoring.ts            # Public entry (re-exports src/engine/scoring/)
+    │   ├── twgClient.ts          # Public entry (re-exports src/engine/twg/)
+    │   ├── confluenceClient.ts   # Fetch linked/authored pages, contributors, dossiers, runbooks
+    │   ├── busFactorService.ts   # Team Bus Factor Radar & mitigation tasks
+    │   ├── gapRemediationService.ts # Runbooks & gap remediation
+    │   ├── historyStore.ts       # Forge KVS persistence (plans, receipts, indexes, drafts)
+    │   ├── handoff/              # Focused handoff & lifecycle modules
+    │   ├── jira/                 # Focused Jira API & ADF modules
+    │   ├── scoring/              # Focused deterministic scoring modules
+    │   └── twg/                  # Focused Teamwork Graph read/ingest/connector modules
     ├── rovo/
-    │   ├── agentPrompts.ts       # Handoff Concierge system instructions & conversation starters
-    │   └── actions.ts            # Reusable rovo:action / rovo:skill handlers wrapping handoffService
-    ├── mcp/
-    │   └── server.ts             # Forge MCP server exposing get_handoff_context & get_ticket_continuity_brief
+    │   └── actions.ts            # Reusable rovo:action / MCP handlers wrapping handoffService
     ├── seeder/
     │   └── sampleScenario.ts     # 1-click judge demo data generator (Jira issues + Confluence docs + links)
     └── frontend/
-        ├── App.tsx               # Forge UI Kit Handoff Studio main layout
-        ├── RiskSummary.tsx       # KPI cards & risk breakdown
-        ├── TicketTable.tsx       # Interactive Preview-then-Apply table with assignee dropdowns
-        ├── DocGapsPanel.tsx      # Solo-maintained Confluence docs & unlinked ticket warnings
-        └── ExecutionResult.tsx   # Confirmation view with direct link to published Confluence Dossier
+        ├── App.tsx               # Context router (Issue Panel, Byline, Gadget, Studio)
+        ├── index.tsx             # Main Forge UI Kit entrypoint
+        ├── macroIndex.tsx        # Dedicated Confluence macro entrypoint (ForgeReconciler.addConfig)
+        ├── ContinuityGadget.tsx  # Jira Dashboard Gadget wrapper
+        ├── ConfluenceContinuityMacro.tsx # Confluence Live Macro
+        ├── ContinuityCard.tsx    # Shared resilience & active-handoff card
+        ├── studio/               # Handoff Studio screens, bootstrap, risk settings, modals
+        ├── issueDetail/          # Issue continuity detail panels
+        └── tribalGaps/           # Tribal knowledge gap table & remediation actions
 ```
 
 ### Key Deterministic Scoring Formulas (`src/engine/scoring.ts`)

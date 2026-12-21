@@ -76,9 +76,9 @@ Focus: Complete the **consume + ingest** requirement for the **Best Apps with Te
 
 Focus: Extend Baton from an on-demand studio into an always-visible, proactive Business Teams continuity layer across Jira and Confluence.
 
-- [x] **Jira Dashboard Gadget (`jira:dashboardGadget`) — "Team Continuity & Bus Factor"**
-  - Verified the classic gadget schema via Forge MCP. Plan migration before the announced May 2027 deprecation.
-  - Native gadget shares the polished UI Kit Continuity Card showing site-wide resilience, critical SPOFs, undocumented high-risk issues, and active handoffs among the latest 10 visible plans. Includes a Studio link. Live-site QA pending.
+- [x] **Jira Dashboard Widget (`dashboards:widget`) — "Team Continuity & Bus Factor"**
+  - Replaced deprecated classic `jira:dashboardGadget` (May 2027 deprecation) with the GA `dashboards:widget` module using `resource:assets;logo.png`, zero-config (no `edit`), and the existing `baton-team-continuity` key.
+  - Native widget shares the polished UI Kit Continuity Card showing site-wide resilience, critical SPOFs, undocumented high-risk issues, and active handoffs among the latest 10 visible plans. Includes a Studio link. Live-site QA pending on a new Jira dashboard (enroll in Developer Canary if dual-create is not enabled on the test site).
 - [x] **Confluence Live Macro (`macro`) — "Baton — Team Continuity & Handoff Dossier"**
   - Verified the `macro` manifest schema with `config: true`, `render: native`, dedicated `macro-view` resource (`ForgeReconciler.addConfig`), and `forge lint`.
   - Dual-purpose embeddable Confluence macro: defaults to live Team Continuity & Active Handoffs (with optional Jira `projectKey` filter) and supports pinning a specific `planId` to render a live, permission-checked Handoff Dossier card inside Confluence using `api.asUser()`.
@@ -93,7 +93,7 @@ Focus: Extend Baton from an on-demand studio into an always-visible, proactive B
 
 - [x] **Project risk settings**
   - Select a project in Studio and open Project risk settings. Jira project admins can save urgency days (default 7, reduced points through twice the window) and a projected WIP warning threshold (default 6) in Forge KVS. Site-wide previews use the default WIP warning and each issue’s project urgency window.
-- [ ] **Docs & Repo Hygiene:**
+- [x] **Docs & Repo Hygiene:**
   - Sync `PLAN.md`, `ARCHITECTURE.md`, and `README.md` with all implemented modules, surfaces, and bonus tracks.
   - Verify least-privilege scopes in `manifest.yml` and clean error/empty states across all surfaces.
 - [ ] **Production Deploy & Fresh-Site QA (Target: 20 Dec 2026):**

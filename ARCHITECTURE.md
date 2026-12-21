@@ -38,7 +38,7 @@ flowchart LR
 | Module | Purpose | Bonus Track |
 | :--- | :--- | :--- |
 | `jira:globalPage` / `jira:projectPage` | Hosts **Handoff Studio** (Forge UI Kit) | Core Product / Design |
-| `jira:dashboardGadget` | Shows resilience, critical dependencies, undocumented high-risk work and active handoffs among the last 10 visible plans | Core Product / Design |
+| `dashboards:widget` | Shows resilience, critical dependencies, undocumented high-risk work and active handoffs among the last 10 visible plans | Core Product / Design |
 | `jira:issuePanel` | Shows the issue continuity card and handoff acknowledgment | Core Product / Design |
 | `confluence:globalPage` / `confluence:contentBylineItem` | Opens Studio from Confluence and shows document continuity information | Core Product / Design |
 | `macro` (`baton-confluence-continuity-macro`) | Embeddable Confluence macro (`macro-view` resource with `config: true`) rendering live, permission-checked Team Continuity (optional `projectKey`) or a pinned Handoff Dossier (`planId`) | Core Product / Business Teams |
