@@ -76,9 +76,9 @@ Focus: Complete the **consume + ingest** requirement for the **Best Apps with Te
 
 Focus: Extend Baton from an on-demand studio into an always-visible, proactive Business Teams continuity layer across Jira and Confluence.
 
-- [x] **Jira Dashboard Widget (`dashboards:widget`) — "Team Continuity & Bus Factor"**
-  - Replaced deprecated classic `jira:dashboardGadget` (May 2027 deprecation) with the GA `dashboards:widget` module using `resource:assets;logo.png`, zero-config (no `edit`), and the existing `baton-team-continuity` key.
-  - Native widget shares the polished UI Kit Continuity Card showing site-wide resilience, critical SPOFs, undocumented high-risk issues, and active handoffs among the latest 10 visible plans. Includes a Studio link. Live-site QA pending on a new Jira dashboard (enroll in Developer Canary if dual-create is not enabled on the test site).
+- [x] **Jira Dashboard Widget (`dashboards:widget`) + Classic Gadget (`jira:dashboardGadget`) — "Team Continuity & Bus Factor"**
+  - Dual-ships the GA `dashboards:widget` (`baton-team-continuity`, `resource:assets;logo.png`, zero-config) for new Jira dashboards alongside `jira:dashboardGadget` (`baton-team-continuity-gadget`) for classic Jira dashboards until the May 2027 deprecation.
+  - Both share the same UI Kit Continuity Card showing site-wide resilience, critical SPOFs, undocumented high-risk issues, and active handoffs among the latest 10 visible plans, with a Studio link.
 - [x] **Confluence Live Macro (`macro`) — "Baton — Team Continuity & Handoff Dossier"**
   - Verified the `macro` manifest schema with `config: true`, `render: native`, dedicated `macro-view` resource (`ForgeReconciler.addConfig`), and `forge lint`.
   - Dual-purpose embeddable Confluence macro: defaults to live Team Continuity & Active Handoffs (with optional Jira `projectKey` filter) and supports pinning a specific `planId` to render a live, permission-checked Handoff Dossier card inside Confluence using `api.asUser()`.

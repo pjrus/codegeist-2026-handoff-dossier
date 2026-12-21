@@ -18,7 +18,12 @@ export const App: React.FC = () => {
     );
   }
 
-  if (productContext.moduleKey === 'baton-team-continuity') return <ContinuityGadget />;
+  if (
+    productContext.moduleKey === 'baton-team-continuity' ||
+    productContext.moduleKey === 'baton-team-continuity-gadget'
+  ) {
+    return <ContinuityGadget />;
+  }
 
   const extension = productContext.extension as
     | {
