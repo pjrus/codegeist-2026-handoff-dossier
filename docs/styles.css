@@ -214,9 +214,13 @@ a:focus-visible {
   max-width: 52ch;
 }
 
-/* Privacy Policy */
+/* Privacy Policy & Terms */
 .policy {
   padding: clamp(56px, 7vw, 88px) 0;
+}
+
+.policy-alt {
+  padding-top: 0;
 }
 
 .policy-layout {
