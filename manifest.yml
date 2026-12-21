@@ -63,7 +63,7 @@ modules:
       resolver:
         function: resolver
       config: true
-      category: reporting
+      category: data-and-charts
 
   rovo:skill:
     - key: work-handoff-continuity
